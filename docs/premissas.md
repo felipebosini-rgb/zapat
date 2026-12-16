@@ -61,6 +61,10 @@ Este documento é a fonte das premissas do sistema. Todo contrato de tarefa o ci
 | R9 | Senha nunca é guardada, só o hash Argon2 | Teste |
 | R10 | Agendamento e orçamento não são apagados; cancelamento muda o estado e fica no histórico | Sem DELETE para o usuário do app + auditoria |
 | R11 | Conversas contam para o limite do plano pelo recorte de 24 h; aviso ao dono em 80 % | Teste |
+| R12 | O link público de agendamento mostra só horários livres e "indisponível"; nunca título, descrição, local, cliente ou motivo de nenhum compromisso | A consulta do link devolve só faixas de horário + teste que procura textos dos compromissos na resposta |
+| R13 | Valores em dinheiro são centavos inteiros; nenhuma conta com ponto flutuante | Coluna inteira no banco + teste |
+| R14 | Lançamento financeiro não é apagado nem editado; erro se corrige com estorno | Sem UPDATE e DELETE para a aplicação + teste |
+| R15 | Financeiro só é visto pelo dono (e pela Axiordos atuando na empresa) | Guarda de papel + teste |
 
 R1 a R11 confirmadas pelo Felipe.
 
@@ -214,3 +218,20 @@ Todas as perguntas do briefing foram respondidas pelo Felipe.
 | Sessão | Cookie `__Host-`, guardada no banco só como hash; dono/funcionário 3 dias sem uso ou 14 no total; admin 2 h ou 12 h | Revogável e simples |
 | Painel | Fastify com páginas no servidor, sem JavaScript, design system Axiordos sem o latão | Menos superfície de ataque |
 | Produção | Exige `AMBIENTE=producao`, e-mail SMTP, https e `TRUST_PROXY` com número de saltos | Evita rodar com configuração de desenvolvimento por esquecimento |
+
+## 12. Decisões da fatia 1.2b (16/12/2026)
+
+| Tema | Decisão | Motivo |
+| --- | --- | --- |
+| Auditoria | Tabela `public.auditoria` (empresa, ator, tabela, registro, ação, antes e depois em JSON), preenchida por um trigger genérico `app.auditar()` em `empresas`, `servicos` e `horarios_funcionamento`; a aplicação só pode ler e inserir, nunca alterar nem apagar | Cumpre "quem, quando, o quê" (seção 6) sem depender de cada tela lembrar de registrar |
+| Ator da auditoria | `comEmpresa(empresa, fn, { atorId })` grava a conta da sessão em `app.ator_id`, só dentro da transação. Administrador atuando: o ator é o administrador | Um só ponto de entrada; não vaza entre usos do pool (testado) |
+| Salvar sem mudar | Não gera linha de auditoria (nem apaga e recria horários iguais) | Histórico só com mudança de verdade |
+| Quem configura | Dono da empresa, ou administrador Axiordos atuando nela. Funcionário recebe 403 em toda rota de configuração. Administrador sem empresa em atuação é levado a `/admin` | Funcionário vê só a própria agenda (seção 1) |
+| Empresa da requisição | Sempre da sessão (`empresaEfetiva`), nunca do corpo nem da URL; id de serviço de outra empresa dá 404 | Reforça a R2 além da RLS |
+| Serviço | Nunca se apaga: desativa e reativa. Nome único por empresa sem diferenciar maiúsculas (inclui desativados). Descrição opcional. Duração de 5 a 720 minutos | Histórico e agenda futura precisam do serviço antigo |
+| Preço | Inteiro em centavos no banco e no código; de R$ 0,00 a R$ 1.000.000,00. Na tela vale `90`, `90,5`, `90,50`, `1.234,56` (com ou sem `R$`); mais de 2 casas, ponto como decimal (`90.50`), negativo e texto são recusados | R13: nunca ponto flutuante. `90.50` é ambíguo com milhar, então pedimos a vírgula em vez de adivinhar |
+| Horário de funcionamento | Por dia da semana (0 = domingo), até 2 intervalos por dia, de 00:00 a 23:59. Salvar substitui a semana inteira numa transação que trava a empresa. Início antes do fim e sem sobreposição, validado no backend e de novo por trigger no banco; intervalos que só se encostam (12:00 e 12:00) são aceitos | Base da R3 na fatia 1.3 |
+| Fuso horário | A tela oferece a mesma lista curta da criação da empresa (6 fusos do Brasil); uma empresa criada com outro fuso pode salvar sem trocá-lo | Evita fuso digitado errado |
+| Direitos em `empresas` | O app só altera `id`, `nome`, `endereco` e `fuso_horario` (GRANT por coluna); `ativo` e `criado_em` ficam fora | `id` fica na lista para a RLS continuar recusando a troca de empresa; `ativo` será a chave de suspensão |
+| Limite conhecido | `app.ator_id`, como `app.empresa_id`, é variável de transação: SQL arbitrário como `zapat_app` poderia forjá-lo | Mesma regra da RLS: todo SQL é parametrizado e nunca vem do usuário |
+| Pendências | Tela para o dono consultar a auditoria (não está na fatia) e prazo de retenção da auditoria | Ficam para fatias seguintes |

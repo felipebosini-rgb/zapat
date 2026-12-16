@@ -17,6 +17,12 @@ export interface OpcoesCampo {
   readonly autocomplete?: string;
   readonly obrigatorio?: boolean;
   readonly foco?: boolean;
+  /** Número ou preço: fonte IBM Plex Mono, alinhado à direita (classe `num` da moldura). */
+  readonly numerico?: boolean;
+  /** Teclado sugerido no celular (atributo inputmode), ex.: "numeric" ou "decimal". */
+  readonly modo?: "numeric" | "decimal";
+  /** Limite de letras do campo (atributo maxlength). */
+  readonly maximo?: number;
 }
 
 /** Campo com rótulo (classe ax-campo), mensagem de erro e ajuda acessíveis. */
@@ -26,8 +32,30 @@ export function campoTexto(op: OpcoesCampo): HtmlSeguro {
   const idErro = `erro-${op.nome}`;
   const idAjuda = `ajuda-${op.nome}`;
   const descricao = [op.erro ? idErro : "", op.ajuda ? idAjuda : ""].filter(Boolean).join(" ");
+  return html`<label class="${op.numerico ? "ax-campo num" : "ax-campo"}"><span>${op.rotulo}</span>
+<input type="${tipo}" name="${op.nome}" value="${valor}"${op.modo ? html` inputmode="${op.modo}"` : ""}${op.maximo ? html` maxlength="${op.maximo}"` : ""}${op.autocomplete ? html` autocomplete="${op.autocomplete}"` : ""}${op.obrigatorio === false ? "" : html` required`}${op.foco ? html` autofocus` : ""}${op.erro ? html` aria-invalid="true"` : ""}${descricao ? html` aria-describedby="${descricao}"` : ""}${tipo === "email" ? html` autocapitalize="none" spellcheck="false"` : ""}>
+${op.ajuda ? html`<span class="pn-ajuda" id="${idAjuda}">${op.ajuda}</span>` : ""}
+${op.erro ? html`<span class="pn-erro-campo" id="${idErro}">${op.erro}</span>` : ""}
+</label>`;
+}
+
+export interface OpcoesAreaTexto {
+  readonly nome: string;
+  readonly rotulo: string;
+  readonly valor?: string;
+  readonly erro?: string;
+  readonly ajuda?: string;
+  readonly obrigatorio?: boolean;
+  readonly maximo?: number;
+}
+
+/** Campo de texto de várias linhas (textarea) com rótulo, ajuda e erro acessíveis. */
+export function campoAreaTexto(op: OpcoesAreaTexto): HtmlSeguro {
+  const idErro = `erro-${op.nome}`;
+  const idAjuda = `ajuda-${op.nome}`;
+  const descricao = [op.erro ? idErro : "", op.ajuda ? idAjuda : ""].filter(Boolean).join(" ");
   return html`<label class="ax-campo"><span>${op.rotulo}</span>
-<input type="${tipo}" name="${op.nome}" value="${valor}"${op.autocomplete ? html` autocomplete="${op.autocomplete}"` : ""}${op.obrigatorio === false ? "" : html` required`}${op.foco ? html` autofocus` : ""}${op.erro ? html` aria-invalid="true"` : ""}${descricao ? html` aria-describedby="${descricao}"` : ""}${tipo === "email" ? html` autocapitalize="none" spellcheck="false"` : ""}>
+<textarea name="${op.nome}" rows="3"${op.maximo ? html` maxlength="${op.maximo}"` : ""}${op.obrigatorio ? html` required` : ""}${op.erro ? html` aria-invalid="true"` : ""}${descricao ? html` aria-describedby="${descricao}"` : ""}>${op.valor ?? ""}</textarea>
 ${op.ajuda ? html`<span class="pn-ajuda" id="${idAjuda}">${op.ajuda}</span>` : ""}
 ${op.erro ? html`<span class="pn-erro-campo" id="${idErro}">${op.erro}</span>` : ""}
 </label>`;

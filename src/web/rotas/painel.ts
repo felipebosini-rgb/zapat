@@ -5,6 +5,7 @@ import { botao, formulario } from "../formularios.ts";
 import { exigirSessao, sessaoDaRequisicao } from "../guardas.ts";
 import { type HtmlSeguro, html } from "../html.ts";
 import { renderizarPagina } from "../layout.ts";
+import { navegacaoDoPainel } from "../navegacao.ts";
 import { csrfParaFormulario } from "../protecao.ts";
 import { empresaEfetiva } from "../sessao.ts";
 
@@ -17,6 +18,11 @@ async function nomeDaEmpresa(empresaId: EmpresaId): Promise<string | null> {
     );
     return rows[0]?.nome ?? null;
   });
+}
+
+/** Atalhos para as telas de configuração (dono, ou administrador atuando na empresa). */
+function linksDeConfiguracao(): HtmlSeguro {
+  return html`<p class="pn-links"><a href="/painel/empresa">Dados da empresa</a><a href="/painel/servicos">Serviços</a><a href="/painel/horarios">Horários de funcionamento</a></p>`;
 }
 
 /**
@@ -48,10 +54,12 @@ export function registrarPainel(app: FastifyInstance): void {
       titulo = empresa;
       conteudo = html`<div class="ax-cartao"><p class="ax-intro">Você está vendo o painel de ${empresa} como administrador da Axiordos.</p>
 ${formulario({ acao: "/admin/parar-atuar", csrf, filhos: botao("Parar de atuar nesta empresa", "linha") })}
+${linksDeConfiguracao()}
 <p class="pn-links"><a href="/admin">Voltar para a administração</a></p></div>`;
     } else {
       titulo = empresa;
-      conteudo = html`<div class="ax-cartao"><p class="ax-intro">Olá, ${sessao.nome}. Este é o painel de ${empresa}.</p><p class="ax-nota">Em breve você vai poder cadastrar serviços e horários aqui.</p></div>`;
+      conteudo = html`<div class="ax-cartao"><p class="ax-intro">Olá, ${sessao.nome}. Este é o painel de ${empresa}.</p><p class="ax-nota">Aqui você configura o seu negócio.</p>
+${linksDeConfiguracao()}</div>`;
     }
 
     return reply.type("text/html; charset=utf-8").send(
@@ -59,9 +67,7 @@ ${formulario({ acao: "/admin/parar-atuar", csrf, filhos: botao("Parar de atuar n
         titulo,
         sobretitulo: sessao.papel === "admin_axiordos" ? "Empresa em atuação" : "Painel",
         area: sessao.papel === "admin_axiordos" ? "Administração" : "Painel",
-        ...(sessao.papel === "admin_axiordos"
-          ? { nav: [{ texto: "Empresas", href: "/admin" }] }
-          : {}),
+        nav: navegacaoDoPainel(sessao),
         sair: { csrf },
         conteudo,
       }),

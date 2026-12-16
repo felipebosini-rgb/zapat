@@ -1,0 +1,288 @@
+import type { ContaId } from "../dominio/conta-id.ts";
+import type { EmpresaId } from "../dominio/empresa-id.ts";
+import { FUSOS } from "../dominio/fusos.ts";
+import type { DiaSemana, Intervalo } from "../dominio/horarios.ts";
+import { comEmpresa } from "./com-empresa.ts";
+
+/**
+ * Leitura e escrita da configuração da empresa (dados da empresa, serviços, horários), sempre
+ * dentro de `comEmpresa`: a empresa vem da sessão (nunca do corpo nem da URL) e a RLS faz o resto.
+ * Escritas levam o `atorId` (conta da sessão) para a auditoria.
+ */
+
+export interface DadosEmpresa {
+  readonly nome: string;
+  readonly endereco: string | null;
+  readonly fusoHorario: string;
+}
+
+export interface Servico {
+  readonly id: string;
+  readonly nome: string;
+  readonly descricao: string | null;
+  readonly duracaoMin: number;
+  readonly precoCentavos: number;
+  readonly ativo: boolean;
+}
+
+export interface DadosServico {
+  readonly nome: string;
+  readonly descricao: string | null;
+  readonly duracaoMin: number;
+  readonly precoCentavos: number;
+}
+
+/** Semana de funcionamento: dia -> intervalos (vazio ou ausente = fechado). */
+export type Semana = Readonly<Partial<Record<DiaSemana, readonly Intervalo[]>>>;
+
+interface LinhaServico {
+  id: string;
+  nome: string;
+  descricao: string | null;
+  duracao_min: number;
+  preco_centavos: number;
+  ativo: boolean;
+}
+
+const COLUNAS_SERVICO = "id, nome, descricao, duracao_min, preco_centavos, ativo";
+
+function paraServico(l: LinhaServico): Servico {
+  return {
+    id: l.id,
+    nome: l.nome,
+    descricao: l.descricao,
+    duracaoMin: l.duracao_min,
+    precoCentavos: l.preco_centavos,
+    ativo: l.ativo,
+  };
+}
+
+/** Violação do índice único de nome por empresa (corrida entre dois pedidos). */
+function ehNomeRepetido(erro: unknown): boolean {
+  const e = erro as { code?: unknown; constraint?: unknown } | null;
+  return e?.code === "23505" && e.constraint === "servicos_empresa_nome_idx";
+}
+
+// ---------------------------------------------------------------------------------------------
+// Empresa
+// ---------------------------------------------------------------------------------------------
+
+export async function lerEmpresa(empresaId: EmpresaId): Promise<DadosEmpresa | null> {
+  return comEmpresa(empresaId, async (tx) => {
+    const { rows } = await tx.query<{ nome: string; endereco: string | null; fuso: string }>(
+      "SELECT nome, endereco, fuso_horario AS fuso FROM public.empresas WHERE id = $1",
+      [empresaId],
+    );
+    const l = rows[0];
+    return l ? { nome: l.nome, endereco: l.endereco, fusoHorario: l.fuso } : null;
+  });
+}
+
+/**
+ * Atualiza nome, endereço e fuso. O fuso tem de estar na lista oferecida ou ser o que a empresa já
+ * tem (uma empresa criada com outro fuso continua podendo salvar sem trocá-lo).
+ */
+export async function salvarEmpresa(
+  empresaId: EmpresaId,
+  atorId: ContaId,
+  dados: DadosEmpresa,
+): Promise<"ok" | "fuso_invalido" | "inexistente"> {
+  return comEmpresa(
+    empresaId,
+    async (tx) => {
+      const { rows } = await tx.query<{ fuso: string }>(
+        "SELECT fuso_horario AS fuso FROM public.empresas WHERE id = $1 FOR UPDATE",
+        [empresaId],
+      );
+      const atual = rows[0]?.fuso;
+      if (atual === undefined) {
+        return "inexistente" as const;
+      }
+      if (dados.fusoHorario !== atual && !FUSOS.some((f) => f.valor === dados.fusoHorario)) {
+        return "fuso_invalido" as const;
+      }
+      await tx.query(
+        "UPDATE public.empresas SET nome = $1, endereco = $2, fuso_horario = $3 WHERE id = $4",
+        [dados.nome, dados.endereco, dados.fusoHorario, empresaId],
+      );
+      return "ok" as const;
+    },
+    { atorId },
+  );
+}
+
+// ---------------------------------------------------------------------------------------------
+// Serviços (nunca apagados: só desativados)
+// ---------------------------------------------------------------------------------------------
+
+/** Ativos primeiro, por nome. */
+export async function listarServicos(empresaId: EmpresaId): Promise<Servico[]> {
+  return comEmpresa(empresaId, async (tx) => {
+    const { rows } = await tx.query<LinhaServico>(
+      `SELECT ${COLUNAS_SERVICO} FROM public.servicos ORDER BY ativo DESC, lower(nome), id`,
+    );
+    return rows.map(paraServico);
+  });
+}
+
+/** Serviço da empresa pelo id. Id de outra empresa não aparece (RLS): devolve null. */
+export async function lerServico(empresaId: EmpresaId, id: string): Promise<Servico | null> {
+  return comEmpresa(empresaId, async (tx) => {
+    const { rows } = await tx.query<LinhaServico>(
+      `SELECT ${COLUNAS_SERVICO} FROM public.servicos WHERE id = $1`,
+      [id],
+    );
+    const l = rows[0];
+    return l ? paraServico(l) : null;
+  });
+}
+
+export async function criarServico(
+  empresaId: EmpresaId,
+  atorId: ContaId,
+  dados: DadosServico,
+): Promise<{ ok: true; id: string } | { ok: false; motivo: "nome_repetido" }> {
+  try {
+    return await comEmpresa(
+      empresaId,
+      async (tx) => {
+        const { rows } = await tx.query<{ id: string }>(
+          `INSERT INTO public.servicos (empresa_id, nome, descricao, duracao_min, preco_centavos)
+           VALUES ($1, $2, $3, $4, $5)
+           ON CONFLICT (empresa_id, lower(nome)) DO NOTHING
+           RETURNING id`,
+          [empresaId, dados.nome, dados.descricao, dados.duracaoMin, dados.precoCentavos],
+        );
+        const id = rows[0]?.id;
+        return id === undefined
+          ? ({ ok: false, motivo: "nome_repetido" } as const)
+          : ({ ok: true, id } as const);
+      },
+      { atorId },
+    );
+  } catch (erro) {
+    if (ehNomeRepetido(erro)) {
+      return { ok: false, motivo: "nome_repetido" };
+    }
+    throw erro;
+  }
+}
+
+export async function alterarServico(
+  empresaId: EmpresaId,
+  atorId: ContaId,
+  id: string,
+  dados: DadosServico,
+): Promise<"ok" | "nao_encontrado" | "nome_repetido"> {
+  try {
+    return await comEmpresa(
+      empresaId,
+      async (tx) => {
+        const repetido = await tx.query(
+          "SELECT 1 FROM public.servicos WHERE lower(nome) = lower($1) AND id <> $2",
+          [dados.nome, id],
+        );
+        if (repetido.rowCount) {
+          return "nome_repetido" as const;
+        }
+        const r = await tx.query(
+          `UPDATE public.servicos
+              SET nome = $1, descricao = $2, duracao_min = $3, preco_centavos = $4
+            WHERE id = $5`,
+          [dados.nome, dados.descricao, dados.duracaoMin, dados.precoCentavos, id],
+        );
+        return r.rowCount ? ("ok" as const) : ("nao_encontrado" as const);
+      },
+      { atorId },
+    );
+  } catch (erro) {
+    if (ehNomeRepetido(erro)) {
+      return "nome_repetido";
+    }
+    throw erro;
+  }
+}
+
+/** Desativa ou reativa. `false` = serviço não encontrado nesta empresa. Repetir não muda nada. */
+export async function definirServicoAtivo(
+  empresaId: EmpresaId,
+  atorId: ContaId,
+  id: string,
+  ativo: boolean,
+): Promise<boolean> {
+  return comEmpresa(
+    empresaId,
+    async (tx) => {
+      const r = await tx.query("UPDATE public.servicos SET ativo = $1 WHERE id = $2", [ativo, id]);
+      return (r.rowCount ?? 0) > 0;
+    },
+    { atorId },
+  );
+}
+
+// ---------------------------------------------------------------------------------------------
+// Horários de funcionamento
+// ---------------------------------------------------------------------------------------------
+
+export async function lerHorarios(empresaId: EmpresaId): Promise<Semana> {
+  return comEmpresa(empresaId, async (tx) => {
+    const { rows } = await tx.query<{ dia: number; inicio: string; fim: string }>(
+      `SELECT dia_semana AS dia, to_char(inicio, 'HH24:MI') AS inicio, to_char(fim, 'HH24:MI') AS fim
+         FROM public.horarios_funcionamento ORDER BY dia_semana, inicio`,
+    );
+    const semana: Partial<Record<DiaSemana, Intervalo[]>> = {};
+    for (const l of rows) {
+      const dia = l.dia as DiaSemana;
+      const doDia = semana[dia] ?? [];
+      doDia.push({ inicio: l.inicio, fim: l.fim });
+      semana[dia] = doDia;
+    }
+    return semana;
+  });
+}
+
+/**
+ * Substitui a semana inteira numa transação (apaga os intervalos de todos os dias e grava os
+ * novos). Trava a linha da empresa antes, para dois salvamentos ao mesmo tempo não se misturarem.
+ * Se nada mudou, não escreve (e a auditoria não ganha linhas à toa). Devolve se houve mudança.
+ */
+export async function substituirHorarios(
+  empresaId: EmpresaId,
+  atorId: ContaId,
+  semana: Semana,
+): Promise<boolean> {
+  return comEmpresa(
+    empresaId,
+    async (tx) => {
+      await tx.query("SELECT 1 FROM public.empresas WHERE id = $1 FOR UPDATE", [empresaId]);
+      const { rows: atuais } = await tx.query<{ dia: number; inicio: string; fim: string }>(
+        `SELECT dia_semana AS dia, to_char(inicio, 'HH24:MI') AS inicio, to_char(fim, 'HH24:MI') AS fim
+           FROM public.horarios_funcionamento ORDER BY dia_semana, inicio`,
+      );
+      const novos: Array<{ dia: number; inicio: string; fim: string }> = [];
+      for (const dia of [0, 1, 2, 3, 4, 5, 6] as const) {
+        for (const i of semana[dia] ?? []) {
+          novos.push({ dia, inicio: i.inicio, fim: i.fim });
+        }
+      }
+      novos.sort(
+        (a, b) => a.dia - b.dia || (a.inicio < b.inicio ? -1 : a.inicio > b.inicio ? 1 : 0),
+      );
+      if (JSON.stringify(atuais) === JSON.stringify(novos)) {
+        return false;
+      }
+      await tx.query("DELETE FROM public.horarios_funcionamento WHERE empresa_id = $1", [
+        empresaId,
+      ]);
+      for (const n of novos) {
+        await tx.query(
+          `INSERT INTO public.horarios_funcionamento (empresa_id, dia_semana, inicio, fim)
+           VALUES ($1, $2, $3, $4)`,
+          [empresaId, n.dia, n.inicio, n.fim],
+        );
+      }
+      return true;
+    },
+    { atorId },
+  );
+}

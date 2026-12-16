@@ -9,23 +9,15 @@ import {
 } from "../../db/plataforma.ts";
 import { parseEmail } from "../../dominio/email.ts";
 import { ehEmpresaId, parseEmpresaId } from "../../dominio/empresa-id.ts";
+import { FUSOS } from "../../dominio/fusos.ts";
 import { modeloConvite } from "../../email/modelos.ts";
 import { gerarToken, hashToken } from "../../seguranca/token.ts";
+import { type Erros, errosDeCampo, textoDoCorpo } from "../corpo.ts";
 import { avisoErro, avisoOk, botao, campoSelecao, campoTexto, formulario } from "../formularios.ts";
 import { exigirPapel, sessaoDaRequisicao } from "../guardas.ts";
 import { type HtmlSeguro, html } from "../html.ts";
 import { paginaErro, renderizarPagina } from "../layout.ts";
 import { csrfParaFormulario } from "../protecao.ts";
-
-/** Fusos oferecidos ao criar empresa (o banco confere de novo). */
-const FUSOS = [
-  { valor: "America/Sao_Paulo", texto: "Brasília (a maior parte do Brasil)" },
-  { valor: "America/Manaus", texto: "Manaus" },
-  { valor: "America/Cuiaba", texto: "Cuiabá" },
-  { valor: "America/Campo_Grande", texto: "Campo Grande" },
-  { valor: "America/Rio_Branco", texto: "Rio Branco" },
-  { valor: "America/Noronha", texto: "Fernando de Noronha" },
-] as const;
 
 const PAPEIS_CRIAVEIS = [
   { valor: "dono", texto: "Dono do negócio" },
@@ -83,23 +75,6 @@ const esquemaAtuar = z.object({
     error: "Escolha a empresa.",
   }),
 });
-
-type Erros = Record<string, string>;
-
-/** Primeira mensagem de cada campo com problema. */
-function errosDeCampo(erro: z.ZodError): Erros {
-  const saida: Erros = {};
-  for (const problema of erro.issues) {
-    const campo = String(problema.path[0] ?? "");
-    saida[campo] ??= problema.message;
-  }
-  return saida;
-}
-
-function textoDoCorpo(corpo: unknown, campo: string): string {
-  const v = (corpo as Record<string, unknown> | null | undefined)?.[campo];
-  return typeof v === "string" ? v : "";
-}
 
 interface EstadoPagina {
   readonly status?: number;

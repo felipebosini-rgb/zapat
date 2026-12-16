@@ -9,6 +9,12 @@
 .pn-ajuda{margin:0;font-size:13px;color:var(--ax-mut2)}
 .pn-links{display:flex;flex-wrap:wrap;gap:8px 18px;margin:0;font-size:14px}
 .ax-cab-logo{height:auto}
+.pn-acoes{display:flex;flex-wrap:wrap;align-items:center;gap:4px 18px}
+.pn-acoes form{margin:0}
+.ax-tabela td .ax-entrada{display:inline-block;width:auto;min-width:7.5em}
+.ax-tabela td .pn-erro-campo{display:block;margin-top:4px}
+.ax-cartao form{display:grid;gap:16px}
+.ax-cartao .pn-acoes form,.ax-tabela form{display:block}
 @media (max-width:720px){
   .pn-estreito,.pn-corpo{padding-left:20px;padding-right:20px}
 }
