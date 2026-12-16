@@ -21,8 +21,10 @@ import { abrirSessaoDe } from "./ajudantes/plataforma.ts";
 const FUNCOES_DA_APP = [
   "abrir_sessao(uuid,bytea,inet,text,text,uuid,text)",
   "atuar_em_empresa(bytea,uuid)",
+  "chaves_da_empresa(uuid)",
   "credencial_para_login(text)",
   "criar_conta(bytea,uuid,text,text,text,bytea)",
+  "criar_chave_empresa(uuid,bytea,text)",
   "criar_empresa(bytea,text,text,text)",
   "definir_link_ativo(bytea,boolean)",
   "definir_precos_link(bytea,boolean)",
@@ -39,6 +41,7 @@ const FUNCOES_DA_APP = [
 ];
 
 const TABELAS = [
+  "chaves_empresa",
   "contas",
   "empresas",
   "eventos_acesso",
