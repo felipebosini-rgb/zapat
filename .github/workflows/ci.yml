@@ -1,0 +1,66 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verificar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      # A versão do pnpm vem do campo packageManager do package.json.
+      - uses: pnpm/action-setup@v6
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      # Senhas aleatórias só para esta execução; o .env nunca vai para o git.
+      - name: Gerar .env com senhas aleatórias
+        run: |
+          set -euo pipefail
+          SUPER="$(openssl rand -hex 24)"
+          DONO="$(openssl rand -hex 24)"
+          APP="$(openssl rand -hex 24)"
+          echo "::add-mask::$SUPER"
+          echo "::add-mask::$DONO"
+          echo "::add-mask::$APP"
+          umask 077
+          cat > .env <<ENV
+          POSTGRES_PASSWORD=$SUPER
+          ZAPAT_OWNER_PASSWORD=$DONO
+          ZAPAT_APP_PASSWORD=$APP
+          DB_PORT=5432
+          DATABASE_URL_OWNER=postgres://zapat_owner:$DONO@localhost:5432/zapat?sslmode=disable
+          DATABASE_URL_APP=postgres://zapat_app:$APP@localhost:5432/zapat?sslmode=disable
+          DATABASE_URL_OWNER_TESTE=postgres://zapat_owner:$DONO@localhost:5432/zapat_teste?sslmode=disable
+          DATABASE_URL_APP_TESTE=postgres://zapat_app:$APP@localhost:5432/zapat_teste?sslmode=disable
+          ENV
+
+      - name: Subir PostgreSQL 18
+        run: docker compose up -d --wait
+
+      - name: Migrar o banco do zero
+        run: pnpm db:migrate
+
+      - run: pnpm typecheck
+      - run: pnpm lint
+      - run: pnpm test
+
+      - name: Logs do PostgreSQL (em caso de falha)
+        if: failure()
+        run: docker compose logs postgres

@@ -1,0 +1,29 @@
+{
+  "name": "zapat",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Atendente 2 em 1: secretária virtual no WhatsApp (Axiordos)",
+  "engines": {
+    "node": ">=22"
+  },
+  "packageManager": "pnpm@10.28.0",
+  "scripts": {
+    "db:up": "docker compose up -d --wait",
+    "db:migrate": "dbmate --env DATABASE_URL_OWNER --migrations-dir db/migracoes --no-dump-schema migrate",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "lint": "biome check ."
+  },
+  "devDependencies": {
+    "@biomejs/biome": "^2.6.11",
+    "@types/node": "^22.20.8",
+    "@types/pg": "^8.23.1",
+    "dbmate": "^2.39.0",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
+  },
+  "dependencies": {
+    "pg": "^8.23.1"
+  }
+}
