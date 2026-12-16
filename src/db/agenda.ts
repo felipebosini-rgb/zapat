@@ -124,6 +124,13 @@ export interface Agendamento {
   readonly remarcadoDeId: string | null;
   readonly encerradoEm: Date | null;
   readonly motivoCancelamento: string | null;
+  /** De onde veio: o painel ou o link público de horários (fatia 1.3d). */
+  readonly origem: "painel" | "link";
+  /**
+   * WhatsApp do cliente cadastrado (E.164), decifrado de `clientes.telefone`. `null` nos
+   * agendamentos sem cliente cadastrado (todos os do painel).
+   */
+  readonly clienteTelefone: string | null;
 }
 
 export interface Bloqueio {
@@ -795,17 +802,24 @@ interface LinhaAgendamento {
   remarcado_de_id: string | null;
   encerrado_em: Date | null;
   motivo_cancelamento: Buffer | null;
+  origem: "painel" | "link";
+  /** Bytes cifrados de `clientes.telefone`; `null` sem cliente cadastrado. */
+  cliente_telefone: Buffer | null;
 }
 
+// O LEFT JOIN em clientes traz só o telefone cifrado (a FK composta (empresa_id, cliente_id)
+// garante que o cliente é da mesma empresa; sem cliente, a linha segue com telefone nulo).
 const SELECT_AGENDAMENTO = `
   SELECT a.id, a.profissional_id, p.nome AS profissional_nome, a.servico_id, s.nome AS servico_nome,
          lower(a.periodo) AS inicio, upper(a.periodo) AS fim, a.status, a.cliente_nome,
-         a.observacao, a.preco_centavos, a.remarcado_de_id, a.encerrado_em, a.motivo_cancelamento
+         a.observacao, a.preco_centavos, a.remarcado_de_id, a.encerrado_em, a.motivo_cancelamento,
+         a.origem, c.telefone AS cliente_telefone
     FROM public.agendamentos a
     JOIN public.profissionais p ON p.empresa_id = a.empresa_id AND p.id = a.profissional_id
-    JOIN public.servicos s ON s.empresa_id = a.empresa_id AND s.id = a.servico_id`;
+    JOIN public.servicos s ON s.empresa_id = a.empresa_id AND s.id = a.servico_id
+    LEFT JOIN public.clientes c ON c.empresa_id = a.empresa_id AND c.id = a.cliente_id`;
 
-/** Decifra os 3 campos cifrados da linha. Falha: `ErroAgenda("dado_ilegivel")`. */
+/** Decifra os campos cifrados da linha. Falha: `ErroAgenda("dado_ilegivel")`. */
 function paraAgendamento(l: LinhaAgendamento, cifrador: CifradorEmpresa): Agendamento {
   return {
     id: l.id,
@@ -828,6 +842,11 @@ function paraAgendamento(l: LinhaAgendamento, cifrador: CifradorEmpresa): Agenda
       l.motivo_cancelamento === null
         ? null
         : decifrarCampo(cifrador, "agendamentos.motivo_cancelamento", l.motivo_cancelamento),
+    origem: l.origem,
+    clienteTelefone:
+      l.cliente_telefone === null
+        ? null
+        : decifrarCampo(cifrador, "clientes.telefone", l.cliente_telefone),
   };
 }
 
@@ -900,9 +919,12 @@ export async function remarcar(
           status: string;
           inicio: Date;
           minutos: number;
+          // O novo agendamento mantém o cliente cadastrado e a origem (o trigger confere).
+          cliente_id: string | null;
+          origem: string;
         }>(
           `SELECT servico_id, cliente_nome, observacao, preco_centavos, profissional_id, status,
-                  lower(periodo) AS inicio,
+                  cliente_id, origem, lower(periodo) AS inicio,
                   (extract(epoch FROM upper(periodo) - lower(periodo)) / 60)::int AS minutos
              FROM public.agendamentos WHERE id = $1 FOR UPDATE`,
           [agendamentoId],
@@ -954,8 +976,9 @@ export async function remarcar(
         const novo = await tx.query<{ id: string }>(
           `INSERT INTO public.agendamentos
              (empresa_id, profissional_id, servico_id, periodo, cliente_nome, observacao,
-              preco_centavos, remarcado_de_id)
-           VALUES ($1, $2, $3, tstzrange($4::timestamptz, $5::timestamptz, '[)'), $6, $7, $8, $9)
+              preco_centavos, remarcado_de_id, cliente_id, origem)
+           VALUES ($1, $2, $3, tstzrange($4::timestamptz, $5::timestamptz, '[)'), $6, $7, $8, $9,
+                   $10, $11)
            RETURNING id`,
           [
             empresaId,
@@ -967,6 +990,8 @@ export async function remarcar(
             a.observacao,
             a.preco_centavos,
             agendamentoId,
+            a.cliente_id,
+            a.origem,
           ],
         );
         const id = novo.rows[0]?.id;

@@ -179,8 +179,11 @@ describe("F2. o lint recusa importar db/agenda no link", () => {
     for (const arquivo of [
       "src/web/rotas/link-publico.ts",
       "src/web/rotas/link-painel.ts",
+      "src/web/rotas/link-marcacao.ts",
       "src/web/limite-ip.ts",
       "src/db/link-publico.ts",
+      "src/db/link-marcacao.ts",
+      "src/db/link-resumo.ts",
     ]) {
       const regras = config.overrides.filter((o) => o.includes.includes(arquivo));
       const ultima = regras.at(-1);

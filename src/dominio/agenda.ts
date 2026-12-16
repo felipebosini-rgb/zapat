@@ -17,6 +17,13 @@ export const HORIZONTE_DIAS = 180;
  */
 export const DIAS_LINK_PUBLICO = 60;
 
+/**
+ * Quantos agendamentos futuros (confirmados, de origem "link") um mesmo telefone pode ter, por
+ * empresa, marcados pelo link público (fatia 1.3d, D2). Cancelar libera uma vaga; remarcar não muda
+ * a conta (o antigo vira "remarcado"); agendamento do painel não conta.
+ */
+export const LIMITE_FUTUROS_LINK_POR_TELEFONE = 2;
+
 /** Limites dos textos (iguais aos CHECKs das tabelas). */
 export const NOME_PROFISSIONAL_MAX = 120;
 export const CLIENTE_NOME_MAX = 200;

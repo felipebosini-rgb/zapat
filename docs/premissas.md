@@ -285,7 +285,7 @@ Todas as perguntas do briefing foram respondidas pelo Felipe.
 
 | Tema | Decisão | Motivo |
 | --- | --- | --- |
-| O que o link faz | Só mostra horários "livre" e "indisponível". Não marca. Aviso fixo: "Para marcar, fale com o estabelecimento." (D5) | Marcar pelo link exige confirmação e identificação do cliente, que ficam para a 1.4 (WhatsApp) |
+| O que o link faz | Só mostra horários "livre" e "indisponível". Não marca. Aviso fixo: "Para marcar, fale com o estabelecimento." (D5) | Marcar pelo link exige confirmação e identificação do cliente, que ficam para a 1.4 (WhatsApp). **Mudou na 1.3d (seção 16):** com a opção "permitir marcar" ligada, o link marca |
 | Horizonte | 60 dias (de hoje a hoje + 59), mostrados uma semana por vez, com "Semana anterior" e "Próxima semana" por parâmetro GET (`semana=0` a `8`) e o dia por `dia=AAAA-MM-DD`. Tudo sem JavaScript | 60 horários de uma vez não cabem numa tela de celular |
 | Passos | Serviço, profissional (pulado se só um faz o serviço), dia, grade. Cada passo é um link; parâmetro inválido ou de outra empresa é ignorado | O estado fica na URL e a página continua simples |
 | Endereço e descrição | A página não mostra endereço da empresa nem descrição do serviço (D3). Mostra nome do negócio, serviço (nome e duração), profissional e, só se o dono ligar, o preço | Menos dado exposto; R12 |
@@ -320,3 +320,26 @@ Detalhes técnicos e limites conhecidos em `docs/banco.md`, seção "Criptografi
 | Testes existentes | Adaptados só os da lista fechada aprovada (ajudantes da agenda, `agenda-banco`, `agenda-historico`, `configuracao-painel`, `agenda-painel`, `link-r12`, mais um dado de preparo em `link-banco` por causa do motivo cifrado; no PR A, `plataforma-catalogo` ganhou a tabela e as funções novas). Nenhuma asserção de R1, R3, R10 ou R12 foi afrouxada | Os dados de teste agora precisam ser cifrados; as regras seguem testadas |
 | Limites conhecidos | Tamanho do texto não escondido; id do registro fora da amarração; `zapat_app` lê a DEK embrulhada e pode plantar chave inválida para empresa sem chave (negação de serviço, não vazamento); índice cego sempre da DEK de menor versão; destruir chave não apaga backups antigos; perder a chave mestra é perder os dados | Registrados em `docs/banco.md` para a revisão e para o piloto |
 | Pendências | OCI Vault (1.6) e cópia segura da chave mestra; cifrar conversas e orçamentos quando existirem; título e descrição de compromisso pessoal e nomes de profissional e serviço seguem em claro; tela de erro específica para dado ilegível | Fora do escopo da fatia; revisar com o Felipe |
+
+## 16. Decisões da fatia 1.3d (marcar pelo link, 16/12/2026)
+
+Detalhes técnicos em `docs/banco.md`, seção "Marcar pelo link". Aprovadas pelo Felipe em 16/12/2026: as 8 decisões do briefing e as 5 recomendações do plano técnico. Esta seção cobre o banco e as regras (PR A); a tela e as rotas públicas (PR B) acrescentam as suas decisões.
+
+| Tema | Decisão | Motivo |
+| --- | --- | --- |
+| Opção do dono | `permitir_marcar` no link, **desligada por padrão**; só liga o dono ou administrador, com auditoria | O link nasceu só de consulta; marcar é mudança de comportamento que o dono escolhe |
+| Código de gestão | 128 bits, só o SHA-256 no banco; vale para ver, cancelar e remarcar o agendamento. Cada remarcação gera código novo | Quem marcou não tem conta; o código é a prova de posse. Hash: banco vazado não revela códigos |
+| Gestão depende do endereço e da opção | Gerar novo endereço, desligar o link ou desligar "permitir marcar" invalida **de vez** os códigos de gestão existentes; religar **não** os revive (só vale o código criado depois). Implementado por `gestao_valida_desde` (veja `docs/banco.md`, "Invalidação dos links de gestão") | Quem controla o endereço controla o acesso; o dono revoga tudo de uma vez, sem risco de um código antigo voltar |
+| Aviso de privacidade | "Seu nome e WhatsApp ficam guardados com criptografia por <negócio> e são usados só para os seus agendamentos." | Transparência (LGPD) no ponto em que o dado é pedido |
+| Limite por IP | 5 marcações por hora por IP e link (por empresa) | Contém abuso sem exigir cadastro (em memória, por processo: ver riscos residuais) |
+| Limite por telefone | No máximo 2 agendamentos futuros de origem `link` por telefone, por empresa | Evita encher a agenda com um número só |
+| Ator de sistema | `ATOR_LINK_PUBLICO` (`...0001`) grava tudo que o link faz; trigger impede que o ator do link grave origem diferente de `link` e que `link` seja gravada por outro ator | A auditoria distingue o cliente do link de uma conta; não se forja a origem |
+| Cliente | O telefone achado ou criado em `clientes` (índice cego) liga o agendamento (`cliente_id`); o link cifra nome e telefone e **nunca decifra** | Mesmo cliente em canais diferentes; R12 e a regra do cofre preservadas |
+| Resposta única (R12) | Toda recusa de marcar é `{ ok: false }` sem motivo e toda recusa de horário na agenda (remarcar incluído) é o mesmo "indisponível"; os únicos motivos de remarcar e cancelar são `fora_do_prazo` e `ja_alterado`, do próprio agendamento do cliente. Código inválido, link desligado, código de gestão invalidado e outra empresa dão a mesma resposta (404) | Não revelar horário ocupado por compromisso, bloqueio, prazo ou cadastro |
+| Janela de marcação | Mesma da grade pública: do dia de hoje até hoje + 59 dias, passo de 15 minutos, mesmo predicado `app.horarios_livres`, só de empresa ativa. Um início fora de agora menos 1 dia até agora mais 62 dias é recusado antes do banco | A grade e a marcação não podem divergir |
+| Cancelar e remarcar | Prazo mínimo igual ao de antecedência da empresa; remarcar só para o mesmo serviço e duração; sem motivo guardado. `fora_do_prazo` e `ja_alterado` dizem respeito só ao PRÓPRIO agendamento do cliente (a partir do código de gestão dele); nunca revelam nada da agenda da equipe | Proteger o profissional; manter o link sem texto livre; R12 |
+| Idempotência | Repetir o mesmo pedido (mesmo código novo) devolve o mesmo agendamento, inclusive em duplo clique simultâneo | O cliente com internet ruim não duplica nem recebe erro |
+| Recusa não destrói a transação | `SAVEPOINT` por tentativa | Evita derrubar a conexão a cada recusa e desfaz o cliente novo |
+| Testes existentes | Só `plataforma-catalogo` (C2d) e `link-fronteira` (F2) ganharam itens nas listas (funções novas, arquivos novos). Nenhuma asserção de R1, R2, R3, R10, R12 ou cifra foi afrouxada | Os arquivos e funções novos entram nas listas de controle |
+| Riscos residuais aceitos | Limite por IP em memória vale por processo; o código de gestão, se vazado, permite cancelar e remarcar aquele agendamento; nome e telefone do cliente ficam acessíveis ao dono (é o negócio dele) | Registrado e aceito pelo Felipe |
+| Pendências (PR B) | Rotas e telas públicas (marcar, ver, cancelar, remarcar), tela do dono com "permitir marcar" e a contagem do dia, aviso de privacidade na tela, teste de fronteira da rota (F4, hoje ignorado por não haver a rota) | Fica para o PR B |

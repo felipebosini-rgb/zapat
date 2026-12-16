@@ -154,3 +154,47 @@ describe("K19. só cifra.ts e chave-mestra.ts usam as primitivas de cifra", () =
     ).toEqual([]);
   });
 });
+
+// ---------------------------------------------------------------------------------------------
+// K21 (fatia 1.3d): a marcação pelo link cifra, mas nunca decifra
+// ---------------------------------------------------------------------------------------------
+
+describe("K21. a marcação pelo link cifra e nunca decifra", () => {
+  const DB = "src/db/link-marcacao.ts";
+  const ROTA = "src/web/rotas/link-marcacao.ts";
+  const PROIBIDOS_NA_MARCACAO = [/decifrar/, /paraAgendamento/, /clientePorTelefone/];
+
+  it("o módulo de banco da marcação não usa decifrar, paraAgendamento nem clientePorTelefone", () => {
+    const fonte = semComentarios(ler(DB));
+    for (const termo of PROIBIDOS_NA_MARCACAO) {
+      expect(fonte, `${DB} contém ${termo}`).not.toMatch(termo);
+    }
+    // Controle positivo: ele cifra de verdade (nome do agendamento) e usa o cofre e os clientes.
+    expect(fonte).toMatch(/cifrar\("agendamentos\.cliente_nome"/);
+    const imports = importsRelativos(ler(DB));
+    expect(imports).toContain("./chaves.ts");
+    expect(imports).toContain("./clientes.ts");
+  });
+
+  it("o resumo do link não alcança cifra, cofre nem clientes", () => {
+    const grafo = alcancaveisDe("src/db/link-resumo.ts");
+    for (const proibido of PROIBIDOS_NO_LINK) {
+      expect(grafo.has(proibido), `não pode alcançar ${proibido}`).toBe(false);
+    }
+  });
+
+  it.skipIf(!existsSync(new URL(ROTA, raiz)))(
+    "a rota nova não usa os termos e não importa chaves nem cifra por nome (só o módulo de banco faz)",
+    () => {
+      const fonte = semComentarios(ler(ROTA));
+      for (const termo of PROIBIDOS_NA_MARCACAO) {
+        expect(fonte, `${ROTA} contém ${termo}`).not.toMatch(termo);
+      }
+      for (const i of importsRelativos(ler(ROTA))) {
+        expect(i, `${ROTA} importa ${i}`).not.toMatch(
+          /cifra|chave-mestra|chaves|clientes|db\/index|\/index\.ts$/,
+        );
+      }
+    },
+  );
+});

@@ -352,6 +352,83 @@ Não troque `CHAVE_MESTRA` sem passar por este procedimento: sem a chave que emb
 
 `prepararCifra(empresa)` (em `test/ajudantes/agenda.ts`, chamado por `semearEmpresa`) obtém o cifrador da empresa no mesmo cofre da aplicação e o guarda num Map do teste; `cifradoDeTeste(empresa, campo, texto)` e `decifradoDeTeste(...)` cifram e decifram de forma síncrona. Quem insere em `agendamentos` ou `clientes` direto no banco **precisa** cifrar (as restrições recusam texto em claro). `semearEmpresa(a, { semCifra: true })` não cria a chave (testes do primeiro uso). `test/cifra-varredura.test.ts` (K16) lê todas as tabelas como dono, sem RLS, e procura qualquer texto em claro ou material de chave.
 
+## Marcar pelo link (fatia 1.3d)
+
+Migração `20261222000001_marcar_pelo_link.sql`. Código: `src/db/link-marcacao.ts` (marcar, conferir horário, ler e cancelar e remarcar pelo código de gestão) e `src/db/link-resumo.ts` (contagem do dia para a tela do dono). Nenhum dos dois importa `agenda.ts`, `configuracao.ts`, `pool.ts` nem `pg` (override do biome e teste F3), e nenhum decifra (K21).
+
+### Atores de sistema
+
+`ATOR_LINK_PUBLICO = 00000000-0000-4000-8000-000000000001` (`src/dominio/atores.ts`). Não é uma conta: é o `app.ator_id` de toda gravação feita pelo link público, para a auditoria saber que veio do link. O `...0002` fica reservado para a secretária da 1.5. O trigger `agendamentos_1_ator_link` (BEFORE INSERT OR UPDATE, depois de `agendamentos_0_exigir_ator`) tem uma regra por operação, todas com SQLSTATE 42501:
+
+- **INSERT, regra (a):** o ator do link só insere agendamento com `origem = 'link'` (`ator_link_fora_do_link`).
+- **INSERT, regra (b):** `origem = 'link'` sem `remarcado_de_id` (uma marcação nova "pelo link") só é inserida pelo ator do link (`origem_link_sem_ator_link`). A remarcação feita no painel (com `remarcado_de_id`) passa, e a origem dela tem de ser igual à do original (`remarcacao_inconsistente`, em `app.agendamento_antes_de_inserir`). Assim um agendamento do link remarcado no painel continua "pelo link" e continua contando no limite do telefone.
+- **UPDATE:** o ator do link só altera (cancela, remarca) linha cuja origem ATUAL é `link` (`ator_link_fora_do_link`). Qualquer outro ator altera (status e motivo) como sempre; a regra (b) não se aplica ao UPDATE. Nenhum ator muda `origem` nem `cliente_id` de um agendamento existente: `agendamento_transicao` (comparação do `to_jsonb` sem as colunas livres) recusa com `agendamento_imutavel`, até para o dono do banco (teste M19).
+
+O trigger roda antes das CHECK (gatilhos BEFORE vêm primeiro), por isso uma origem inválida gravada pelo ator do link dá 42501, não 23514.
+
+### Colunas e tabelas novas
+
+| Objeto | O que é |
+| --- | --- |
+| `plataforma.links_agendamento.permitir_marcar` | `boolean NOT NULL DEFAULT false`. Desligada por padrão: o link só mostra horários até o dono ligar |
+| `plataforma.links_agendamento.gestao_valida_desde` | `timestamptz NOT NULL DEFAULT now()`. Só avança (`clock_timestamp()`, trigger `links_agendamento_invalidar_gestao`, função `app.link_invalidar_gestao`) quando o código é trocado (`gerar_link`), o link passa de ligado para desligado ou `permitir_marcar` passa de ligado para desligado. Religar não o move. Ver "Invalidação dos links de gestão" |
+| `agendamentos.origem` | CHECK `agendamentos_origem_valida` passou a aceitar `'painel'` e `'link'` |
+| `agendamentos.cliente_id` | `uuid`, FK composta `agendamentos_cliente_fk (empresa_id, cliente_id)` para `clientes(empresa_id, id)`. CHECK `agendamentos_link_tem_cliente`: `origem = 'link'` exige `cliente_id` |
+| Índices | `agendamentos_cliente_idx` (limite de futuros por telefone) e `agendamentos_link_criado_idx` (contagem do dia) |
+| `public.agendamentos_gestao` | Uma linha por agendamento marcado pelo link: `agendamento_id` (PK), `empresa_id`, `token_hash bytea` (SHA-256, 32 bytes, `UNIQUE (empresa_id, token_hash)`). RLS e FORCE RLS. `GRANT SELECT, INSERT` apenas: não se altera nem se apaga. **Sem auditoria** (a linha é segredo derivado; o agendamento já é auditado). Trigger `agendamentos_gestao_valida` recusa (23514 `gestao_invalida`) quem não é o ator do link ou aponta agendamento que não seja `origem = 'link'` e `confirmado` |
+| Remarcação | `app.agendamento_antes_de_inserir()` agora também trata como inconsistente a cópia que muda `cliente_id` ou `origem` do agendamento de origem (`remarcacao_inconsistente`) |
+
+### Código de gestão
+
+128 bits aleatórios (`gerarCodigoLink`, 22 caracteres base64url). Só o SHA-256 (`hashToken`) vai ao banco; o código em claro existe só na resposta da marcação e na URL do cliente. Cada remarcação gera um código novo (o antigo passa a valer como "remarcado"). A gestão **depende** do endereço do link e da opção: gerar novo endereço, desligar o link ou desligar "permitir marcar" invalida os códigos (a leitura passa por `plataforma.marcacao_do_link`, que exige link ligado e `permitir_marcar`).
+
+### Invalidação dos links de gestão (`gestao_valida_desde`)
+
+Decisão aprovada pelo Felipe: gerar endereço novo, desligar o link e desligar "permitir marcar" matam **de vez** todos os códigos de gestão que já existem, e religar **não** os revive. Como funciona:
+
+- `plataforma.links_agendamento.gestao_valida_desde` guarda o instante da última invalidação (relógio do banco). Um trigger `BEFORE UPDATE` (`links_agendamento_invalidar_gestao`) o atualiza com `clock_timestamp()` quando o código muda, quando `ativo` vai de `true` para `false` ou quando `permitir_marcar` vai de `true` para `false`. Por ser trigger, vale também para `gerar_link`, `definir_link_ativo`, `definir_marcar_link` e para uma alteração feita direto no banco.
+- `plataforma.marcacao_do_link` devolve o instante junto com `empresa_id` e `mostrar_precos` (`MarcacaoDoLink.gestaoValidaDesde`). Ele é **texto opaco** (`timestamptz::text`, com microssegundos): a rota o repassa SEM conversão. Passar por `Date` perderia os microssegundos e deixaria a comparação frouxa.
+- `gestaoPorToken(empresa, token, mostrarPrecos, gestaoValidaDesde)`, `cancelarPeloLink(empresa, token, gestaoValidaDesde)` e `remarcarPeloLink(empresa, token, destino, tokenNovo, gestaoValidaDesde)` só aceitam o registro de `agendamentos_gestao` com `criado_em > gestaoValidaDesde` (o `criado_em` é o `now()` do banco). Token mais velho é tratado como inexistente (`null`, a rota responde 404), igual a token desconhecido, de outra empresa ou fora do formato. Instante ilegível também dá `null`.
+- A comparação é **estrita**: se os dois instantes coincidirem, a invalidação vence.
+- Religar o link ou "permitir marcar" não move o instante: o token antigo continua morto; o criado depois da religação vale. Preços, salvar o mesmo valor e ligar o que já está ligado não invalidam.
+- `marcarPeloLink` não recebe o instante (repetir um token já gravado devolve `repetido: true` sem dado novo; a página de gestão desse token responderá 404). `remarcarPeloLink` repete a regra no atalho do duplo clique: com o token antigo invalidado, o resultado é `null`, nunca "repetido".
+- A janela de corrida (uma marcação que já passou pela rota no instante exato em que o dono invalida) é aceita: o token dela nasce depois do instante e vale, e o agendamento é legítimo.
+
+### Funções em `plataforma` (SECURITY DEFINER, regras 1 a 6)
+
+| Função | Para que serve |
+| --- | --- |
+| `marcacao_do_link(p_codigo text)` | Como `empresa_do_link`, mas só devolve o link com `permitir_marcar`. Devolve `empresa_id`, `mostrar_precos` e `gestao_valida_desde` |
+| `permite_marcar_link(p_sessao_hash bytea)` | Estado da opção para a tela do dono (NULL sem link). Usa `gestor_da_sessao` |
+| `definir_marcar_link(p_sessao_hash bytea, p_permitir boolean)` | Liga ou desliga a opção. Audita `{permitir_marcar}` em `public.auditoria`; mesmo valor não grava linha; parâmetro NULL dá 22023 |
+
+### Como marcar com segurança (resumo)
+
+Tudo numa transação de `comEmpresa(..., { atorId: ATOR_LINK_PUBLICO })`, depois de obter o cofre (cofre antes de `comEmpresa`):
+
+1. Idempotência: se o hash do código já existe, devolve o agendamento já feito (`repetido: true`).
+2. Ordem de travas: empresa (`FOR SHARE`, confere ativa), cliente (achar ou criar), profissional (`FOR UPDATE`), linha do agendamento (remarcar e cancelar).
+3. `SAVEPOINT marcacao_link`: numa recusa, `ROLLBACK TO SAVEPOINT` desfaz o cliente novo ou a remarcação pela metade sem destruir a conexão; depois repete-se a checagem de idempotência (clique duplo simultâneo devolve o mesmo resultado, não recusa).
+4. Limite de futuros: `pg_advisory_xact_lock(7301, hashtext(cliente_id))` e contagem dos agendamentos de origem `link` futuros do cliente; ao chegar em `LIMITE_FUTUROS_LINK_POR_TELEFONE` (2), recusa.
+5. Horário: o mesmo predicado da grade pública, `app.horarios_livres(prof, duração, dia, NULL, clock_timestamp(), 15)` com `inicio` igual ao pedido e dia entre hoje e hoje + 59, **da empresa ativa** (empresa inativa não tem dia, então nunca há horário livre); antes de ir ao banco, `inicio` fora da janela sã (agora menos 1 dia até agora mais 62 dias) é recusado com a recusa neutra nas três operações (`marcarPeloLink`, `horarioLivreNoLink`, `remarcarPeloLink`); depois o INSERT, onde R1 (`agendamentos_sem_sobreposicao`) é a barreira final.
+6. O módulo nunca lê `e.message`: só `code` e `constraint`. 23P01 e 23514 sem constraint viram recusa; 23514 com constraint é bug (`ErroLinkMarcacao("erro_interno")`). Todo resultado de recusa é `{ ok: false }` sem motivo (R12 colapsado na estrutura do tipo).
+
+A cifra (`prepararCliente` e o nome do agendamento) roda dentro do mesmo tratamento de erro do módulo: qualquer falha vira `ErroLinkMarcacao("erro_interno")`, sem texto em claro. `remarcarPeloLink` com token fora do formato devolve `null` (como cancelar e a gestão); o token novo ruim ou igual ao atual é recusa neutra. `gestaoPorToken` devolve também `servicoId` e `profissionalId` (não são segredo: já aparecem na URL da grade pública), para a tela de remarcar montar a grade.
+
+Cancelar é um UPDATE atômico (status `cancelado`, sem motivo; `motivo_cancelamento` fica NULL). Remarcar exige o mesmo serviço e a mesma duração, e cria a linha nova copiando os bytes cifrados do nome, `cliente_id`, `origem` e preço (nada é decifrado).
+
+### Leitura da agenda do painel
+
+`Agendamento` (em `src/db/agenda.ts`) ganhou `origem` e `clienteTelefone` (decifrado do cliente ligado; falha vira `dado_ilegivel`). `remarcar` do painel copia `cliente_id` e `origem`.
+
+### Reversão
+
+A migração só adiciona (coluna com valor padrão, tabela nova, funções, trigger, constraints) e não exige tabela vazia. O bloco `down` é vazio, como nas demais: reverter é recriar o banco de desenvolvimento. **Não reverter o código mantendo o esquema novo**: o código antigo não conhece `cliente_id` obrigatório para `origem = 'link'` nem o trigger do ator do link.
+
+### Para testes
+
+`test/ajudantes/link-marcacao.ts` (`mundoLink`, `permitirMarcar`, `semearAgendamentoDoLink`, `agendamentosDe`, `clientesDe`, `gestoesDe`, `auditoriaDe`). `test/link-marcacao-banco.test.ts` (M1 a M19; `linkDe(a)` aceita o instante da invalidação como último argumento opcional e, sem ele, usa o atual do link da empresa; os testes de M17 passam o instante explícito), `test/link-marcacao-concorrencia.test.ts` (MC1 a MC10: inclui remarcar×remarcar no mesmo horário, link×painel no mesmo agendamento, remarcar×marcar e marcar×marcar no mesmo horário; usa `DB_POOL_MAX=30`) e `test/link-marcacao-fronteira.test.ts` (F3 a F5).
+
 ## Migrações
 
 [dbmate](https://github.com/amacneil/dbmate) (pacote npm `dbmate`), SQL puro em `db/migracoes/`, só para frente (o bloco `-- migrate:down` existe vazio porque o dbmate o exige). Cada arquivo roda numa transação. Comando: `pnpm db:migrate` (usa `DATABASE_URL_OWNER`). Em produção só por implantação versionada, nunca à mão (premissas, seção 5).

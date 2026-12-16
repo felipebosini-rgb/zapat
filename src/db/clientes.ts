@@ -3,8 +3,11 @@ import type { ContaId } from "../dominio/conta-id.ts";
 import type { EmpresaId } from "../dominio/empresa-id.ts";
 import { normalizarTelefone } from "../dominio/telefone.ts";
 import { ErroCifra } from "../seguranca/cifra.ts";
-import { type Cofre, obterCofre } from "./chaves.ts";
-import { type ComEmpresa, comEmpresa as comEmpresaPadrao } from "./com-empresa.ts";
+import { type CifradorEmpresa, type Cofre, obterCofre } from "./chaves.ts";
+import { type ComEmpresa, comEmpresa as comEmpresaPadrao, type Transacao } from "./com-empresa.ts";
+
+// O cofre lança isto para empresa inexistente; quem usa o cofre (agenda, link) o reconhece daqui.
+export { ErroEmpresaInexistente } from "./plataforma.ts";
 
 /**
  * Clientes (`public.clientes`): nome e telefone cifrados por campo e um índice cego do telefone
@@ -45,6 +48,72 @@ export interface ClienteLido {
   readonly telefone: string;
 }
 
+/** Nome e telefone já validados e cifrados, mais o índice cego do telefone (nada em claro). */
+export interface ClienteCifrado {
+  readonly nome: Buffer;
+  readonly telefone: Buffer;
+  /** HMAC-SHA256 do E.164 com chave da empresa (32 bytes). */
+  readonly indice: Buffer;
+}
+
+/**
+ * Valida (`lerTextoObrigatorio`, `normalizarTelefone`), cifra `clientes.nome` e `clientes.telefone`
+ * e calcula o índice cego do telefone. `null` se o nome ou o telefone não valem. Síncrona: o
+ * cifrador já vem do cofre, obtido ANTES de `comEmpresa` (veja chaves.ts). Serve a quem precisa
+ * criar o cliente na MESMA transação de outra gravação (o link público).
+ */
+export function prepararCliente(
+  cifrador: CifradorEmpresa,
+  entrada: EntradaCliente,
+): ClienteCifrado | null {
+  const nome = lerTextoObrigatorio(entrada.nome, CLIENTE_NOME_MAX);
+  const e164 = normalizarTelefone(entrada.telefone);
+  if (nome === null || e164 === null) {
+    return null;
+  }
+  return {
+    nome: cifrador.cifrar("clientes.nome", nome),
+    telefone: cifrador.cifrar("clientes.telefone", e164),
+    indice: cifrador.indiceTelefone(e164),
+  };
+}
+
+/**
+ * Acha ou cria o cliente DENTRO de uma transação já aberta (`comEmpresa` com ator): `INSERT ...
+ * ON CONFLICT DO NOTHING` e, se não inseriu, busca pelo índice. Chamadas simultâneas com o mesmo
+ * telefone terminam numa linha só (o segundo INSERT espera o primeiro). O nome de um cliente que
+ * já existe NÃO muda. Se o outro INSERT desfez no meio, a transação inteira falha.
+ */
+export async function acharOuCriarClienteNaTransacao(
+  tx: Transacao,
+  empresaId: EmpresaId,
+  cifrado: ClienteCifrado,
+): Promise<ClienteAchado> {
+  const novo = await tx.query<{ id: string }>(
+    `INSERT INTO public.clientes (empresa_id, nome, telefone, telefone_indice)
+     VALUES ($1, $2, $3, $4)
+     ON CONFLICT (empresa_id, telefone_indice) DO NOTHING
+     RETURNING id`,
+    [empresaId, cifrado.nome, cifrado.telefone, cifrado.indice],
+  );
+  const criado = novo.rows[0];
+  if (criado) {
+    return { id: criado.id, criado: true };
+  }
+  // Já existia (ou outra transação inseriu primeiro e o INSERT esperou por ela).
+  const existente = await tx.query<{ id: string }>(
+    "SELECT id FROM public.clientes WHERE empresa_id = $1 AND telefone_indice = $2",
+    [empresaId, cifrado.indice],
+  );
+  const achado = existente.rows[0];
+  if (!achado) {
+    // Só se o outro INSERT desfez no meio (ROLLBACK) e o cliente sumiu: a transação
+    // inteira falha em vez de devolver um id que não existe. O erro não leva dado.
+    throw new Error("cliente_nao_encontrado_apos_conflito");
+  }
+  return { id: achado.id, criado: false };
+}
+
 export interface Clientes {
   /**
    * Acha o cliente pelo telefone ou cria. `INSERT ... ON CONFLICT DO NOTHING` e, se não inseriu,
@@ -72,47 +141,24 @@ export interface OpcoesClientes {
 export function criarClientes({ comEmpresa, cofre }: OpcoesClientes): Clientes {
   return {
     async acharOuCriarCliente(empresaId, atorId, entrada) {
-      const nome = lerTextoObrigatorio(entrada.nome, CLIENTE_NOME_MAX);
-      const e164 = normalizarTelefone(entrada.telefone);
-      if (nome === null || e164 === null) {
+      // Valida antes de ir ao cofre: entrada inválida não cria a chave da empresa.
+      if (
+        lerTextoObrigatorio(entrada.nome, CLIENTE_NOME_MAX) === null ||
+        normalizarTelefone(entrada.telefone) === null
+      ) {
         throw new ErroCliente("dados_invalidos");
       }
 
       // Antes de comEmpresa, nunca dentro: o cofre usa o pool em autocommit (veja chaves.ts).
       const cifrador = await cofre.daEmpresa(empresaId);
-      const nomeCifrado = cifrador.cifrar("clientes.nome", nome);
-      const telefoneCifrado = cifrador.cifrar("clientes.telefone", e164);
-      const indice = cifrador.indiceTelefone(e164);
+      const cifrado = prepararCliente(cifrador, entrada);
+      if (cifrado === null) {
+        throw new ErroCliente("dados_invalidos");
+      }
 
-      return comEmpresa(
-        empresaId,
-        async (tx) => {
-          const novo = await tx.query<{ id: string }>(
-            `INSERT INTO public.clientes (empresa_id, nome, telefone, telefone_indice)
-             VALUES ($1, $2, $3, $4)
-             ON CONFLICT (empresa_id, telefone_indice) DO NOTHING
-             RETURNING id`,
-            [empresaId, nomeCifrado, telefoneCifrado, indice],
-          );
-          const criado = novo.rows[0];
-          if (criado) {
-            return { id: criado.id, criado: true };
-          }
-          // Já existia (ou outra transação inseriu primeiro e o INSERT esperou por ela).
-          const existente = await tx.query<{ id: string }>(
-            "SELECT id FROM public.clientes WHERE empresa_id = $1 AND telefone_indice = $2",
-            [empresaId, indice],
-          );
-          const achado = existente.rows[0];
-          if (!achado) {
-            // Só se o outro INSERT desfez no meio (ROLLBACK) e o cliente sumiu: a transação
-            // inteira falha em vez de devolver um id que não existe. O erro não leva dado.
-            throw new Error("cliente_nao_encontrado_apos_conflito");
-          }
-          return { id: achado.id, criado: false };
-        },
-        { atorId },
-      );
+      return comEmpresa(empresaId, (tx) => acharOuCriarClienteNaTransacao(tx, empresaId, cifrado), {
+        atorId,
+      });
     },
 
     async clientePorTelefone(empresaId, telefone) {
