@@ -189,3 +189,14 @@ Todas as perguntas do briefing foram respondidas pelo Felipe.
 | 7 | Teto de custo variável | R$ 0,50 por conversa |
 | 8 | Onde fica o código | Repositório privado novo no GitHub |
 | 9 | Página de WhatsApp no painel | Conectar número e ver conversas, com coexistência |
+
+## 10. Decisões da fatia 1.1 (16/12/2026)
+
+| Tema | Decisão | Motivo |
+| --- | --- | --- |
+| Id das empresas | UUID v7 gerado no banco (PostgreSQL 18) | Não adivinhável e indexa bem |
+| Migrações | dbmate, SQL puro, só para frente | RLS, papéis e restrições ficam claros em SQL |
+| Acesso ao banco | `pg` atrás de um único `comEmpresa()`; contexto por `set_config` local à transação, `RESET ALL` ao devolver a conexão | Impede vazamento de empresa entre requisições |
+| Papéis | `zapat_owner` (dono, migrações) e `zapat_app` (aplicação, sem poder de desligar RLS) | R2 garantida pelo banco, não só pelo código |
+| RLS | ENABLE + FORCE em toda tabela com `empresa_id`, política única `isolamento_empresa` | Falha fechada: sem empresa definida, nada aparece |
+| Ferramentas | pnpm, TypeScript strict, Vitest, Biome | Detalhes em `docs/banco.md` e `README.md` |

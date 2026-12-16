@@ -1,0 +1,27 @@
+name: zapat
+
+services:
+  postgres:
+    image: postgres:18-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?defina POSTGRES_PASSWORD no .env}
+      ZAPAT_OWNER_PASSWORD: ${ZAPAT_OWNER_PASSWORD:?defina ZAPAT_OWNER_PASSWORD no .env}
+      ZAPAT_APP_PASSWORD: ${ZAPAT_APP_PASSWORD:?defina ZAPAT_APP_PASSWORD no .env}
+    ports:
+      - "127.0.0.1:${DB_PORT:-5432}:5432"
+    volumes:
+      # Imagem postgres 18+: o volume monta em /var/lib/postgresql (PGDATA = /var/lib/postgresql/18/docker).
+      - pgdata:/var/lib/postgresql
+      - ./db/bootstrap:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      # Via TCP: durante o initdb o servidor temporario so escuta em socket Unix,
+      # entao so fica saudavel depois que o bootstrap terminou.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d postgres"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+      start_period: 5s
+
+volumes:
+  pgdata:
