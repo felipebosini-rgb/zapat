@@ -1,0 +1,209 @@
+import {
+  createCipheriv,
+  createDecipheriv,
+  createHmac,
+  createSecretKey,
+  hkdfSync,
+  type KeyObject,
+  randomBytes,
+} from "node:crypto";
+import type { EmpresaId } from "../dominio/empresa-id.ts";
+
+/**
+ * Criptografia por campo (fatia 1.3c). Só `node:crypto`, nenhuma dependência.
+ *
+ * Formato do texto cifrado (coluna `bytea`):
+ *
+ *   byte 0         formato = 0x01 (AES-256-GCM, nonce de 12 bytes, tag de 16)
+ *   bytes 1..4     versão da chave da empresa (uint32 big-endian)
+ *   bytes 5..16    nonce (12 bytes aleatórios, um novo a cada cifra)
+ *   bytes 17..n-17 texto cifrado (UTF-8)
+ *   últimos 16     tag de autenticação
+ *
+ * Sobrecarga de 33 bytes; o menor valor possível tem 34 (texto vazio nunca é cifrado). O AAD (não
+ * gravado) amarra o texto à empresa, ao campo e ao cabeçalho: copiar o valor para outra empresa,
+ * outro campo ou outra versão faz a autenticação falhar. O id do registro NÃO entra no AAD
+ * (remarcar copia os bytes; risco residual documentado). O tamanho do texto não é escondido.
+ *
+ * Nenhum erro, mensagem ou log deste módulo leva chave, texto em claro ou bytes.
+ */
+
+/** Campos que podem ser cifrados. Fechado de propósito: o campo entra no AAD. */
+export type CampoCifrado =
+  | "agendamentos.cliente_nome"
+  | "agendamentos.observacao"
+  | "agendamentos.motivo_cancelamento"
+  | "clientes.nome"
+  | "clientes.telefone";
+
+export type CodigoErroCifra =
+  "formato_invalido" | "versao_desconhecida" | "autenticacao_falhou" | "chave_mestra_desconhecida";
+
+const MENSAGENS: Readonly<Record<CodigoErroCifra, string>> = {
+  formato_invalido: "dado cifrado em formato inválido",
+  versao_desconhecida: "versão de chave desconhecida",
+  autenticacao_falhou: "falha na autenticação do dado cifrado",
+  chave_mestra_desconhecida: "chave mestra desconhecida",
+};
+
+/** Erro de criptografia: o código é fixo e a mensagem nunca leva texto, chave nem bytes. */
+export class ErroCifra extends Error {
+  readonly codigo: CodigoErroCifra;
+  constructor(codigo: CodigoErroCifra) {
+    super(MENSAGENS[codigo]);
+    this.name = "ErroCifra";
+    this.codigo = codigo;
+  }
+}
+
+/** Primeiro byte de todo valor cifrado. */
+export const FORMATO_AES_GCM = 0x01;
+const TAMANHO_NONCE = 12;
+const TAMANHO_TAG = 16;
+const TAMANHO_CABECALHO = 5; // formato (1) + versão da chave (4)
+/** Bytes que o formato soma ao texto em UTF-8. */
+export const SOBRECARGA_CIFRA = TAMANHO_CABECALHO + TAMANHO_NONCE + TAMANHO_TAG; // 33
+const TAMANHO_MINIMO = SOBRECARGA_CIFRA + 1; // 34
+
+const AAD_PREFIXO = Buffer.from("zapat:campo:v1\0", "utf8");
+const INFO_CAMPO = "zapat/v1/campo";
+const INFO_INDICE = "zapat/v1/indice-cego";
+const PREFIXO_INDICE_TELEFONE = "telefone:v1:";
+
+/** UUID da empresa em 16 bytes binários (entra no AAD, no sal do HKDF e no AAD da DEK). */
+export function bytesDaEmpresa(empresaId: EmpresaId): Buffer {
+  return Buffer.from(empresaId.replaceAll("-", ""), "hex");
+}
+
+/** HKDF-SHA256 de 32 bytes, devolvido como Buffer. */
+export function derivar(
+  segredo: Uint8Array | KeyObject,
+  sal: Uint8Array,
+  info: string,
+  bytes = 32,
+): Buffer {
+  return Buffer.from(hkdfSync("sha256", segredo, sal, info, bytes));
+}
+
+function montarAad(empresa: Buffer, campo: CampoCifrado, cabecalho: Buffer): Buffer {
+  return Buffer.concat([
+    AAD_PREFIXO,
+    empresa,
+    Buffer.from(campo, "utf8"),
+    Buffer.from([0]),
+    cabecalho,
+  ]);
+}
+
+/**
+ * O que uma empresa usa para cifrar e decifrar. Síncrono: a chave já foi obtida (ver cofre em
+ * `src/db/chaves.ts`). Nunca expõe a DEK nem as chaves derivadas.
+ */
+export interface CifradorEmpresa {
+  /** Versão da chave usada para cifrar. */
+  readonly versaoAtual: number;
+  /** Cifra um texto não vazio. Vazio ou grande demais para o formato: `formato_invalido`. */
+  cifrar(campo: CampoCifrado, texto: string): Buffer;
+  /** Decifra e autentica. Falha com `ErroCifra` (nunca devolve texto parcial). */
+  decifrar(campo: CampoCifrado, valor: Uint8Array): string;
+  /** Índice cego do telefone em E.164: HMAC-SHA256 de 32 bytes, por empresa. */
+  indiceTelefone(e164: string): Buffer;
+}
+
+/** Uma DEK (32 bytes) de uma versão. O chamador pode zerar o buffer depois da chamada. */
+export interface ChaveDaEmpresa {
+  readonly versao: number;
+  readonly dek: Uint8Array;
+}
+
+/**
+ * Cria o cifrador da empresa a partir das DEKs (uma por versão). Cifra com a maior versão e
+ * decifra qualquer versão presente; versão ausente: `versao_desconhecida`. As chaves derivadas
+ * (campo e índice cego) ficam como `KeyObject`; a DEK não é guardada.
+ */
+export function criarCifrador(
+  empresaId: EmpresaId,
+  chaves: readonly ChaveDaEmpresa[],
+): CifradorEmpresa {
+  if (chaves.length === 0) {
+    throw new ErroCifra("versao_desconhecida");
+  }
+  const empresa = bytesDaEmpresa(empresaId);
+  const porVersao = new Map<number, KeyObject>();
+  let indice: KeyObject | undefined;
+  let versaoAtual = 0;
+  for (const c of chaves) {
+    if (!Number.isInteger(c.versao) || c.versao < 1 || c.versao > 0xffffffff) {
+      throw new ErroCifra("versao_desconhecida");
+    }
+    if (c.dek.length !== 32) {
+      throw new ErroCifra("formato_invalido");
+    }
+    porVersao.set(c.versao, createSecretKey(derivar(c.dek, empresa, INFO_CAMPO)));
+    if (c.versao > versaoAtual) {
+      versaoAtual = c.versao;
+      indice = createSecretKey(derivar(c.dek, empresa, INFO_INDICE));
+    }
+  }
+  const chaveAtual = porVersao.get(versaoAtual);
+  if (!chaveAtual || !indice) {
+    throw new ErroCifra("versao_desconhecida");
+  }
+  const chaveIndice = indice;
+
+  return {
+    versaoAtual,
+
+    cifrar(campo, texto) {
+      if (typeof texto !== "string" || texto === "") {
+        throw new ErroCifra("formato_invalido");
+      }
+      const cabecalho = Buffer.alloc(TAMANHO_CABECALHO);
+      cabecalho.writeUInt8(FORMATO_AES_GCM, 0);
+      cabecalho.writeUInt32BE(versaoAtual, 1);
+      const nonce = randomBytes(TAMANHO_NONCE);
+      const cifra = createCipheriv("aes-256-gcm", chaveAtual, nonce, {
+        authTagLength: TAMANHO_TAG,
+      });
+      cifra.setAAD(montarAad(empresa, campo, cabecalho));
+      const miolo = Buffer.concat([cifra.update(texto, "utf8"), cifra.final()]);
+      return Buffer.concat([cabecalho, nonce, miolo, cifra.getAuthTag()]);
+    },
+
+    decifrar(campo, valor) {
+      if (!(valor instanceof Uint8Array) || valor.length < TAMANHO_MINIMO) {
+        throw new ErroCifra("formato_invalido");
+      }
+      const bytes = Buffer.from(valor.buffer, valor.byteOffset, valor.byteLength);
+      if (bytes.readUInt8(0) !== FORMATO_AES_GCM) {
+        throw new ErroCifra("formato_invalido");
+      }
+      const chave = porVersao.get(bytes.readUInt32BE(1));
+      if (!chave) {
+        throw new ErroCifra("versao_desconhecida");
+      }
+      const cabecalho = bytes.subarray(0, TAMANHO_CABECALHO);
+      const nonce = bytes.subarray(TAMANHO_CABECALHO, TAMANHO_CABECALHO + TAMANHO_NONCE);
+      const miolo = bytes.subarray(TAMANHO_CABECALHO + TAMANHO_NONCE, bytes.length - TAMANHO_TAG);
+      const tag = bytes.subarray(bytes.length - TAMANHO_TAG);
+      try {
+        const decifra = createDecipheriv("aes-256-gcm", chave, nonce, {
+          authTagLength: TAMANHO_TAG,
+        });
+        decifra.setAAD(montarAad(empresa, campo, cabecalho));
+        decifra.setAuthTag(tag);
+        const texto = Buffer.concat([decifra.update(miolo), decifra.final()]);
+        return new TextDecoder("utf-8", { fatal: true }).decode(texto);
+      } catch {
+        // Autenticação (ou UTF-8) falhou: o motivo detalhado do OpenSSL não interessa e não sai.
+        throw new ErroCifra("autenticacao_falhou");
+      }
+    },
+
+    indiceTelefone(e164) {
+      return createHmac("sha256", chaveIndice)
+        .update(PREFIXO_INDICE_TELEFONE + e164, "utf8")
+        .digest();
+    },
+  };
+}
