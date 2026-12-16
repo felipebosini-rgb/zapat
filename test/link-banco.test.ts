@@ -18,6 +18,7 @@ import {
   type Ambiente,
   abrirAmbiente,
   cenarioBasico,
+  cifradoDeTeste,
   comoDonoAtor,
   erroDe,
   fecharAmbiente,
@@ -777,7 +778,7 @@ describe("G1. grade do dia", () => {
       (tx) =>
         tx.query(
           "UPDATE public.agendamentos SET status = 'cancelado', motivo_cancelamento = $2 WHERE id = $1",
-          [id, MARCADORES.motivo],
+          [id, cifradoDeTeste(c.empresa, "agendamentos.motivo_cancelamento", MARCADORES.motivo)],
         ),
       { atorId: a.ator },
     );
