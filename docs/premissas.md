@@ -235,3 +235,24 @@ Todas as perguntas do briefing foram respondidas pelo Felipe.
 | Direitos em `empresas` | O app só altera `id`, `nome`, `endereco` e `fuso_horario` (GRANT por coluna); `ativo` e `criado_em` ficam fora | `id` fica na lista para a RLS continuar recusando a troca de empresa; `ativo` será a chave de suspensão |
 | Limite conhecido | `app.ator_id`, como `app.empresa_id`, é variável de transação: SQL arbitrário como `zapat_app` poderia forjá-lo | Mesma regra da RLS: todo SQL é parametrizado e nunca vem do usuário |
 | Pendências | Tela para o dono consultar a auditoria (não está na fatia) e prazo de retenção da auditoria | Ficam para fatias seguintes |
+
+## 13. Decisões da fatia 1.3a (banco da agenda, 16/12/2026)
+
+| Tema | Decisão | Motivo |
+| --- | --- | --- |
+| Profissional | Tabela própria, sem login nesta fatia. Nunca se apaga: desativa e reativa. Não desativa com agendamento futuro ativo | Histórico e agenda futura precisam do profissional antigo |
+| Quem faz o quê | Tabela `profissionais_servicos`. Ao criar um profissional, todos os serviços ativos vêm marcados, a menos que se passe a lista | Cada profissional faz só alguns serviços |
+| Escala | Sem escala própria por profissional: todos seguem o funcionamento da empresa. Folga vira compromisso pessoal | Menos regra; cobre o piloto |
+| Antecedência | `empresas.antecedencia_min`, de 0 a 10080 minutos, padrão 60, vale também no painel | Decisão do Felipe |
+| R1 | Restrição de exclusão `btree_gist` em (empresa, profissional, período `[)`) para status ativos. Encostar pode. FKs compostas `(empresa_id, id)` em tudo | O banco garante mesmo com pedidos simultâneos |
+| R3 | O banco garante funcionamento, pausa, compromisso pessoal e profissional ativo (trigger com a trava do profissional). O backend garante, na mesma transação, antecedência, passado, horizonte de 180 dias, serviço ativo e profissional que faz o serviço | O que depende de "agora" não cabe em restrição |
+| R10 | Sem DELETE (nem para o dono do banco). UPDATE só de `status` e `motivo_cancelamento`, só de ativo para cancelado ou remarcado. Remarcar encerra a linha antiga e cria outra ligada a ela, com o mesmo serviço, cliente, duração e preço original | Histórico completo e auditável |
+| Ator | `exigir_ator` nas 4 tabelas novas: gravar sem `atorId` dá 42501. Nas tabelas antigas continua opcional | Toda mudança da agenda tem autor |
+| Preço | Copiado do serviço ao marcar (`preco_centavos`, inteiro). Mudar o serviço depois não muda o agendamento | R13 e histórico |
+| Fuso e verão | Conversão de hora local para instante só no PostgreSQL (`AT TIME ZONE`). Fuso validado no banco (`22023`). Trocar o fuso com agendamento futuro ativo é recusado. Hora inexistente ou repetida segue o PostgreSQL, fixado em teste | Um só lugar faz a conta |
+| R12 antecipada | `app.ocupacao` devolve só faixas de tempo; `app.horarios_livres` devolve só (instante, rótulo). O link público (1.3b) só pode usar essas funções | Título, descrição e cliente nunca saem |
+| Concorrência | Ordem fixa de travas: empresa, profissional de destino, linha do agendamento. Conferência da agenda em função VOLATILE depois da trava | Sem deadlock e sem retrato velho |
+| Erros | Resultados tipados (`ocupado`, `ja_alterado`...). O DETAIL do PostgreSQL (ids e horários) nunca vai para a tela | Não vazar dado de agenda |
+| Adiado da 1.2b | Entram: concorrência de horários, fuso validado, ator obrigatório nas tabelas novas. Continua pendente: `24:00` e intervalo que cruza a meia-noite | Os segmentos do piloto não atravessam a meia-noite |
+| Limites | Agendamento de 5 min a 12 h e bloqueio de 5 min a 62 dias, em minuto inteiro; horizonte de 180 dias. Telefone do cliente fica fora (exige criptografia por campo) | Evita dado absurdo |
+| Pendências | Telas (PR 1.3a-painel). Origem de sistema para a secretária gravar sem conta (1.5). Remarcar com serviço já desativado é permitido; trocar de profissional exige que o novo faça o serviço | Decididas na implementação; revisar com o Felipe |
