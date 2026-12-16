@@ -1,3 +1,18 @@
+export type { Cofre, OpcoesCofre } from "./chaves.ts";
+export { criarCofre, ErroCofre, obterCofre } from "./chaves.ts";
+export type {
+  ClienteAchado,
+  ClienteLido,
+  Clientes,
+  EntradaCliente,
+  OpcoesClientes,
+} from "./clientes.ts";
+export {
+  acharOuCriarCliente,
+  clientePorTelefone,
+  criarClientes,
+  ErroCliente,
+} from "./clientes.ts";
 export type { ComEmpresa, OpcoesComEmpresa, Resultado, Transacao } from "./com-empresa.ts";
 export { comEmpresa } from "./com-empresa.ts";
 export type {
