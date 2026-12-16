@@ -4,8 +4,10 @@ declare const marca: unique symbol;
 export type Email = string & { readonly [marca]: "Email" };
 
 const TAMANHO_MAXIMO = 254;
-// Formato prático: algo@dominio.tld, sem espaços, sem segundo "@". Quem confirma a posse é o link enviado.
-const FORMATO = /^[^\s@]{1,64}@[^\s@.]+(\.[^\s@.]+)+$/;
+// Formato prático e estrito: só letras, números e . _ % + - antes do "@"; domínio com letras, números e
+// hífen. Vírgula, ponto e vírgula, aspas e <> ficam de fora porque o envio de e-mail (nodemailer) trata
+// "a,b@c.com" como DOIS destinatários. Quem confirma a posse é o link enviado.
+const FORMATO = /^[a-z0-9._%+-]{1,64}@[a-z0-9-]+(\.[a-z0-9-]+)+$/;
 
 /** Normaliza para comparar e gravar: NFKC, trim, minúsculas (igual ao CHECK do banco). */
 export function normalizarEmail(texto: string): string {

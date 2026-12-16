@@ -15,6 +15,22 @@ describe("e-mail", () => {
     }
     expect(parseEmail(`${"a".repeat(250)}@x.com`)).toBeNull();
   });
+
+  it("recusa endereços que o envio leria como mais de um destinatário ou com HTML", () => {
+    for (const ruim of [
+      "a,b@c.com",
+      "a;b@c.com",
+      '"x"@c.com',
+      "<a>@c.com",
+      "a@c.com,d@e.com",
+      "a@c;d.com",
+    ]) {
+      expect(parseEmail(ruim)).toBeNull();
+    }
+    expect(parseEmail("joao.silva+agenda@barbearia-do-ze.com.br")).toBe(
+      "joao.silva+agenda@barbearia-do-ze.com.br",
+    );
+  });
 });
 
 describe("papel e conta-id", () => {
