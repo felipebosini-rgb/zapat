@@ -25,6 +25,8 @@ O `.env` não vai para o git. As senhas dos papéis são gravadas no banco só n
 
 ```bash
 cp .env.example .env     # já traz AMBIENTE=desenvolvimento, PAINEL_URL_BASE e MODO_EMAIL=console
+# gere a chave mestra da cifra por campo e ponha no .env: CHAVE_MESTRA=$(openssl rand -base64 32)
+# sem ela o painel não sobe; perdê-la torna ilegíveis os dados cifrados
 pnpm dev                 # http://localhost:3000 (reinicia ao salvar; Node 22.18 ou superior)
 ```
 
