@@ -253,6 +253,105 @@ Uma requisição sem sessão precisa achar a empresa pelo código do link antes 
 - **Testes da camada web:** `test/link-publico.test.ts` (W1 a W8), `test/link-r12.test.ts` (varredura de marcadores em corpo, cabeçalhos e log de todas as respostas, incluindo 404, 429 e 500, e a prova de resposta idêntica para compromisso pessoal e agendamento), `test/link-painel.test.ts` (P1 a P5), `test/web-limite-ip.test.ts` (L1) e `test/link-fronteira.test.ts` (F1 e F2). O lint recusa importar `db/agenda` nos arquivos do link por uma regra `noRestrictedImports` em `biome.json`.
 - **Custo da grade:** `gradeDoDia` chamando `app.horarios_livres` por dia escolhido custava ~600 ms (e `horarios_livres` ~270 ms contra ~5 ms) por causa do JIT do PostgreSQL: o planejador estima 1000 linhas por função de tabela, o custo passa de `jit_above_cost` e a compilação JIT domina o tempo. Correção: o pool do app (`src/db/pool.ts`) abre toda conexão com `options: "-c jit=off"` (cobre também as funções do schema `plataforma` e consultas fora de `comEmpresa`); a grade cai para ~6 ms. Teste: `test/pool-jit.test.ts` (`SHOW jit` = off). O limite por IP continua como defesa contra uso abusivo.
 
+## Criptografia por campo (fatia 1.3c)
+
+Premissas, seções 6 e 15. Migrações `20261221000001_cofre_chaves_e_clientes` (PR A) e `20261221000002_agendamentos_cifrados` (PR B). Código: `src/seguranca/cifra.ts` (formato, AES-256-GCM, índice cego), `src/seguranca/chave-mestra.ts` (chave mestra), `src/db/chaves.ts` (cofre), `src/db/clientes.ts` e `src/db/agenda.ts`.
+
+**O que fica cifrado (coluna `bytea`):** `agendamentos.cliente_nome`, `agendamentos.observacao`, `agendamentos.motivo_cancelamento`, `clientes.nome` e `clientes.telefone`. O telefone ainda tem um índice cego (`clientes.telefone_indice`, 32 bytes) para achar o cliente sem decifrar nada. **Continua em claro, por decisão ou por ser de outra fatia:** nomes de empresa, serviço e profissional, título e descrição de compromisso pessoal (`bloqueios`), e tudo que ainda não existe (conversas, orçamentos).
+
+### Formato do texto cifrado
+
+```
+byte 0          formato = 0x01 (AES-256-GCM, nonce de 12 bytes, tag de 16)
+bytes 1..4      versão da chave da empresa (uint32 big-endian; hoje 1)
+bytes 5..16     nonce (12 bytes aleatórios, um novo a cada cifra)
+bytes 17..n-17  texto cifrado (UTF-8)
+últimos 16      tag de autenticação
+```
+
+- Sobrecarga de **33 bytes**; menor valor possível: 34 (texto vazio nunca é cifrado; o backend recusa antes).
+- **AAD** (não gravado): `"zapat:campo:v1" 0x00` + `empresa_id` (16 bytes) + nome do campo (UTF-8) + `0x00` + cabeçalho (bytes 0 a 4). Copiar o valor para outra empresa, outro campo ou outra versão faz a autenticação falhar. O campo é um tipo fechado (`CampoCifrado`).
+- O banco só confere o **formato**: primeiro byte `0x01` e tamanho. `agendamentos_cliente_cifrado` (34 a 633 bytes = 33 + 3 × 200), `agendamentos_observacao_cifrada` (34 a 3033 = 33 + 3 × 1000, ou `NULL`) e `agendamentos_motivo_so_cancelado` (só em agendamento `cancelado`, 34 a 1533 = 33 + 3 × 500). O fator 3 vem de o backend limitar por `length()` do JavaScript (unidades UTF-16: no máximo 3 bytes de UTF-8 por unidade). `clientes`: `nome` até 633, `telefone` até 81 (33 + 48).
+- **A validação de conteúdo continua no backend** (`lerTextoObrigatorio` e `lerTextoOpcional`: sem espaço nas pontas, não vazio, sem caractere de controle, comprimento em caracteres, inclusive o motivo de cancelamento). O banco não enxerga mais o texto, então não tem como conferir isso.
+- Erros: `ErroCifra` com código fixo (`formato_invalido`, `versao_desconhecida`, `autenticacao_falhou`, `chave_mestra_desconhecida`). Nenhum erro, mensagem ou log leva chave, texto em claro ou bytes.
+
+### Hierarquia de chaves
+
+```
+Chave mestra (32 bytes; variável de ambiente agora, OCI Vault na 1.6)
+  ├─ HKDF-SHA256(info "zapat/v1/embrulho") → chave que embrulha as DEKs
+  └─ HKDF-SHA256(info "zapat/v1/id") → 8 bytes → mestra_id = "env:<hex>"
+DEK da empresa (32 bytes aleatórios, versão 1), guardada embrulhada em plataforma.chaves_empresa
+  (AES-256-GCM, AAD = "zapat:dek:v1" + empresa_id + versão)
+  ├─ HKDF-SHA256(DEK, sal = empresa_id, info "zapat/v1/campo") → cifra dos campos
+  └─ HKDF-SHA256(DEK, sal = empresa_id, info "zapat/v1/indice-cego") → HMAC do índice cego
+```
+
+- `CHAVE_MESTRA` é base64 padrão de exatamente 32 bytes (`openssl rand -base64 32`), obrigatória: `src/main.ts` não sobe sem ela, em qualquer ambiente. Lixo, base64url e tamanho errado são recusados. A chave **nunca** entra em `ConfigPainel` nem no repositório (`.env.example` só tem a instrução, sem valor).
+- `CHAVE_MESTRA_ANTERIOR` é opcional, só existe durante a rotação, só desembrulha e tem de ser diferente da atual. `mestra_id` identifica qual chave embrulhou cada DEK e nunca contém a chave.
+
+### Cofre no banco (`plataforma.chaves_empresa`)
+
+Tabela no schema `plataforma` (fora da RLS por empresa, no mesmo padrão do login), com `empresa_id`, `versao`, `chave_cifrada`, `mestra_id`, `criada_em` e `recifrada_em`. `zapat_app` e `PUBLIC` **não têm nenhum privilégio** nela: a aplicação só chama duas funções `SECURITY DEFINER` (regras 1 a 6 de "Schema `plataforma`"; o teste C2 confere o catálogo):
+
+- `plataforma.chaves_da_empresa(p_empresa)`: devolve todas as versões da DEK embrulhada da empresa.
+- `plataforma.criar_chave_empresa(p_empresa, p_chave_cifrada, p_mestra_id)`: cria a versão 1 se ainda não existe (`INSERT ... ON CONFLICT DO NOTHING`) e **devolve a que ficou gravada**; quem chama usa sempre a linha devolvida, nunca a que gerou. Duas chamadas simultâneas terminam com uma chave só. Se criou, registra `chave_empresa_criada` em `plataforma.eventos_acesso` (sem chave). Empresa inexistente: erro `23503` (`ErroEmpresaInexistente`).
+
+A aplicação nunca atualiza nem apaga chave. A rotação da chave mestra usa o papel dono.
+
+### Cofre em memória e a regra "cofre antes de `comEmpresa`"
+
+`obterCofre().daEmpresa(empresaId)` (`src/db/chaves.ts`) devolve o `CifradorEmpresa` (`cifrar`, `decifrar` e `indiceTelefone`, todos síncronos; nunca expõe a DEK). Cache de 15 minutos, no máximo 1000 empresas (sai a mais antiga), uma só ida ao banco por empresa mesmo com chamadas simultâneas, sem cache negativo. **A leitura também cria a chave** se a empresa ainda não tem (um primeiro `marcar` recusado por `ocupado` deixa a chave criada).
+
+> **REGRA: chame `daEmpresa` ANTES de `comEmpresa`, nunca dentro dele.**
+> - As funções do cofre rodam em autocommit no pool. Se rodassem dentro da transação do chamador e esta desse `ROLLBACK`, a chave sumiria do banco mas continuaria no cache: tudo cifrado depois ficaria **ilegível para sempre**.
+> - Dentro de `comEmpresa` a conexão já está ocupada; esperar outra conexão para o cofre pode **travar o pool** (todas as conexões presas em transações que esperam o cofre).
+
+Padrão em `agenda.ts` e `clientes.ts`: valida a entrada, `const cifrador = await cofre.daEmpresa(empresa)`, cifra, e só então abre `comEmpresa`. Leituras: busca as linhas cifradas dentro da transação e **decifra depois**, fora dela (uma linha ilegível não derruba nem destrói a conexão).
+
+### Como a agenda usa
+
+- `marcar` e `cancelar` (com motivo) cifram antes de `comEmpresa`. `remarcar` **copia os bytes** do agendamento antigo sem decifrar (o trigger de inserção compara `cliente_nome` com `<>`, que em `bytea` compara bytes: o nome do novo tem de ser idêntico ao da origem).
+- `lerAgendamento`, `detalheAgendamento` e `agendaDoDia` decifram. Dado que não decifra (copiado de outra empresa ou campo, adulterado, ou chave errada): `ErroAgenda("dado_ilegivel", { cause })`, com a causa (sem texto) só em `cause`.
+- Os triggers não mudaram: `agendamento_transicao` compara `to_jsonb` sem as colunas livres (bytea vira texto hexadecimal, igual nos dois lados), `app.auditar()` guarda o **hexadecimal do cifrado** (nunca o texto) e a imutabilidade (R10) segue valendo.
+- `src/web/rotas/agenda.ts` não mudou: o tipo `Agendamento` continua com `clienteNome: string`.
+- O link público (R12) não importa cifra, chave mestra, cofre nem clientes (`test/cifra-fronteira.test.ts`, K19). Só `cifra.ts` e `chave-mestra.ts` usam `createCipheriv` e `createDecipheriv`.
+
+### Clientes e índice cego do telefone
+
+`public.clientes` (`nome` e `telefone` cifrados, `telefone_indice`, RLS padrão, só `SELECT` e `INSERT`, `exigir_ator` e auditoria). O telefone é normalizado para E.164 (`normalizarTelefone`) antes de cifrar e indexar. Índice: `HMAC-SHA256(chave_indice, "telefone:v1:" + e164)`, 32 bytes, chave por empresa. `UNIQUE (empresa_id, telefone_indice)` e `acharOuCriarCliente` (`INSERT ... ON CONFLICT DO NOTHING`) garantem um cliente só por telefone, mesmo com chamadas simultâneas.
+
+### Migração que exige tabela vazia
+
+Converter texto em claro para bytea cifrado exige a chave mestra, que não está no banco. Por isso `20261221000002` **recusa rodar** se `agendamentos` ou a auditoria deles tiverem linhas (`agendamentos_com_dados`), e hoje só há dados de teste. Em testes o `test/global-setup.ts` já recria tudo do zero. Em desenvolvimento, recrie o banco de desenvolvimento e rode `pnpm db:migrate`. A conferência desliga `FORCE ROW LEVEL SECURITY` só durante a checagem (sem contexto de empresa o dono enxergaria 0 linhas e a conferência passaria em falso) e o liga de volta, na mesma transação (teste K20).
+
+### Rotação da chave mestra, passo a passo
+
+A aplicação sabe ler duas chaves mestras durante a troca; os **dados cifrados não mudam**, só o embrulho das DEKs.
+
+1. Gere a nova: `openssl rand -base64 32`. Guarde-a no cofre de segredos (OCI Vault) antes de usar.
+2. Configure a aplicação com `CHAVE_MESTRA` = nova e `CHAVE_MESTRA_ANTERIOR` = a que está em uso, e reinicie. A partir daí a aplicação desembrulha com as duas e embrulha só com a nova.
+3. Rode `pnpm chave:rotacionar` (conecta como `zapat_owner`, `DATABASE_URL_OWNER`; mesmas duas variáveis). Reembrulha em lotes, cada um numa transação; é retomável e idempotente; pode rodar com a aplicação no ar. Imprime só contagens (`rotadas` e `restantes`), nunca chave.
+4. Quando `restantes` for 0, retire `CHAVE_MESTRA_ANTERIOR` e reinicie. **Guarde a chave antiga** até todo backup anterior à rotação sair da retenção: um backup antigo só abre com a chave que o embrulhou.
+5. Se `restantes` for maior que 0: há DEK embrulhada por uma chave que este processo não conhece (falta a chave certa em `CHAVE_MESTRA_ANTERIOR`) ou escrita por quem ainda usa a antiga. Corrija e rode de novo.
+
+Não troque `CHAVE_MESTRA` sem passar por este procedimento: sem a chave que embrulhou as DEKs, `daEmpresa` falha com `chave_mestra_desconhecida` e nenhum dado cifrado se lê.
+
+### Limites conhecidos
+
+- **Perder a chave mestra é perder os dados cifrados.** Não há recuperação. Até a 1.6 ela vive em variável de ambiente (premissas, seção 6 prevê o OCI Vault); a cópia segura da chave, separada do backup do banco, é pendência para a 1.6 e para o checklist de produção.
+- **O tamanho não é escondido:** o comprimento do texto cifrado revela o comprimento do texto (AES-GCM não preenche).
+- **O id do registro não entra no AAD.** `remarcar` copia os bytes para outra linha, então amarrar ao id impediria isso. Risco residual: quem escreve no banco pode copiar um valor cifrado para outra linha da **mesma empresa e do mesmo campo**, e ele decifra. Empresa e campo diferentes falham (testes K3 e K4).
+- **`zapat_app` lê a DEK embrulhada de qualquer empresa** (`chaves_da_empresa` recebe o id) e pode, **para uma empresa que ainda não tem chave**, gravar via `criar_chave_empresa` uma chave inválida. Efeito: **negação de serviço** para aquela empresa (a chave não desembrulha, `dado_ilegivel` ou erro do cofre), **não vazamento**: a DEK embrulhada não serve sem a chave mestra, que não está no banco. Uma aplicação comprometida já teria a chave mestra do ambiente, então esse limite não muda o pior caso (mesma regra da seção "Limite da RLS por contexto").
+- **O índice cego usa sempre a DEK de menor versão** (a primeira), para o índice não mudar se um dia houver rotação da DEK. Consequência: a DEK da versão 1 nunca pode ser descartada.
+- **Destruir uma chave não apaga backups antigos.** Apagar a chave de uma empresa torna ilegíveis os dados dela no banco **e nos backups** que a contenham, mas um backup que guarde a chave (ou a chave mestra) continua abrindo tudo. O prazo de retenção do backup é o prazo real de esquecimento.
+- **Dado cifrado não se busca nem se ordena** pelo banco (só o telefone, pelo índice cego). Não existe busca por nome de cliente hoje.
+- **A auditoria guarda o hexadecimal do cifrado**, não o texto: o histórico mostra que mudou, não o que mudou.
+
+### Para testes
+
+`prepararCifra(empresa)` (em `test/ajudantes/agenda.ts`, chamado por `semearEmpresa`) obtém o cifrador da empresa no mesmo cofre da aplicação e o guarda num Map do teste; `cifradoDeTeste(empresa, campo, texto)` e `decifradoDeTeste(...)` cifram e decifram de forma síncrona. Quem insere em `agendamentos` ou `clientes` direto no banco **precisa** cifrar (as restrições recusam texto em claro). `semearEmpresa(a, { semCifra: true })` não cria a chave (testes do primeiro uso). `test/cifra-varredura.test.ts` (K16) lê todas as tabelas como dono, sem RLS, e procura qualquer texto em claro ou material de chave.
+
 ## Migrações
 
 [dbmate](https://github.com/amacneil/dbmate) (pacote npm `dbmate`), SQL puro em `db/migracoes/`, só para frente (o bloco `-- migrate:down` existe vazio porque o dbmate o exige). Cada arquivo roda numa transação. Comando: `pnpm db:migrate` (usa `DATABASE_URL_OWNER`). Em produção só por implantação versionada, nunca à mão (premissas, seção 5).
