@@ -45,6 +45,71 @@
           }
         }
       }
+    },
+    {
+      "includes": [
+        "src/web/rotas/link-publico.ts",
+        "src/web/rotas/link-painel.ts",
+        "src/web/limite-ip.ts"
+      ],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "paths": {
+                  "pg": "Importar 'pg' so dentro de src/db (use comEmpresa de src/db)."
+                },
+                "patterns": [
+                  {
+                    "group": ["**/db/pool", "**/db/pool.ts", "**/db/pool.js"],
+                    "message": "Importar o pool so dentro de src/db (use comEmpresa de src/db)."
+                  },
+                  {
+                    "group": [
+                      "**/db/agenda",
+                      "**/db/agenda.ts",
+                      "**/db/agenda.js",
+                      "./agenda",
+                      "./agenda.ts",
+                      "./agenda.js"
+                    ],
+                    "message": "O link publico nunca importa db/agenda (R12): so disponibilidade.ts, link-publico.ts e dominio/*."
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "includes": ["src/db/link-publico.ts"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "patterns": [
+                  {
+                    "group": [
+                      "**/db/agenda",
+                      "**/db/agenda.ts",
+                      "**/db/agenda.js",
+                      "./agenda",
+                      "./agenda.ts",
+                      "./agenda.js"
+                    ],
+                    "message": "O link publico nunca importa db/agenda (R12): so disponibilidade.ts, link-publico.ts e dominio/*."
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
     }
   ]
 }
