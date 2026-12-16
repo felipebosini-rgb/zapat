@@ -1,0 +1,70 @@
+import type { FastifyInstance } from "fastify";
+import { comEmpresa } from "../../db/index.ts";
+import type { EmpresaId } from "../../dominio/empresa-id.ts";
+import { botao, formulario } from "../formularios.ts";
+import { exigirSessao, sessaoDaRequisicao } from "../guardas.ts";
+import { type HtmlSeguro, html } from "../html.ts";
+import { renderizarPagina } from "../layout.ts";
+import { csrfParaFormulario } from "../protecao.ts";
+import { empresaEfetiva } from "../sessao.ts";
+
+/** Nome da empresa, lido dentro do contexto dela (RLS). `null` se a linha não aparece. */
+async function nomeDaEmpresa(empresaId: EmpresaId): Promise<string | null> {
+  return comEmpresa(empresaId, async (tx) => {
+    const { rows } = await tx.query<{ nome: string }>(
+      "SELECT nome FROM public.empresas WHERE id = $1",
+      [empresaId],
+    );
+    return rows[0]?.nome ?? null;
+  });
+}
+
+/**
+ * Início do painel. A empresa vem SEMPRE da sessão (`empresaEfetiva`): nenhum parâmetro da URL ou
+ * do formulário escolhe a empresa. Dono: início simples com o nome da empresa. Funcionário: agenda
+ * (em breve). Administrador: só aqui se estiver atuando numa empresa; senão vai para /admin.
+ */
+export function registrarPainel(app: FastifyInstance): void {
+  const { config } = app.painel;
+
+  app.get("/painel", { preHandler: exigirSessao }, async (req, reply) => {
+    const sessao = sessaoDaRequisicao(req);
+    const csrf = csrfParaFormulario(req, reply, config);
+    const empresaId = empresaEfetiva(sessao);
+
+    if (sessao.papel === "admin_axiordos" && empresaId === null) {
+      return reply.redirect("/admin", 303);
+    }
+
+    const nomeEmpresa = empresaId === null ? null : await nomeDaEmpresa(empresaId);
+    const empresa = nomeEmpresa ?? "sua empresa";
+
+    let titulo: string;
+    let conteudo: HtmlSeguro;
+    if (sessao.papel === "funcionario") {
+      titulo = "Sua agenda (em breve)";
+      conteudo = html`<div class="ax-cartao"><p class="ax-intro">Olá, ${sessao.nome}.</p><p class="ax-nota">Aqui você vai ver os seus horários. Esta parte ainda está sendo preparada.</p></div>`;
+    } else if (sessao.papel === "admin_axiordos") {
+      titulo = empresa;
+      conteudo = html`<div class="ax-cartao"><p class="ax-intro">Você está vendo o painel de ${empresa} como administrador da Axiordos.</p>
+${formulario({ acao: "/admin/parar-atuar", csrf, filhos: botao("Parar de atuar nesta empresa", "linha") })}
+<p class="pn-links"><a href="/admin">Voltar para a administração</a></p></div>`;
+    } else {
+      titulo = empresa;
+      conteudo = html`<div class="ax-cartao"><p class="ax-intro">Olá, ${sessao.nome}. Este é o painel de ${empresa}.</p><p class="ax-nota">Em breve você vai poder cadastrar serviços e horários aqui.</p></div>`;
+    }
+
+    return reply.type("text/html; charset=utf-8").send(
+      renderizarPagina({
+        titulo,
+        sobretitulo: sessao.papel === "admin_axiordos" ? "Empresa em atuação" : "Painel",
+        area: sessao.papel === "admin_axiordos" ? "Administração" : "Painel",
+        ...(sessao.papel === "admin_axiordos"
+          ? { nav: [{ texto: "Empresas", href: "/admin" }] }
+          : {}),
+        sair: { csrf },
+        conteudo,
+      }),
+    );
+  });
+}

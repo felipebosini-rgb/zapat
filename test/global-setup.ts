@@ -23,7 +23,7 @@ export default async function setup(): Promise<void> {
   await dono.connect();
   try {
     await dono.query(
-      `DROP SCHEMA IF EXISTS app, teste, public CASCADE;
+      `DROP SCHEMA IF EXISTS app, teste, plataforma, public CASCADE;
        CREATE SCHEMA public;`,
     );
   } finally {

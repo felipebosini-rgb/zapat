@@ -1,0 +1,14 @@
+/* painel.css · só o que a moldura Axiordos não cobre. Sem sombra, sem JavaScript. */
+.pn-estreito{max-width:480px;margin:0 auto;padding:8px var(--ax-margem) 48px}
+.pn-estreito .ax-cartao{display:grid;gap:16px}
+.pn-estreito form{display:grid;gap:16px}
+.pn-corpo{padding:8px var(--ax-margem) 48px}
+.ax-cab form{display:inline-flex;margin:0}
+.ax-cab .ax-link-acao,.ax-pagina .ax-cab .ax-link-acao{color:var(--ax-papel);font-size:14px}
+.pn-erro-campo{margin:0;font-size:13px;color:var(--ax-erro)}
+.pn-ajuda{margin:0;font-size:13px;color:var(--ax-mut2)}
+.pn-links{display:flex;flex-wrap:wrap;gap:8px 18px;margin:0;font-size:14px}
+.ax-cab-logo{height:auto}
+@media (max-width:720px){
+  .pn-estreito,.pn-corpo{padding-left:20px;padding-right:20px}
+}

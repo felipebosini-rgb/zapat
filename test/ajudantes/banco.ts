@@ -64,8 +64,13 @@ export async function comoDono<T>(
 }
 
 export async function reiniciarDados(dono: pg.Client): Promise<void> {
-  // TRUNCATE não passa por RLS; só o dono tem esse privilégio.
-  await dono.query("TRUNCATE teste.notas, public.empresas");
+  // TRUNCATE não passa por RLS; só o dono tem esse privilégio. CASCADE leva as tabelas do
+  // schema plataforma, que referenciam public.empresas.
+  await dono.query(
+    `TRUNCATE teste.notas, public.empresas, plataforma.contas, plataforma.empresas,
+              plataforma.sessoes, plataforma.tokens_redefinicao, plataforma.tentativas_login,
+              plataforma.eventos_acesso CASCADE`,
+  );
 }
 
 /** Cria a empresa (id gerado pelo banco com uuidv7()) e devolve o id. */
@@ -75,6 +80,46 @@ export async function criarEmpresa(dono: pg.Client, nome: string): Promise<Empre
   await comoDono(dono, id, (c) =>
     c.query("INSERT INTO public.empresas (id, nome) VALUES ($1, $2)", [id, nome]),
   );
+  return id;
+}
+
+/** Hash Argon2id literal de exemplo (formato PHC válido; não corresponde a nenhuma senha real). */
+export const HASH_EXEMPLO =
+  "$argon2id$v=19$m=19456,t=2,p=1$c29tZXNhbHRzb21lc2FsdA$ZXhlbXBsby1kZS1oYXNoLW5hby1yZWFsLTAxMjM0NTY3";
+
+export interface OpcoesConta {
+  email: string;
+  nome?: string;
+  papel?: "admin_axiordos" | "dono" | "funcionario";
+  /** Obrigatória para dono e funcionário; deve ser omitida para admin_axiordos. */
+  empresaId?: EmpresaId;
+  /** Padrão: HASH_EXEMPLO. `null` = convite pendente (sem senha). */
+  senhaHash?: string | null;
+  ativo?: boolean;
+}
+
+/**
+ * Cria uma conta direto em plataforma.contas, como zapat_owner (as tabelas de plataforma não têm
+ * RLS). Não passa pelas funções da aplicação. Devolve o id da conta.
+ */
+export async function criarConta(dono: pg.Client, o: OpcoesConta): Promise<string> {
+  const papel = o.papel ?? (o.empresaId ? "dono" : "admin_axiordos");
+  const { rows } = await dono.query<{ id: string }>(
+    `INSERT INTO plataforma.contas (email, nome, papel, empresa_id, senha_hash, ativo)
+     VALUES ($1, $2, $3, $4, $5, $6) RETURNING id`,
+    [
+      o.email,
+      o.nome ?? "Pessoa de Teste",
+      papel,
+      o.empresaId ?? null,
+      o.senhaHash === undefined ? HASH_EXEMPLO : o.senhaHash,
+      o.ativo ?? true,
+    ],
+  );
+  const id = rows[0]?.id;
+  if (!id) {
+    throw new Error("criarConta: sem id");
+  }
   return id;
 }
 

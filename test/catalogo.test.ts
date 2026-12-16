@@ -26,6 +26,10 @@ describe("catálogo: toda tabela de empresa tem RLS", () => {
          JOIN pg_namespace n ON n.oid = c.relnamespace
         WHERE c.relkind IN ('r', 'p')
           AND n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast')
+          -- Exceção aprovada (16/12/2026): o schema plataforma é global, fora da RLS por empresa.
+          -- Compensada por test/plataforma-catalogo.test.ts (C2, C3, C4): zapat_app sem privilégio
+          -- de tabela nele e acesso só por funções SECURITY DEFINER estreitas.
+          AND n.nspname <> 'plataforma'
           AND (
             c.oid = 'public.empresas'::regclass
             OR EXISTS (

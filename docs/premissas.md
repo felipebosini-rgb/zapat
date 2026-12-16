@@ -200,3 +200,17 @@ Todas as perguntas do briefing foram respondidas pelo Felipe.
 | Papéis | `zapat_owner` (dono, migrações) e `zapat_app` (aplicação, sem poder de desligar RLS) | R2 garantida pelo banco, não só pelo código |
 | RLS | ENABLE + FORCE em toda tabela com `empresa_id`, política única `isolamento_empresa` | Falha fechada: sem empresa definida, nada aparece |
 | Ferramentas | pnpm, TypeScript strict, Vitest, Biome | Detalhes em `docs/banco.md` e `README.md` |
+
+## 11. Decisões da fatia 1.2a (16/12/2026)
+
+| Tema | Decisão | Motivo |
+| --- | --- | --- |
+| Senha | Mínimo de 8 caracteres (máx. 128), recusa de ~3.400 senhas comuns, Argon2id | Decisão do Felipe; a lista e o bloqueio compensam o tamanho menor |
+| Verificação em duas etapas | Adiada para fatia curta antes do piloto, obrigatória para a equipe Axiordos | Exige segredo cifrado no OCI Vault |
+| Contas | Um e-mail = uma conta = uma empresa | Login simples e seguro |
+| Cofre de acesso | Schema `plataforma` fora do RLS; a aplicação só usa funções fechadas do banco | O login acontece antes de saber a empresa |
+| Força bruta | 10 tentativas por e-mail e 30 por IP em 15 min, reservadas de forma atômica antes de conferir a senha | Pedidos simultâneos não furam o limite |
+| Redefinição | Link de uso único de 30 min; 3 pedidos por conta e 10 por IP por hora; redefinir derruba todas as sessões | Também impede sessão aberta com a senha antiga |
+| Sessão | Cookie `__Host-`, guardada no banco só como hash; dono/funcionário 3 dias sem uso ou 14 no total; admin 2 h ou 12 h | Revogável e simples |
+| Painel | Fastify com páginas no servidor, sem JavaScript, design system Axiordos sem o latão | Menos superfície de ataque |
+| Produção | Exige `AMBIENTE=producao`, e-mail SMTP, https e `TRUST_PROXY` com número de saltos | Evita rodar com configuração de desenvolvimento por esquecimento |
