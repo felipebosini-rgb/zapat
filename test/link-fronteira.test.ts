@@ -1,4 +1,6 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
+import { dirname } from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
 /**
@@ -63,6 +65,130 @@ describe("F. fronteira da R12 no código do link", () => {
     const corpo = semComentarios(corpoDaGrade());
     for (const termo of PROIBIDOS) {
       expect(corpo, `gradeDoDia contém ${termo}`).not.toMatch(termo);
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// F1 (fatia 1.3b-web): a rota pública e o que ela importa
+// ---------------------------------------------------------------------------------------------
+
+const ROTA_PUBLICA = "src/web/rotas/link-publico.ts";
+
+/** Imports estáticos de um arquivo (`import ... from`, `export ... from` e `import "..."`), só os relativos. */
+function importsRelativos(fonte: string): string[] {
+  const achados = [
+    ...fonte.matchAll(/(?:^|\n)\s*(?:import|export)\b[^"';]*?\bfrom\s*"([^"]+)"/g),
+    ...fonte.matchAll(/(?:^|\n)\s*import\s*"([^"]+)"/g),
+  ].map((m) => m[1] ?? "");
+  return achados.filter((c) => c.startsWith("."));
+}
+
+/** Todo arquivo de `src` alcançável por imports estáticos a partir de `inicio` (caminhos da raiz do projeto). */
+function alcancaveisDe(inicio: string): Set<string> {
+  const raizFs = fileURLToPath(raiz);
+  const visitados = new Set<string>();
+  const fila = [inicio];
+  while (fila.length > 0) {
+    const atual = fila.pop() as string;
+    if (visitados.has(atual)) {
+      continue;
+    }
+    visitados.add(atual);
+    for (const rel of importsRelativos(ler(atual))) {
+      const alvo = new URL(rel, new URL(atual, raiz));
+      const relativoDaRaiz = fileURLToPath(alvo).slice(raizFs.length);
+      expect(existsSync(alvo), `${atual} importa ${rel}: não existe`).toBe(true);
+      fila.push(relativoDaRaiz);
+    }
+  }
+  return visitados;
+}
+
+describe("F1. fronteira da rota pública do link", () => {
+  it("o grafo de imports a partir da rota pública não alcança agenda, configuração, sessão nem guardas", () => {
+    expect(dirname(ROTA_PUBLICA)).toBe("src/web/rotas");
+    const grafo = alcancaveisDe(ROTA_PUBLICA);
+    // Não é um grafo vazio: a rota chega à vitrine, à grade e ao banco por comEmpresa.
+    for (const esperado of [
+      "src/db/link-publico.ts",
+      "src/db/disponibilidade.ts",
+      "src/db/com-empresa.ts",
+      "src/web/limite-ip.ts",
+      "src/web/layout.ts",
+    ]) {
+      expect(grafo.has(esperado), `deveria alcançar ${esperado}`).toBe(true);
+    }
+    for (const proibido of [
+      "src/db/agenda.ts",
+      "src/db/configuracao.ts",
+      "src/db/plataforma.ts",
+      "src/web/sessao.ts",
+      "src/web/guardas.ts",
+      "src/web/protecao.ts",
+      "src/web/contexto.ts",
+      "src/web/servidor.ts",
+      "src/web/rotas/agenda.ts",
+      "src/web/rotas/configuracao.ts",
+      "src/web/rotas/acesso.ts",
+    ]) {
+      expect(grafo.has(proibido), `não pode alcançar ${proibido}`).toBe(false);
+    }
+  });
+
+  it("o arquivo da rota não contém termos proibidos (nem leitura de sessão ou cookie)", () => {
+    // `ax-bloco-titulo` é só o nome de uma classe do design system, não o título de um compromisso.
+    const fonte = semComentarios(ler(ROTA_PUBLICA)).replaceAll("ax-bloco-titulo", "");
+    for (const termo of [
+      ...PROIBIDOS,
+      /\bendereco\b/i,
+      /cookie/i,
+      /sess[aã]o/i,
+      /\bagora\b/,
+      /\bpasso\b/,
+      /\bduracao\b/,
+      /req\.body/,
+      /\.post\(/,
+      /\.put\(/,
+    ]) {
+      expect(fonte, `${ROTA_PUBLICA} contém ${termo}`).not.toMatch(termo);
+    }
+  });
+
+  it("a rota só lê da URL serviço, profissional, dia e semana", () => {
+    const fonte = semComentarios(ler(ROTA_PUBLICA));
+    const lidos = [...fonte.matchAll(/texto\(req,\s*"([^"]+)"\)/g)].map((m) => m[1]);
+    expect(new Set(lidos)).toEqual(new Set(["servico", "profissional", "dia", "semana"]));
+    expect(fonte).not.toMatch(/req\.headers/);
+  });
+
+  it("src/web/limite-ip.ts só importa a normalização de IP", () => {
+    const imports = importsRelativos(ler("src/web/limite-ip.ts"));
+    expect(imports).toEqual(["../seguranca/ip.ts"]);
+  });
+});
+
+describe("F2. o lint recusa importar db/agenda no link", () => {
+  it("biome.json restringe db/agenda nos arquivos do link (rota pública, tela do dono, limite e vitrine)", () => {
+    const config = JSON.parse(ler("biome.json")) as {
+      overrides: {
+        includes: string[];
+        linter?: { rules?: { style?: { noRestrictedImports?: { options?: unknown } } } };
+      }[];
+    };
+    for (const arquivo of [
+      "src/web/rotas/link-publico.ts",
+      "src/web/rotas/link-painel.ts",
+      "src/web/limite-ip.ts",
+      "src/db/link-publico.ts",
+    ]) {
+      const regras = config.overrides.filter((o) => o.includes.includes(arquivo));
+      const ultima = regras.at(-1);
+      const texto = JSON.stringify(
+        ultima?.linter?.rules?.style?.noRestrictedImports?.options ?? {},
+      );
+      expect(texto, arquivo).toContain("**/db/agenda.ts");
+      expect(texto, arquivo).toContain("./agenda.ts");
     }
   });
 });

@@ -18,6 +18,9 @@ export function criarPool(connectionString: string, max: number): pg.Pool {
     max,
     idleTimeoutMillis: 30_000,
     connectionTimeoutMillis: 5_000,
+    // JIT desligado em toda conexão do app: as funções de tabela têm custo estimado alto (1000 linhas
+    // por chamada) e o JIT, nesse caso, custava ~600 ms por consulta que levaria ~6 ms.
+    options: "-c jit=off",
   });
   // Erro numa conexão ociosa não pode derrubar o processo.
   novo.on("error", (erro) => {

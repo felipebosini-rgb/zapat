@@ -29,6 +29,37 @@
 .pn-dados{display:grid;grid-template-columns:max-content 1fr;gap:6px 18px;margin:0;font-size:15px}
 .pn-dados dt{color:var(--ax-mut2)}
 .pn-dados dd{margin:0}
+.pn-endereco{font:500 14px var(--ax-f-mono);overflow-x:auto;text-overflow:ellipsis}
+/* ---------- página pública de horários (link do cliente) ---------- */
+.pn-pub-capa,.pn-pub,.pn-pub-rodape{max-width:760px;margin-left:auto;margin-right:auto}
+.pn-pub-capa{padding-bottom:8px}
+.pn-pub{padding:8px var(--ax-margem) 48px}
+.pn-pub-rodape{padding:20px var(--ax-margem);font-size:13px}
+.pn-pub-aviso{margin:0 0 20px;padding:12px 16px;border:1px solid var(--ax-linha);border-left:3px solid var(--ax-petroleo);background:var(--ax-papel);color:var(--ax-tinta);font-size:16px;line-height:1.45}
+.pn-pub-escolhido{margin:0 0 6px;font-size:17px;color:var(--ax-tinta)}
+.pn-pub-opcoes,.pn-pub-dias{list-style:none;margin:0;padding:0;border-top:1px solid var(--ax-linha)}
+.pn-pub-opcoes li,.pn-pub-dias li{border-bottom:1px solid var(--ax-linha)}
+.pn-pub-opcao,.pn-pub-dia{display:flex;justify-content:space-between;align-items:center;gap:12px;min-height:48px;padding:10px 4px;text-decoration:none;color:var(--ax-tinta)}
+.ax-pagina a.pn-pub-opcao,.ax-pagina a.pn-pub-dia{color:var(--ax-tinta);text-decoration:none}
+.ax-pagina a.pn-pub-opcao:hover,.ax-pagina a.pn-pub-dia:hover{background:var(--ax-papel);color:var(--ax-petroleo)}
+.pn-pub-nome{font:650 17px/1.25 var(--ax-f-titulo);color:var(--ax-petroleo)}
+.pn-pub-meta{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:2px 14px;color:var(--ax-mut2)}
+.pn-pub-dia[aria-current="date"]{background:var(--ax-claro);font-weight:600}
+.pn-pub-semana{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px}
+.pn-pub-semana-link{display:inline-flex;align-items:center;min-height:44px;font-size:14px}
+.pn-pub-sem{color:var(--ax-mut);opacity:.6}
+.pn-pub-horas{list-style:none;margin:12px 0 0;padding:0;display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px}
+.pn-pub-h{display:flex;justify-content:space-between;align-items:baseline;gap:8px;min-height:44px;padding:8px 12px;border:1px solid var(--ax-linha);border-radius:6px;background:var(--ax-papel)}
+.pn-pub-h .pn-hora{font-size:16px}
+.pn-pub-estado{font-size:13px}
+.pn-pub-h.livre{border-color:var(--ax-petroleo);color:var(--ax-petroleo)}
+.pn-pub-h.livre .pn-pub-estado{font-weight:600}
+.pn-pub-h.indisponivel{background:transparent;color:var(--ax-mut)}
+.pn-pub-h.indisponivel .pn-hora{text-decoration:line-through}
 @media (max-width:720px){
   .pn-estreito,.pn-corpo{padding-left:20px;padding-right:20px}
+  .pn-pub{padding-left:20px;padding-right:20px}
+  .pn-pub-capa,.pn-pub-rodape{padding-left:20px;padding-right:20px}
+  .pn-pub-horas{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .pn-pub-meta{flex-direction:column;align-items:flex-end;gap:0}
 }

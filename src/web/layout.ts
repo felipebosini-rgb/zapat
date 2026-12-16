@@ -75,3 +75,43 @@ export function paginaErro(status: number, titulo: string, mensagem: string): st
     conteudo: html`<div class="ax-cartao"><p class="ax-intro">${mensagem}</p><p class="pn-links"><a href="/entrar">Ir para a entrada</a></p></div>`,
   });
 }
+
+export interface OpcoesPaginaPublica {
+  /** Nome do negócio: é o <title> e o título (h1) da página. Nada da Axiordos aparece aqui. */
+  readonly negocio: string;
+  /** Linha pequena em caixa alta acima do nome do negócio. */
+  readonly sobre: string;
+  readonly conteudo: HtmlSeguro;
+}
+
+/**
+ * Moldura da página pública de horários (link do cliente final): sem navegação, sem "Sair", sem
+ * formulário de POST e sem logo da Axiordos no alto (D7). A marca aparece só, e discreta, no rodapé.
+ * `noindex` no meta (e no cabeçalho `X-Robots-Tag`, posto pelo servidor). Só recursos do mesmo
+ * endereço: nada de fonte, script nem imagem de fora.
+ */
+export function renderizarPaginaPublica(op: OpcoesPaginaPublica): string {
+  const pagina = html`<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>${op.negocio}</title>
+<link rel="stylesheet" href="/estatico/tokens.css">
+<link rel="stylesheet" href="/estatico/moldura.css">
+<link rel="stylesheet" href="/estatico/painel.css">
+</head>
+<body class="ax-pagina">
+<section class="ax-capa pn-pub-capa">
+<div class="ax-sobre">${op.sobre}</div>
+<h1 class="ax-titulo">${op.negocio}</h1>
+</section>
+<main id="conteudo" class="pn-pub">
+${op.conteudo}
+</main>
+<footer class="ax-rodape pn-pub-rodape"><span>Horários por Axiordos</span></footer>
+</body>
+</html>`;
+  return pagina.valor;
+}

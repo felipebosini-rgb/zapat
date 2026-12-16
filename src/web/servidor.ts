@@ -11,12 +11,15 @@ import type { EnviadorEmail } from "../email/enviador.ts";
 import { aquecerHashFicticio } from "../seguranca/senha-hash.ts";
 import "./contexto.ts";
 import { paginaErro } from "./layout.ts";
+import { criarLimiteIp, type LimiteIp } from "./limite-ip.ts";
 import { registrarProtecao } from "./protecao.ts";
 import { registrarAcesso } from "./rotas/acesso.ts";
 import { registrarAdmin } from "./rotas/admin.ts";
 import { registrarAgenda } from "./rotas/agenda.ts";
 import { registrarBloqueios } from "./rotas/bloqueios.ts";
 import { registrarConfiguracao } from "./rotas/configuracao.ts";
+import { registrarLinkPainel } from "./rotas/link-painel.ts";
+import { registrarLinkPublico } from "./rotas/link-publico.ts";
 import { registrarPainel } from "./rotas/painel.ts";
 import { registrarProfissionais } from "./rotas/profissionais.ts";
 import { type BuscarSessao, buscarSessaoNoBanco } from "./sessao.ts";
@@ -33,6 +36,8 @@ export interface OpcoesServidor {
   readonly buscarSessao?: BuscarSessao;
   /** Destino dos logs (testes capturam aqui). Sem ele: stdout, e silêncio em AMBIENTE=teste. */
   readonly logStream?: Writable;
+  /** Limite por IP do link público (D4). Padrão: 60 pedidos a cada 5 minutos. Testes injetam o relógio. */
+  readonly limiteLink?: LimiteIp;
   /** Registra rotas adicionais depois da proteção global (CSRF/Origin) e antes do 404. */
   readonly registrarRotas?: (app: FastifyInstance) => void | Promise<void>;
 }
@@ -56,13 +61,21 @@ const REDACT = [
   "*.cookie",
 ];
 
-/** URL do log: só o caminho, sem query string (o token do link de redefinição vai na query). */
+/**
+ * URL do log: só o caminho, sem query string (o token do link de redefinição vai na query), e com o
+ * código do link público trocado por `[codigo]` (quem tem o código vê os horários).
+ */
 function urlSemQuery(url: string | undefined): string {
   if (!url) {
     return "";
   }
   const i = url.indexOf("?");
-  return i === -1 ? url : url.slice(0, i);
+  const caminho = i === -1 ? url : url.slice(0, i);
+  // Além do prefixo, qualquer sequência de 22 caracteres base64url some do caminho registrado:
+  // cobre `/%61gendar/<codigo>` e `/agendar%2F<codigo>`, que o prefixo literal não pega.
+  return caminho
+    .replace(/\/agendar\/.*$/i, "/agendar/[codigo]")
+    .replace(/[A-Za-z0-9_-]{22}/g, "[codigo]");
 }
 
 /** Plataforma de reserva (servidor montado sem banco): qualquer uso falha de forma ruidosa. */
@@ -164,7 +177,10 @@ export async function criarServidor(opcoes: OpcoesServidor): Promise<FastifyInst
   });
 
   // Páginas dinâmicas nunca ficam em cache (têm dado de sessão e token CSRF).
+  // Nenhuma resposta do sistema entra em buscador: `X-Robots-Tag` em todas (inclui o 404 e o 429 do
+  // link público, que assim ficam iguais aos do resto do sistema).
   app.addHook("onSend", async (req, reply) => {
+    reply.header("x-robots-tag", "noindex, nofollow");
     if (!req.url.startsWith("/estatico/") && !reply.hasHeader("cache-control")) {
       reply.header("cache-control", "no-store");
     }
@@ -179,6 +195,8 @@ export async function criarServidor(opcoes: OpcoesServidor): Promise<FastifyInst
   registrarAgenda(app);
   registrarProfissionais(app);
   registrarBloqueios(app);
+  registrarLinkPainel(app);
+  registrarLinkPublico(app, opcoes.limiteLink ?? criarLimiteIp());
   registrarAdmin(app);
   await opcoes.registrarRotas?.(app);
 
