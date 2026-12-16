@@ -1,6 +1,6 @@
 # zapat
 
-Atendente 2 em 1: secretária virtual no WhatsApp (Axiordos). Premissas e regras em [docs/premissas.md](docs/premissas.md). Este repositório está na fatia 1.1 (base): PostgreSQL 18, migrações, empresas com row-level security e testes de isolamento (R2).
+Atendente 2 em 1: secretária virtual no WhatsApp (Axiordos). Premissas e regras em [docs/premissas.md](docs/premissas.md). Este repositório está na fatia 1.2a (acesso): base da fatia 1.1 (PostgreSQL 18, migrações, row-level security) mais o painel web com login, sessão, redefinição de senha e administração de empresas e contas.
 
 ## Requisitos
 
@@ -21,6 +21,32 @@ pnpm lint
 
 O `.env` não vai para o git. As senhas dos papéis são gravadas no banco só na primeira subida (volume vazio); se trocá-las no `.env` depois, recomece do zero com `docker compose down -v`.
 
+## Painel web em desenvolvimento
+
+```bash
+cp .env.example .env     # já traz AMBIENTE=desenvolvimento, PAINEL_URL_BASE e MODO_EMAIL=console
+pnpm dev                 # http://localhost:3000 (reinicia ao salvar; Node 22.18 ou superior)
+```
+
+- O painel é HTML renderizado no servidor, sem JavaScript no cliente e sem fontes externas (as fontes e os logos ficam em `src/web/estatico/`).
+- Telas: `/entrar`, `/sair` (botão Sair), `/esqueci-senha`, `/redefinir?t=...` (definir ou trocar a senha), `/painel` (dono: início com o nome da empresa; funcionário: "Sua agenda (em breve)") e `/admin` (só administrador Axiordos: listar e criar empresas, criar conta de dono ou funcionário com convite por e-mail, atuar em uma empresa).
+- `MODO_EMAIL=console` imprime os e-mails (com o link de definir senha) no terminal; os testes usam `falso`; em produção só `smtp`. Os links usam `PAINEL_URL_BASE`, nunca o cabeçalho Host.
+- O cookie de sessão é `__Host-zapat_sessao` (Secure). Chrome e Firefox aceitam em `http://localhost`; se o seu navegador recusar, ponha no `.env` `COOKIE_SESSAO_NOME=zapat_sessao` e `COOKIE_SESSAO_SEGURO=falso` (ignorado e recusado em produção).
+- `TRUST_PROXY` (padrão `falso`) define de onde vem o IP do cliente nos limites de tentativa de login e de pedido de redefinição. Sem proxy, deixe `falso`: o cabeçalho `X-Forwarded-For` é ignorado. Atrás de um proxy reverso confiável, informe o **número de proxies** entre o cliente e o painel (por exemplo `TRUST_PROXY=1` com um Nginx). Em produção `TRUST_PROXY=verdadeiro` é **recusado** (confiaria em toda a cadeia de `X-Forwarded-For`, e quem fala direto com o servidor escolheria o próprio IP). Um IP que não seja IPv4 ou IPv6 válido (cabeçalho forjado ou proxy mal configurado) é tratado como **ausente**, e ausente falha fechado: o login responde 429 e o pedido de redefinição não é processado (a resposta ao usuário é a mesma de sempre). Se todos os logins derem 429 atrás de um proxy, confira o número de saltos.
+- Produção (`AMBIENTE=producao`): exige `PAINEL_URL_BASE` https, `MODO_EMAIL=smtp` com `SMTP_URL` e `EMAIL_REMETENTE`, e recusa afrouxar o cookie. O padrão de `AMBIENTE` é `desenvolvimento` (e-mail no console, cookie afrouxável), então para um servidor de produção não subir assim por esquecimento, `NODE_ENV=production` **exige** `AMBIENTE=producao` declarado; se faltar ou for outro, o painel não sobe.
+
+### Primeiro administrador e fluxo no navegador
+
+O primeiro administrador Axiordos não nasce em migração: crie-o com o comando abaixo, que se conecta como `zapat_owner` (`DATABASE_URL_OWNER` do `.env`) e pede e-mail, nome e senha (a senha não aparece na tela, vale a política de 8 a 128 caracteres sem senhas comuns, e só o hash Argon2id é gravado).
+
+```bash
+pnpm db:migrate          # uma vez, para criar o schema plataforma no banco zapat
+pnpm admin:criar         # pede e-mail, nome e senha (duas vezes)
+pnpm dev                 # http://localhost:3000
+```
+
+Depois: entre em `/entrar` com o administrador, crie a empresa e a conta do dono em `/admin`; o convite (com o link de definir a senha, válido por 30 minutos) aparece no terminal onde o `pnpm dev` roda (`MODO_EMAIL=console`). Abra o link, defina a senha e entre como dono. Sem terminal interativo o comando lê as três respostas (e a repetição da senha) de linhas da entrada padrão; nunca recebe a senha por argumento nem por variável de ambiente.
+
 ## Como o `pnpm test` funciona
 
 O global-setup zera o banco `zapat_teste` (recusa qualquer nome que não termine em `_teste`), roda todas as migrações do zero como `zapat_owner` e cria a tabela `teste.notas` só para os testes. Os testes falam com o banco como `zapat_app`, o papel da aplicação, e cada arquivo confere logo no início que ele não é superusuário nem ignora RLS. Os testes nunca tocam o banco `zapat`.
@@ -33,7 +59,12 @@ O global-setup zera o banco `zapat_teste` (recusa qualquer nome que não termine
 | `db/migracoes/` | Migrações dbmate, SQL puro, só para frente |
 | `src/db/` | Acesso ao banco: único lugar que importa `pg`; exporta `comEmpresa` |
 | `src/dominio/` | Tipos de domínio (`EmpresaId`) |
-| `src/config.ts` | Leitura e validação do ambiente |
+| `src/config.ts` | Leitura e validação do ambiente (`lerConfig` do banco, `lerConfigPainel` do painel) |
+| `src/seguranca/` | Hash Argon2id, tokens, CSRF, checagem de Origin, lista de senhas comuns |
+| `src/email/` | Interface `EnviadorEmail` e implementações falso, console e smtp; modelos de e-mail |
+| `src/web/` | Painel: servidor Fastify, template `html```, layout, formulários, sessão, guardas e rotas (`rotas/acesso.ts`, `painel.ts`, `admin.ts`) |
+| `scripts/` | Comandos de operação (`criar-admin.ts`, via `pnpm admin:criar`) |
+| `src/web/estatico/` | CSS do design system Axiordos (sem o latão do SGPC), fontes e logos |
 | `test/` | Testes (Vitest) |
 | `docs/banco.md` | Papéis, RLS e armadilhas: leia antes de criar tabela |
 

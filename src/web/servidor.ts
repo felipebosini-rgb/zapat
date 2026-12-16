@@ -1,0 +1,201 @@
+import { join } from "node:path";
+import type { Writable } from "node:stream";
+import fastifyCookie from "@fastify/cookie";
+import fastifyFormbody from "@fastify/formbody";
+import fastifyHelmet from "@fastify/helmet";
+import fastifyStatic from "@fastify/static";
+import Fastify, { type FastifyInstance } from "fastify";
+import type { ConfigPainel } from "../config.ts";
+import type { Plataforma } from "../db/plataforma.ts";
+import type { EnviadorEmail } from "../email/enviador.ts";
+import { aquecerHashFicticio } from "../seguranca/senha-hash.ts";
+import "./contexto.ts";
+import { paginaErro } from "./layout.ts";
+import { registrarProtecao } from "./protecao.ts";
+import { registrarAcesso } from "./rotas/acesso.ts";
+import { registrarAdmin } from "./rotas/admin.ts";
+import { registrarPainel } from "./rotas/painel.ts";
+import { type BuscarSessao, buscarSessaoNoBanco } from "./sessao.ts";
+
+export interface OpcoesServidor {
+  readonly config: ConfigPainel;
+  readonly enviador: EnviadorEmail;
+  /** Acesso ao schema `plataforma`. Sem ele, qualquer rota que precise do banco falha (500). */
+  readonly plataforma?: Plataforma;
+  /**
+   * Consulta de sessão. Padrão: `plataforma.sessaoPorToken` quando há `plataforma`; senão nenhuma
+   * sessão é válida (painel só com as telas públicas).
+   */
+  readonly buscarSessao?: BuscarSessao;
+  /** Destino dos logs (testes capturam aqui). Sem ele: stdout, e silêncio em AMBIENTE=teste. */
+  readonly logStream?: Writable;
+  /** Registra rotas adicionais depois da proteção global (CSRF/Origin) e antes do 404. */
+  readonly registrarRotas?: (app: FastifyInstance) => void | Promise<void>;
+}
+
+const REDACT = [
+  "req.headers.cookie",
+  "req.headers.authorization",
+  'res.headers["set-cookie"]',
+  "senha",
+  "novaSenha",
+  "confirmacao",
+  "password",
+  "_csrf",
+  "token",
+  "*.senha",
+  "*.novaSenha",
+  "*.confirmacao",
+  "*.password",
+  "*._csrf",
+  "*.token",
+  "*.cookie",
+];
+
+/** URL do log: só o caminho, sem query string (o token do link de redefinição vai na query). */
+function urlSemQuery(url: string | undefined): string {
+  if (!url) {
+    return "";
+  }
+  const i = url.indexOf("?");
+  return i === -1 ? url : url.slice(0, i);
+}
+
+/** Plataforma de reserva (servidor montado sem banco): qualquer uso falha de forma ruidosa. */
+const SEM_PLATAFORMA = new Proxy({} as Plataforma, {
+  get(_alvo, nome) {
+    if (typeof nome === "symbol" || nome === "then") {
+      return undefined;
+    }
+    return () => Promise.reject(new Error(`plataforma não configurada (${String(nome)})`));
+  },
+});
+
+/** TRUST_PROXY=N: confia nos N proxies mais próximos (mesma regra do número em proxy-addr). */
+function confiarNosPrimeirosSaltos(n: number): (endereco: string, salto: number) => boolean {
+  return (_endereco, salto) => salto < n;
+}
+
+const DIRETORIO_ESTATICO = join(import.meta.dirname, "estatico");
+
+/**
+ * Fábrica do servidor Fastify do painel. Não escuta porta: testes usam `app.inject`, main.ts usa `listen`.
+ * Cabeçalhos: CSP sem unsafe-inline, frame-ancestors 'none', Referrer-Policy no-referrer, nosniff.
+ */
+export async function criarServidor(opcoes: OpcoesServidor): Promise<FastifyInstance> {
+  const { config, enviador } = opcoes;
+  const producao = config.ambiente === "producao";
+
+  // Hash fictício do login de e-mail inexistente: gerado agora, não no primeiro pedido.
+  await aquecerHashFicticio();
+
+  const app = Fastify({
+    trustProxy:
+      typeof config.trustProxy === "number"
+        ? confiarNosPrimeirosSaltos(config.trustProxy)
+        : config.trustProxy,
+    bodyLimit: 16 * 1024,
+    logger: {
+      level: opcoes.logStream || config.ambiente !== "teste" ? "info" : "silent",
+      redact: { paths: REDACT, censor: "[removido]" },
+      serializers: {
+        req(req: { method?: string; url?: string; ip?: string }) {
+          return {
+            method: req.method ?? "",
+            url: urlSemQuery(req.url),
+            remoteAddress: req.ip ?? "",
+          };
+        },
+      },
+      ...(opcoes.logStream ? { stream: opcoes.logStream } : {}),
+    },
+  });
+
+  app.decorate("painel", {
+    config,
+    enviador,
+    plataforma: opcoes.plataforma ?? SEM_PLATAFORMA,
+    buscarSessao:
+      opcoes.buscarSessao ??
+      (opcoes.plataforma ? buscarSessaoNoBanco(opcoes.plataforma) : async () => null),
+    tarefasPosteriores: new Set<Promise<void>>(),
+  });
+
+  await app.register(fastifyHelmet, {
+    contentSecurityPolicy: {
+      useDefaults: false,
+      directives: {
+        defaultSrc: ["'none'"],
+        scriptSrc: ["'none'"],
+        styleSrc: ["'self'"],
+        imgSrc: ["'self'"],
+        fontSrc: ["'self'"],
+        formAction: ["'self'"],
+        baseUri: ["'none'"],
+        frameAncestors: ["'none'"],
+        objectSrc: ["'none'"],
+        ...(producao ? { upgradeInsecureRequests: [] } : {}),
+      },
+    },
+    referrerPolicy: { policy: "no-referrer" },
+    // HSTS só em produção (https); em http local seria ignorado ou atrapalharia.
+    strictTransportSecurity: producao ? { maxAge: 15552000, includeSubDomains: true } : false,
+    xContentTypeOptions: true,
+    frameguard: { action: "deny" },
+  });
+
+  await app.register(fastifyCookie);
+
+  // Só formulários: remove o parser de JSON e aceita application/x-www-form-urlencoded.
+  app.removeAllContentTypeParsers();
+  await app.register(fastifyFormbody, { bodyLimit: 16 * 1024 });
+
+  await app.register(fastifyStatic, {
+    root: DIRETORIO_ESTATICO,
+    prefix: "/estatico/",
+    index: false,
+    list: false,
+    dotfiles: "deny",
+    maxAge: producao ? "1h" : 0,
+  });
+
+  // Páginas dinâmicas nunca ficam em cache (têm dado de sessão e token CSRF).
+  app.addHook("onSend", async (req, reply) => {
+    if (!req.url.startsWith("/estatico/") && !reply.hasHeader("cache-control")) {
+      reply.header("cache-control", "no-store");
+    }
+  });
+
+  registrarProtecao(app, config);
+
+  app.get("/", async (_req, reply) => reply.redirect("/entrar", 303));
+  registrarAcesso(app);
+  registrarPainel(app);
+  registrarAdmin(app);
+  await opcoes.registrarRotas?.(app);
+
+  app.setNotFoundHandler((_req, reply) => {
+    reply
+      .code(404)
+      .type("text/html; charset=utf-8")
+      .send(paginaErro(404, "Página não encontrada", "O endereço não existe ou foi movido."));
+  });
+
+  app.setErrorHandler((erro, req, reply) => {
+    const codigo = (erro as { statusCode?: unknown }).statusCode;
+    const status = typeof codigo === "number" && codigo >= 400 && codigo < 500 ? codigo : 500;
+    if (status === 500) {
+      req.log.error({ err: erro }, "erro não tratado");
+    }
+    reply
+      .code(status)
+      .type("text/html; charset=utf-8")
+      .send(
+        status === 500
+          ? paginaErro(500, "Algo deu errado", "Tente de novo em instantes.")
+          : paginaErro(status, "Pedido inválido", "Não foi possível processar este pedido."),
+      );
+  });
+
+  return app;
+}

@@ -41,3 +41,199 @@ export function lerConfig(env: Ambiente = process.env): Config {
 
   return { databaseUrlApp: url, dbPoolMax };
 }
+
+// ---------------------------------------------------------------------------------------------
+// Configuração do painel web (fatia 1.2a). `lerConfig` acima continua só com o banco.
+// ---------------------------------------------------------------------------------------------
+
+export type AmbienteApp = "desenvolvimento" | "teste" | "producao";
+export type ModoEmail = "falso" | "console" | "smtp";
+
+export interface ConfigPainel extends Config {
+  readonly ambiente: AmbienteApp;
+  /** Origem pública do painel, sem barra final (ex.: https://painel.exemplo.com.br). Base dos links de e-mail. */
+  readonly painelUrlBase: string;
+  readonly modoEmail: ModoEmail;
+  /** URL SMTP (smtp:// ou smtps://); só existe com MODO_EMAIL=smtp. Contém senha: nunca registrar. */
+  readonly smtpUrl: string | undefined;
+  readonly emailRemetente: string;
+  /** Fastify trustProxy: false, true ou número de saltos. Só ligue atrás de proxy confiável. */
+  readonly trustProxy: boolean | number;
+  readonly host: string;
+  readonly porta: number;
+  readonly cookieSessao: { readonly nome: string; readonly seguro: boolean };
+  readonly cookiePre: { readonly nome: string };
+}
+
+export const NOME_COOKIE_SESSAO = "__Host-zapat_sessao";
+export const NOME_COOKIE_PRE = "__Host-zapat_pre";
+
+const AMBIENTES: readonly AmbienteApp[] = ["desenvolvimento", "teste", "producao"];
+const MODOS_EMAIL: readonly ModoEmail[] = ["falso", "console", "smtp"];
+
+function lerBooleano(nome: string, bruto: string | undefined, padrao: boolean): boolean {
+  const v = bruto?.trim().toLowerCase();
+  if (!v) {
+    return padrao;
+  }
+  if (["verdadeiro", "true", "1", "sim"].includes(v)) {
+    return true;
+  }
+  if (["falso", "false", "0", "nao", "não"].includes(v)) {
+    return false;
+  }
+  throw new ConfigInvalidaError(`${nome} deve ser verdadeiro ou falso`);
+}
+
+function lerTrustProxy(bruto: string | undefined, producao: boolean): boolean | number {
+  const v = bruto?.trim().toLowerCase();
+  if (!v) {
+    return false;
+  }
+  if (/^\d+$/.test(v)) {
+    const n = Number(v);
+    if (n < 1 || n > 10) {
+      throw new ConfigInvalidaError(
+        "TRUST_PROXY numérico deve ficar entre 1 e 10 (saltos de proxy)",
+      );
+    }
+    return n;
+  }
+  const confiar = lerBooleano("TRUST_PROXY", v, false);
+  if (confiar && producao) {
+    // `true` confia em TODA a cadeia de X-Forwarded-For: quem fala direto com o servidor, ou um
+    // proxy a mais, escolhe o IP que quiser e foge dos limites de tentativa.
+    throw new ConfigInvalidaError(
+      "Em produção, TRUST_PROXY=verdadeiro é recusado: informe o número de proxies confiáveis (ex.: 1) ou falso",
+    );
+  }
+  return confiar;
+}
+
+/**
+ * Lê a configuração do painel. Regras de produção (AMBIENTE=producao): PAINEL_URL_BASE obrigatória e
+ * https, MODO_EMAIL obrigatório e diferente de console e falso, cookies sempre `__Host-` e Secure,
+ * TRUST_PROXY só falso ou número de saltos (verdadeiro é recusado). Com NODE_ENV=production o
+ * AMBIENTE tem de ser `producao` (o padrão `desenvolvimento` não vale em servidor de produção).
+ * Fora de produção, COOKIE_SESSAO_NOME e COOKIE_SESSAO_SEGURO permitem rodar em http local.
+ * Nenhuma mensagem de erro inclui valores de segredo (SMTP_URL, senhas).
+ */
+export function lerConfigPainel(env: Ambiente = process.env): ConfigPainel {
+  const base = lerConfig(env);
+
+  const ambienteBruto = env.AMBIENTE?.trim() || "desenvolvimento";
+  if (!(AMBIENTES as readonly string[]).includes(ambienteBruto)) {
+    throw new ConfigInvalidaError("AMBIENTE deve ser desenvolvimento, teste ou producao");
+  }
+  // O padrão (desenvolvimento) afrouxa e-mail, cookie e URL. Para um servidor de produção não
+  // subir assim por esquecimento: NODE_ENV=production (padrão das imagens e dos provedores)
+  // exige AMBIENTE=producao declarado.
+  if (env.NODE_ENV?.trim().toLowerCase() === "production" && ambienteBruto !== "producao") {
+    throw new ConfigInvalidaError(
+      "NODE_ENV=production exige AMBIENTE=producao (defina AMBIENTE explicitamente)",
+    );
+  }
+  const ambiente = ambienteBruto as AmbienteApp;
+  const producao = ambiente === "producao";
+
+  const urlBruta = env.PAINEL_URL_BASE?.trim();
+  if (!urlBruta && producao) {
+    throw new ConfigInvalidaError("PAINEL_URL_BASE é obrigatória em produção");
+  }
+  let url: URL;
+  try {
+    url = new URL(urlBruta || "http://localhost:3000");
+  } catch {
+    throw new ConfigInvalidaError("PAINEL_URL_BASE não é uma URL válida");
+  }
+  if (url.protocol !== "https:" && url.protocol !== "http:") {
+    throw new ConfigInvalidaError("PAINEL_URL_BASE deve começar com https:// ou http://");
+  }
+  if (
+    url.pathname !== "/" ||
+    url.search !== "" ||
+    url.hash !== "" ||
+    url.username ||
+    url.password
+  ) {
+    throw new ConfigInvalidaError(
+      "PAINEL_URL_BASE deve ser só a origem (sem caminho, query ou usuário)",
+    );
+  }
+  if (producao && url.protocol !== "https:") {
+    throw new ConfigInvalidaError("Em produção, PAINEL_URL_BASE deve usar https");
+  }
+
+  const modoBruto =
+    env.MODO_EMAIL?.trim() || (ambiente === "teste" ? "falso" : producao ? "" : "console");
+  if (!modoBruto) {
+    throw new ConfigInvalidaError("MODO_EMAIL é obrigatório em produção (use smtp)");
+  }
+  if (!(MODOS_EMAIL as readonly string[]).includes(modoBruto)) {
+    throw new ConfigInvalidaError("MODO_EMAIL deve ser falso, console ou smtp");
+  }
+  const modoEmail = modoBruto as ModoEmail;
+  if (producao && modoEmail !== "smtp") {
+    throw new ConfigInvalidaError(`Em produção, MODO_EMAIL=${modoEmail} é recusado (use smtp)`);
+  }
+
+  let smtpUrl: string | undefined;
+  if (modoEmail === "smtp") {
+    smtpUrl = env.SMTP_URL?.trim();
+    if (!smtpUrl) {
+      throw new ConfigInvalidaError("SMTP_URL é obrigatória com MODO_EMAIL=smtp");
+    }
+    let analisada: URL;
+    try {
+      analisada = new URL(smtpUrl);
+    } catch {
+      throw new ConfigInvalidaError("SMTP_URL não é uma URL válida");
+    }
+    if (analisada.protocol !== "smtp:" && analisada.protocol !== "smtps:") {
+      throw new ConfigInvalidaError("SMTP_URL deve começar com smtp:// ou smtps://");
+    }
+  }
+
+  const emailRemetente = env.EMAIL_REMETENTE?.trim() || "";
+  if (modoEmail === "smtp" && !emailRemetente) {
+    throw new ConfigInvalidaError("EMAIL_REMETENTE é obrigatório com MODO_EMAIL=smtp");
+  }
+
+  const nomeCookie = env.COOKIE_SESSAO_NOME?.trim() || NOME_COOKIE_SESSAO;
+  const seguro = lerBooleano("COOKIE_SESSAO_SEGURO", env.COOKIE_SESSAO_SEGURO, true);
+  if (producao && (nomeCookie !== NOME_COOKIE_SESSAO || !seguro)) {
+    throw new ConfigInvalidaError(
+      "Em produção o cookie de sessão é sempre __Host-zapat_sessao e Secure; remova COOKIE_SESSAO_*",
+    );
+  }
+  if (!/^[A-Za-z0-9_-]+$/.test(nomeCookie)) {
+    throw new ConfigInvalidaError("COOKIE_SESSAO_NOME tem caracteres inválidos");
+  }
+  if (nomeCookie.startsWith("__Host-") && !seguro) {
+    throw new ConfigInvalidaError(
+      "Cookie com prefixo __Host- exige COOKIE_SESSAO_SEGURO=verdadeiro",
+    );
+  }
+  // O cookie de pré-sessão acompanha o de sessão: sem __Host- quando o de sessão não o tem.
+  const nomePre = nomeCookie.startsWith("__Host-") ? NOME_COOKIE_PRE : "zapat_pre";
+
+  const portaBruta = env.PORTA?.trim() || env.PORT?.trim() || "3000";
+  const porta = Number(portaBruta);
+  if (!Number.isInteger(porta) || porta < 0 || porta > 65535) {
+    throw new ConfigInvalidaError("PORTA deve ser um inteiro entre 0 e 65535");
+  }
+
+  return {
+    ...base,
+    ambiente,
+    painelUrlBase: url.origin,
+    modoEmail,
+    smtpUrl,
+    emailRemetente: emailRemetente || "Axiordos <nao-responda@localhost>",
+    trustProxy: lerTrustProxy(env.TRUST_PROXY, producao),
+    host: env.HOST?.trim() || "127.0.0.1",
+    porta,
+    cookieSessao: { nome: nomeCookie, seguro },
+    cookiePre: { nome: nomePre },
+  };
+}
