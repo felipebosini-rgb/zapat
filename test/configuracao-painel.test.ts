@@ -10,6 +10,7 @@ import {
   novoNavegador,
   postarLogado,
 } from "./ajudantes/acesso.ts";
+import { cifradoDeTeste, prepararCifra } from "./ajudantes/agenda.ts";
 import { comoDono, criarEmpresa } from "./ajudantes/banco.ts";
 import { obter, postarForm, type ServidorDeTeste } from "./ajudantes/web.ts";
 
@@ -929,6 +930,8 @@ describe("empresa: trocar o fuso com agendamento pela frente", () => {
     futuro.setUTCDate(futuro.getUTCDate() + 3);
     futuro.setUTCHours(15, 0, 0, 0); // 12:00 em São Paulo
     const fim = new Date(futuro.getTime() + 30 * 60_000);
+    // Chave da empresa no cofre ANTES da transação (o nome do cliente vai cifrado).
+    await prepararCifra(empA);
     await a.dono.query("BEGIN");
     try {
       await a.dono.query(
@@ -942,8 +945,15 @@ describe("empresa: trocar o fuso com agendamento pela frente", () => {
       await a.dono.query(
         `INSERT INTO public.agendamentos
            (empresa_id, profissional_id, servico_id, periodo, cliente_nome, preco_centavos)
-         VALUES ($1, $2, $3, tstzrange($4::timestamptz, $5::timestamptz, '[)'), 'Maria', 5000)`,
-        [empA, prof.rows[0]?.id, servico, futuro, fim],
+         VALUES ($1, $2, $3, tstzrange($4::timestamptz, $5::timestamptz, '[)'), $6, 5000)`,
+        [
+          empA,
+          prof.rows[0]?.id,
+          servico,
+          futuro,
+          fim,
+          cifradoDeTeste(empA, "agendamentos.cliente_nome", "Maria"),
+        ],
       );
       await a.dono.query("COMMIT");
     } catch (erro) {

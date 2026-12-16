@@ -1,11 +1,14 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { cancelar, marcar } from "../src/db/agenda.ts";
 import { horariosLivres } from "../src/db/disponibilidade.ts";
 import {
   type Ambiente,
   abrirAmbiente,
   type Cenario,
   cenarioBasico,
+  cifradoDeTeste,
   comoDonoAtor,
+  contarAgendamentos,
   erroDe,
   fecharAmbiente,
   inserirAgendamento,
@@ -220,8 +223,8 @@ describe("R12 antecipada: disponibilidade nunca revela texto de compromisso nem 
             c.servico,
             sp(D, "14:00"),
             sp(D, "15:00"),
-            SEGREDOS[2],
-            SEGREDOS[3],
+            cifradoDeTeste(c.empresa, "agendamentos.cliente_nome", SEGREDOS[2] ?? ""),
+            cifradoDeTeste(c.empresa, "agendamentos.observacao", SEGREDOS[3] ?? ""),
           ],
         ),
       { atorId: a.ator },
@@ -408,8 +411,15 @@ describe("R3 no banco (sem passar pela camada TS)", () => {
           tx.query(
             `INSERT INTO public.agendamentos (empresa_id, profissional_id, servico_id, periodo,
                cliente_nome, preco_centavos, status, encerrado_em)
-             VALUES ($1, $2, $3, tstzrange($4::timestamptz, $5::timestamptz), 'X', 0, 'cancelado', now())`,
-            [c.empresa, c.profissional, c.servico, sp(D, "10:00"), sp(D, "10:30")],
+             VALUES ($1, $2, $3, tstzrange($4::timestamptz, $5::timestamptz), $6, 0, 'cancelado', now())`,
+            [
+              c.empresa,
+              c.profissional,
+              c.servico,
+              sp(D, "10:00"),
+              sp(D, "10:30"),
+              cifradoDeTeste(c.empresa, "agendamentos.cliente_nome", "X"),
+            ],
           ),
         { atorId: a.ator },
       ),
@@ -444,8 +454,15 @@ describe("restrições de formato (CHECK)", () => {
         tx.query(
           `INSERT INTO public.agendamentos (empresa_id, profissional_id, servico_id, periodo,
              cliente_nome, preco_centavos)
-           VALUES ($1, $2, $3, ${intervalo}, 'X', 0)`,
-          [aberta.empresa, aberta.profissional, aberta.servico, inicio, fim],
+           VALUES ($1, $2, $3, ${intervalo}, $6, 0)`,
+          [
+            aberta.empresa,
+            aberta.profissional,
+            aberta.servico,
+            inicio,
+            fim,
+            cifradoDeTeste(aberta.empresa, "agendamentos.cliente_nome", "X"),
+          ],
         ),
       { atorId: a.ator },
     );
@@ -528,7 +545,7 @@ describe("restrições de formato (CHECK)", () => {
             tx.query(
               `INSERT INTO public.agendamentos (empresa_id, profissional_id, servico_id, periodo,
                  cliente_nome, preco_centavos, status)
-               VALUES ($1, $2, $3, tstzrange($4::timestamptz, $5::timestamptz), 'X', 0, $6)`,
+               VALUES ($1, $2, $3, tstzrange($4::timestamptz, $5::timestamptz), $7, 0, $6)`,
               [
                 aberta.empresa,
                 aberta.profissional,
@@ -536,6 +553,7 @@ describe("restrições de formato (CHECK)", () => {
                 sp(D, "10:00"),
                 sp(D, "10:30"),
                 status,
+                cifradoDeTeste(aberta.empresa, "agendamentos.cliente_nome", "X"),
               ],
             ),
           { atorId: a.ator },
@@ -546,6 +564,7 @@ describe("restrições de formato (CHECK)", () => {
   });
 
   it("textos, preço, origem e motivo", async () => {
+    const nome = cifradoDeTeste(aberta.empresa, "agendamentos.cliente_nome", "Ana");
     const base = (campos: string, valores: unknown[]) =>
       a.comEmpresa(
         aberta.empresa,
@@ -569,30 +588,134 @@ describe("restrições de formato (CHECK)", () => {
       expect(e.code, restricao).toBe("23514");
       expect(e.constraint, restricao).toBe(restricao);
     };
-    await recusa("cliente_nome, preco_centavos", ["  ", 0], "agendamentos_cliente_valido");
-    await recusa("cliente_nome, preco_centavos", [" Ana", 0], "agendamentos_cliente_valido");
+    // Nome e observação: o banco confere só o FORMATO cifrado (primeiro byte 0x01 e tamanho de
+    // 34 a 633 e de 34 a 3033 bytes). Texto em claro, vazio e longo demais são recusados aqui;
+    // o conteúdo (espaços, vazio, comprimento em caracteres) é conferido pelo backend, abaixo.
+    const claro = Buffer.from("Ana", "utf8");
+    const semFormato = Buffer.concat([Buffer.from([0x02]), Buffer.alloc(40, 0x41)]);
+    await recusa("cliente_nome, preco_centavos", [claro, 0], "agendamentos_cliente_cifrado");
     await recusa(
       "cliente_nome, preco_centavos",
-      ["x".repeat(201), 0],
-      "agendamentos_cliente_valido",
+      [Buffer.from("x".repeat(60), "utf8"), 0],
+      "agendamentos_cliente_cifrado",
+    );
+    await recusa("cliente_nome, preco_centavos", [semFormato, 0], "agendamentos_cliente_cifrado");
+    await recusa(
+      "cliente_nome, preco_centavos",
+      [Buffer.alloc(0), 0],
+      "agendamentos_cliente_cifrado",
+    );
+    await recusa(
+      "cliente_nome, preco_centavos",
+      [Buffer.concat([Buffer.from([0x01]), Buffer.alloc(633)]), 0],
+      "agendamentos_cliente_cifrado",
     );
     await recusa(
       "cliente_nome, preco_centavos, observacao",
-      ["Ana", 0, ""],
-      "agendamentos_observacao_valida",
+      [nome, 0, claro],
+      "agendamentos_observacao_cifrada",
     );
-    await recusa("cliente_nome, preco_centavos", ["Ana", -1], "agendamentos_preco_valido");
-    await recusa("cliente_nome, preco_centavos", ["Ana", 100000001], "agendamentos_preco_valido");
+    await recusa(
+      "cliente_nome, preco_centavos, observacao",
+      [nome, 0, Buffer.alloc(0)],
+      "agendamentos_observacao_cifrada",
+    );
+    await recusa(
+      "cliente_nome, preco_centavos, observacao",
+      [nome, 0, Buffer.concat([Buffer.from([0x01]), Buffer.alloc(3033)])],
+      "agendamentos_observacao_cifrada",
+    );
+    await recusa("cliente_nome, preco_centavos", [nome, -1], "agendamentos_preco_valido");
+    await recusa("cliente_nome, preco_centavos", [nome, 100000001], "agendamentos_preco_valido");
     await recusa(
       "cliente_nome, preco_centavos, origem",
-      ["Ana", 0, "whatsapp"],
+      [nome, 0, "whatsapp"],
       "agendamentos_origem_valida",
     );
+    // Motivo só existe em agendamento cancelado, mesmo cifrado (nasce confirmado).
     await recusa(
       "cliente_nome, preco_centavos, motivo_cancelamento",
-      ["Ana", 0, "desistiu"],
+      [nome, 0, cifradoDeTeste(aberta.empresa, "agendamentos.motivo_cancelamento", "desistiu")],
       "agendamentos_motivo_so_cancelado",
     );
+  });
+
+  it("conteúdo de nome e observação é conferido pelo backend: marcar recusa espaço, vazio e longo (dados_invalidos)", async () => {
+    const base = {
+      profissionalId: aberta.profissional,
+      servicoId: aberta.servico,
+      inicio: sp(D, "10:00"),
+    };
+    const tentar = (extra: { clienteNome: string; observacao?: string | null }) =>
+      marcar(aberta.empresa, a.ator, { ...base, ...extra }, { agora: sp(D, "00:00") });
+    for (const nome of ["  ", "", "x".repeat(201), "a\u0000b"]) {
+      expect(await tentar({ clienteNome: nome }), JSON.stringify(nome)).toEqual({
+        ok: false,
+        motivo: "dados_invalidos",
+      });
+    }
+    expect(await tentar({ clienteNome: "Ana", observacao: "y".repeat(1001) })).toEqual({
+      ok: false,
+      motivo: "dados_invalidos",
+    });
+    expect(await contarAgendamentos(a, aberta.empresa)).toBe(0);
+    // Observação vazia ou só com espaços não é erro: vira "sem observação" (NULL no banco).
+    const ok = await tentar({ clienteNome: "x".repeat(200), observacao: "   " });
+    expect(ok.ok).toBe(true);
+    const gravado = await comoDonoAtor(a.dono, aberta.empresa, a.ator, async (d) => {
+      const r = await d.query<{ observacao: Buffer | null; tamanho: number }>(
+        "SELECT observacao, octet_length(cliente_nome) AS tamanho FROM public.agendamentos",
+      );
+      return r.rows;
+    });
+    expect(gravado).toEqual([{ observacao: null, tamanho: 233 }]);
+  });
+
+  it("motivo de cancelamento: formato cifrado no banco; conteúdo no backend", async () => {
+    const marcado = await marcar(
+      aberta.empresa,
+      a.ator,
+      {
+        profissionalId: aberta.profissional,
+        servicoId: aberta.servico,
+        inicio: sp(D, "11:00"),
+        clienteNome: "Ana",
+      },
+      { agora: sp(D, "00:00") },
+    );
+    if (!marcado.ok) {
+      throw new Error("marcar falhou");
+    }
+    // No banco: texto em claro, vazio e longo demais (1534 bytes) são recusados pela restrição,
+    // mesmo com o agendamento passando para cancelado (o trigger não olha o conteúdo do motivo).
+    const gravarMotivo = (motivo: Buffer) =>
+      a.comEmpresa(
+        aberta.empresa,
+        (tx) =>
+          tx.query(
+            "UPDATE public.agendamentos SET status = 'cancelado', motivo_cancelamento = $2 WHERE id = $1",
+            [marcado.id, motivo],
+          ),
+        { atorId: a.ator },
+      );
+    for (const [nome, valor] of [
+      ["em claro", Buffer.from("desistiu", "utf8")],
+      ["vazio", Buffer.alloc(0)],
+      ["longo", Buffer.concat([Buffer.from([0x01]), Buffer.alloc(1533)])],
+      ["sem o byte de formato", Buffer.alloc(40, 0x41)],
+    ] as const) {
+      const e = await erroDe(gravarMotivo(valor));
+      expect(e.code, nome).toBe("23514");
+      expect(e.constraint, nome).toBe("agendamentos_motivo_so_cancelado");
+    }
+    // No backend: espaço, longo demais e caractere de controle são recusados; nada muda.
+    for (const motivo of ["x".repeat(501), "a\u0000b"]) {
+      expect(await cancelar(aberta.empresa, a.ator, marcado.id, motivo)).toBe("dados_invalidos");
+    }
+    expect(await contarAgendamentos(a, aberta.empresa, "status = 'confirmado'")).toBe(1);
+    // Motivo vazio ou só espaços vira "sem motivo"; cancela normalmente.
+    expect(await cancelar(aberta.empresa, a.ator, marcado.id, "   ")).toBe("ok");
+    expect(await contarAgendamentos(a, aberta.empresa, "motivo_cancelamento IS NULL")).toBe(1);
   });
 
   it("compromisso pessoal: de 5 min a 62 dias; título obrigatório", async () => {
@@ -655,8 +778,6 @@ describe("isolamento entre empresas (R2) e FK composta", () => {
       expect(minha.rowCount, tabela).toBeGreaterThan(0);
       expect(new Set(minha.rows.map((r) => r.empresa_id)), tabela).toEqual(new Set([c.empresa]));
     }
-    const { rows } = await a.dono.query("SELECT 1");
-    expect(rows).toHaveLength(1);
     const semContexto = await a.pool.query("SELECT count(*)::int AS n FROM public.agendamentos");
     expect(semContexto.rows[0]?.n).toBe(0);
   });
@@ -702,12 +823,13 @@ describe("isolamento entre empresas (R2) e FK composta", () => {
       erroDe(a.comEmpresa(c.empresa, fn, { atorId: a.ator }));
     const periodo =
       "tstzrange('2027-01-05T16:00:00-03:00'::timestamptz, '2027-01-05T16:30:00-03:00'::timestamptz)";
+    const nomeX = cifradoDeTeste(c.empresa, "agendamentos.cliente_nome", "X");
     // profissional da outra empresa
     let e = await dentro((tx) =>
       tx.query(
         `INSERT INTO public.agendamentos (empresa_id, profissional_id, servico_id, periodo, cliente_nome, preco_centavos)
-         VALUES ($1, $2, $3, ${periodo}, 'X', 0)`,
-        [c.empresa, outra.profissional, c.servico],
+         VALUES ($1, $2, $3, ${periodo}, $4, 0)`,
+        [c.empresa, outra.profissional, c.servico, nomeX],
       ),
     );
     expect(e.code).toBe("23503");
@@ -715,8 +837,8 @@ describe("isolamento entre empresas (R2) e FK composta", () => {
     e = await dentro((tx) =>
       tx.query(
         `INSERT INTO public.agendamentos (empresa_id, profissional_id, servico_id, periodo, cliente_nome, preco_centavos)
-         VALUES ($1, $2, $3, ${periodo}, 'X', 0)`,
-        [c.empresa, c.profissional, outra.servico],
+         VALUES ($1, $2, $3, ${periodo}, $4, 0)`,
+        [c.empresa, c.profissional, outra.servico, nomeX],
       ),
     );
     expect(e.code).toBe("23503");
@@ -725,8 +847,8 @@ describe("isolamento entre empresas (R2) e FK composta", () => {
     e = await dentro((tx) =>
       tx.query(
         `INSERT INTO public.agendamentos (empresa_id, profissional_id, servico_id, periodo, cliente_nome, preco_centavos, remarcado_de_id)
-         VALUES ($1, $2, $3, ${periodo}, 'X', 0, $4)`,
-        [c.empresa, c.profissional, c.servico, rows[0]?.id],
+         VALUES ($1, $2, $3, ${periodo}, $5, 0, $4)`,
+        [c.empresa, c.profissional, c.servico, rows[0]?.id, nomeX],
       ),
     );
     expect(e.code).toBe("23503");
@@ -770,10 +892,11 @@ describe("ator obrigatório, fuso válido e antecedência", () => {
     ) => erroDe(a.comEmpresa(c.empresa, fn));
     const periodo =
       "tstzrange('2027-01-05T10:00:00-03:00'::timestamptz, '2027-01-05T10:30:00-03:00'::timestamptz)";
+    const nomeHex = cifradoDeTeste(c.empresa, "agendamentos.cliente_nome", "X").toString("hex");
     for (const sql of [
       `INSERT INTO public.profissionais (empresa_id, nome) VALUES ('${c.empresa}', 'Nova')`,
       `INSERT INTO public.profissionais_servicos (empresa_id, profissional_id, servico_id) VALUES ('${c.empresa}', '${c.profissional}', '${c.servico}')`,
-      `INSERT INTO public.agendamentos (empresa_id, profissional_id, servico_id, periodo, cliente_nome, preco_centavos) VALUES ('${c.empresa}', '${c.profissional}', '${c.servico}', ${periodo}, 'X', 0)`,
+      `INSERT INTO public.agendamentos (empresa_id, profissional_id, servico_id, periodo, cliente_nome, preco_centavos) VALUES ('${c.empresa}', '${c.profissional}', '${c.servico}', ${periodo}, '\\x${nomeHex}', 0)`,
       `INSERT INTO public.bloqueios (empresa_id, profissional_id, periodo, titulo) VALUES ('${c.empresa}', '${c.profissional}', ${periodo}, 'X')`,
       "UPDATE public.profissionais SET nome = 'Outro nome'",
       "DELETE FROM public.profissionais_servicos",
