@@ -7,7 +7,7 @@ import { type CifradorEmpresa, type Cofre, obterCofre } from "./chaves.ts";
 import { type ComEmpresa, comEmpresa as comEmpresaPadrao, type Transacao } from "./com-empresa.ts";
 
 // O cofre lança isto para empresa inexistente; quem usa o cofre (agenda, link) o reconhece daqui.
-export { ErroEmpresaInexistente } from "./plataforma.ts";
+export { ErroEmpresaInexistente } from "./erros-plataforma.ts";
 
 /**
  * Clientes (`public.clientes`): nome e telefone cifrados por campo e um índice cego do telefone

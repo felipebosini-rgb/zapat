@@ -1,13 +1,10 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import {
-  DIAS_LINK_PUBLICO,
   diasDoLink,
   gradeDoDia,
   type HorarioDaGrade,
   nomeDaEmpresa,
-  type ProfissionalPublico,
   profissionaisDoServico,
-  type ServicoPublico,
   servicosDoLink,
 } from "../../db/link-publico.ts";
 import { formatarReais } from "../../dominio/dinheiro.ts";
@@ -17,6 +14,21 @@ import { pareceCodigoLink } from "../../seguranca/token.ts";
 import { type HtmlSeguro, html } from "../html.ts";
 import { paginaErro, renderizarPaginaPublica } from "../layout.ts";
 import type { LimiteIp } from "../limite-ip.ts";
+import {
+  bloco,
+  blocoEscolhido,
+  consultaDoPasso,
+  duracaoPorExtenso,
+  type Escolha,
+  formatarDia,
+  gradeDeHorarios,
+  listaProfissionais,
+  listaServicos,
+  nomeDoDia,
+  SEMANAS_LINK,
+  semanaDeDias,
+  textoDaQuery,
+} from "../link-pagina.ts";
 
 /**
  * Link público de horários: `GET /agendar/:codigo`. Mostra, sem login, os horários "livre" e
@@ -35,77 +47,27 @@ import type { LimiteIp } from "../limite-ip.ts";
  * - O erro inesperado vira uma página genérica e o log leva só o tipo do erro, nunca a mensagem.
  * - Passo a passo por links (GET): serviço, profissional, uma semana por vez (60 dias, 9 semanas)
  *   e o dia. Sem JavaScript.
+ * - Fatia 1.3d: se o dono ligou "permitir marcar", cada horário livre vira um link para a tela de
+ *   revisão (rota de marcar). A decisão vem de `plataforma.marcacaoDoLink`, perguntada SÓ depois de
+ *   o código valer. Desligada, a página é byte a byte a de antes.
  */
 
-export const SEMANAS_LINK = Math.ceil(DIAS_LINK_PUBLICO / 7);
+export { SEMANAS_LINK } from "../link-pagina.ts";
 
 const AVISO_FIXO = "Para marcar, fale com o estabelecimento.";
-
-const NOMES_DIAS = [
-  "domingo",
-  "segunda-feira",
-  "terça-feira",
-  "quarta-feira",
-  "quinta-feira",
-  "sexta-feira",
-  "sábado",
-] as const;
+const AVISO_MARCAVEL = "Toque num horário livre para marcar.";
 
 /** Parâmetro da URL como texto; ausente ou repetido vira "". */
 function texto(req: FastifyRequest, nome: string): string {
-  const v = (req.query as Record<string, unknown> | null | undefined)?.[nome];
-  return typeof v === "string" ? v : "";
-}
-
-/** "2027-01-05" vira "05/01/2027". */
-function formatarDia(dia: string): string {
-  const [ano, mes, d] = dia.split("-");
-  return `${d}/${mes}/${ano}`;
-}
-
-/** "2027-01-05" vira "05/01". */
-function diaCurto(dia: string): string {
-  return formatarDia(dia).slice(0, 5);
-}
-
-/** Nome do dia da semana de um dia "AAAA-MM-DD" (conta de calendário, sem fuso). */
-function nomeDoDia(dia: string): string {
-  const [ano, mes, d] = dia.split("-").map(Number) as [number, number, number];
-  return NOMES_DIAS[new Date(Date.UTC(ano, mes - 1, d)).getUTCDay()] ?? "";
-}
-
-function duracaoPorExtenso(min: number): string {
-  const h = Math.floor(min / 60);
-  const m = min % 60;
-  if (h === 0) {
-    return `${m} min`;
-  }
-  return m === 0 ? `${h} h` : `${h} h ${m} min`;
-}
-
-interface Escolha {
-  readonly servico?: string;
-  readonly profissional?: string;
-  readonly semana?: number;
-  readonly dia?: string;
+  return textoDaQuery(req.query, nome);
 }
 
 /** URL de um passo. Só entram valores já validados contra as listas da empresa. */
-function urlDoPasso(codigo: string, e: Escolha): string {
-  const q = new URLSearchParams();
-  if (e.servico !== undefined) {
-    q.set("servico", e.servico);
-  }
-  if (e.profissional !== undefined) {
-    q.set("profissional", e.profissional);
-  }
-  if (e.dia !== undefined) {
-    q.set("dia", e.dia);
-  } else if (e.semana !== undefined && e.semana > 0) {
-    q.set("semana", String(e.semana));
-  }
-  const consulta = q.toString();
-  return consulta === "" ? `/agendar/${codigo}` : `/agendar/${codigo}?${consulta}`;
+function urlDoPassoDe(codigo: string): (e: Escolha) => string {
+  return (e) => {
+    const consulta = consultaDoPasso(e);
+    return consulta === "" ? `/agendar/${codigo}` : `/agendar/${codigo}?${consulta}`;
+  };
 }
 
 /** O 404 do resto do sistema (o mesmo manipulador, mesmos cabeçalhos): não diz por que o código não vale. */
@@ -114,92 +76,11 @@ function paginaNaoEncontrada(reply: FastifyReply): FastifyReply {
   return reply;
 }
 
-function blocoEscolhido(
-  numero: number,
-  nome: string,
-  resumo: HtmlSeguro,
-  trocar: string,
-): HtmlSeguro {
-  return html`<section class="ax-bloco">
-<div class="ax-bloco-num">${numero}</div>
-<div>
-<h2 class="ax-bloco-titulo">${nome}</h2>
-<p class="pn-pub-escolhido">${resumo}</p>
-<p class="pn-links"><a href="${trocar}">Trocar</a></p>
-</div>
-</section>`;
-}
-
-function listaServicos(codigo: string, servicos: readonly ServicoPublico[]): HtmlSeguro {
-  if (servicos.length === 0) {
-    return html`<p class="ax-nota">Este estabelecimento ainda não tem horários para mostrar aqui.</p>`;
-  }
-  return html`<ul class="pn-pub-opcoes">
-${servicos.map(
-  (s) =>
-    html`<li><a class="pn-pub-opcao" href="${urlDoPasso(codigo, { servico: s.id })}"><span class="pn-pub-nome">${s.nome}</span><span class="pn-pub-meta"><span class="pn-hora">${duracaoPorExtenso(s.duracaoMin)}</span>${s.precoCentavos === null ? "" : html`<span class="pn-hora">${formatarReais(s.precoCentavos)}</span>`}</span></a></li>`,
-)}
-</ul>`;
-}
-
-function listaProfissionais(
-  codigo: string,
-  servico: string,
-  profissionais: readonly ProfissionalPublico[],
-): HtmlSeguro {
-  return html`<ul class="pn-pub-opcoes">
-${profissionais.map(
-  (p) =>
-    html`<li><a class="pn-pub-opcao" href="${urlDoPasso(codigo, { servico, profissional: p.id })}"><span class="pn-pub-nome">${p.nome}</span></a></li>`,
-)}
-</ul>`;
-}
-
-function semanaDeDias(
-  codigo: string,
-  escolha: Required<Pick<Escolha, "servico" | "profissional">>,
-  dias: readonly string[],
-  semana: number,
-  diaEscolhido: string | null,
-): HtmlSeguro {
-  const doInicio = semana * 7;
-  const dessaSemana = dias.slice(doInicio, doInicio + 7);
-  const primeiro = dessaSemana[0] ?? "";
-  const ultimo = dessaSemana[dessaSemana.length - 1] ?? "";
-  const anterior =
-    semana > 0
-      ? html`<a class="pn-pub-semana-link" href="${urlDoPasso(codigo, { ...escolha, semana: semana - 1 })}">Semana anterior</a>`
-      : html`<span class="pn-pub-semana-link pn-pub-sem">Semana anterior</span>`;
-  const proxima =
-    semana < SEMANAS_LINK - 1 && doInicio + 7 < dias.length
-      ? html`<a class="pn-pub-semana-link" href="${urlDoPasso(codigo, { ...escolha, semana: semana + 1 })}">Próxima semana</a>`
-      : html`<span class="pn-pub-semana-link pn-pub-sem">Próxima semana</span>`;
-  return html`<nav class="pn-pub-semana" aria-label="Semanas">${anterior}<span class="pn-hora">${diaCurto(primeiro)} a ${diaCurto(ultimo)}</span>${proxima}</nav>
-<ul class="pn-pub-dias">
-${dessaSemana.map((d) => {
-  const hoje = d === dias[0];
-  const atual = d === diaEscolhido;
-  return html`<li><a class="pn-pub-dia" href="${urlDoPasso(codigo, { ...escolha, dia: d })}"${atual ? html` aria-current="date"` : ""}><span>${nomeDoDia(d)}${hoje ? " (hoje)" : ""}</span><span class="pn-hora">${diaCurto(d)}</span></a></li>`;
-})}
-</ul>`;
-}
-
-function gradeDeHorarios(grade: readonly HorarioDaGrade[]): HtmlSeguro {
-  if (grade.length === 0) {
-    return html`<p class="ax-nota">Não há horários neste dia.</p>`;
-  }
-  return html`<p class="ax-nota">Livre: o horário está aberto. Indisponível: o horário não pode ser marcado.</p>
-<ul class="pn-pub-horas">
-${grade.map(
-  (h) =>
-    html`<li class="${h.livre ? "pn-pub-h livre" : "pn-pub-h indisponivel"}"><span class="pn-hora">${h.rotulo}</span><span class="pn-pub-estado">${h.livre ? "livre" : "indisponível"}</span></li>`,
-)}
-</ul>`;
-}
-
 interface DadosDaPagina {
   readonly empresaId: EmpresaId;
   readonly mostrarPrecos: boolean;
+  /** O dono ligou "permitir marcar": os horários livres viram link para a revisão. */
+  readonly marcavel: boolean;
 }
 
 async function montarPagina(
@@ -248,17 +129,12 @@ async function montarPagina(
         })
       : null;
 
-  const base = urlDoPasso(codigo, {});
+  const urlDoPasso = urlDoPassoDe(codigo);
+  const base = urlDoPasso({});
   const blocos: HtmlSeguro[] = [];
 
   if (servico === null) {
-    blocos.push(html`<section class="ax-bloco">
-<div class="ax-bloco-num">1</div>
-<div>
-<h2 class="ax-bloco-titulo">Escolha o serviço</h2>
-${listaServicos(codigo, servicos)}
-</div>
-</section>`);
+    blocos.push(bloco(1, "Escolha o serviço", listaServicos(urlDoPasso, servicos)));
   } else {
     const preco =
       servico.precoCentavos === null ? "" : ` · ${formatarReais(servico.precoCentavos)}`;
@@ -271,57 +147,69 @@ ${listaServicos(codigo, servicos)}
       ),
     );
     if (profissional === null) {
-      blocos.push(html`<section class="ax-bloco">
-<div class="ax-bloco-num">2</div>
-<div>
-<h2 class="ax-bloco-titulo">Escolha o profissional</h2>
-${listaProfissionais(codigo, servico.id, profissionais)}
-</div>
-</section>`);
+      blocos.push(
+        bloco(
+          2,
+          "Escolha o profissional",
+          listaProfissionais(urlDoPasso, servico.id, profissionais),
+        ),
+      );
     } else if (unico) {
-      blocos.push(html`<section class="ax-bloco">
-<div class="ax-bloco-num">2</div>
-<div>
-<h2 class="ax-bloco-titulo">Profissional</h2>
-<p class="pn-pub-escolhido">${profissional.nome}</p>
-</div>
-</section>`);
+      blocos.push(
+        bloco(2, "Profissional", html`<p class="pn-pub-escolhido">${profissional.nome}</p>`),
+      );
     } else {
       blocos.push(
         blocoEscolhido(
           2,
           "Profissional",
           html`${profissional.nome}`,
-          urlDoPasso(codigo, { servico: servico.id }),
+          urlDoPasso({ servico: servico.id }),
         ),
       );
     }
   }
 
   if (servico !== null && profissional !== null) {
-    blocos.push(html`<section class="ax-bloco">
-<div class="ax-bloco-num">3</div>
-<div>
-<h2 class="ax-bloco-titulo">Escolha o dia</h2>
-${semanaDeDias(codigo, { servico: servico.id, profissional: profissional.id }, dias, semana, dia)}
-</div>
-</section>`);
+    blocos.push(
+      bloco(
+        3,
+        "Escolha o dia",
+        semanaDeDias(
+          urlDoPasso,
+          { servico: servico.id, profissional: profissional.id },
+          dias,
+          semana,
+          dia,
+        ),
+      ),
+    );
   }
 
-  if (dia !== null && grade !== null) {
-    blocos.push(html`<section class="ax-bloco">
-<div class="ax-bloco-num">4</div>
-<div>
-<h2 class="ax-bloco-titulo">Horários de ${nomeDoDia(dia)}, <span class="pn-hora">${formatarDia(dia)}</span></h2>
-${gradeDeHorarios(grade)}
-</div>
-</section>`);
+  if (servico !== null && profissional !== null && dia !== null && grade !== null) {
+    // Marcável: o horário livre leva à revisão. O endereço só leva valores já validados acima.
+    const hrefDoLivre = d.marcavel
+      ? (h: HorarioDaGrade): string =>
+          `/agendar/${codigo}/marcar?${new URLSearchParams({
+            servico: servico.id,
+            profissional: profissional.id,
+            dia,
+            inicio: h.inicio.toISOString(),
+          }).toString()}`
+      : undefined;
+    blocos.push(
+      bloco(
+        4,
+        html`Horários de ${nomeDoDia(dia)}, <span class="pn-hora">${formatarDia(dia)}</span>`,
+        gradeDeHorarios(grade, hrefDoLivre),
+      ),
+    );
   }
 
   return renderizarPaginaPublica({
     negocio: nome,
     sobre: "Horários disponíveis",
-    conteudo: html`<p class="pn-pub-aviso" role="note">${AVISO_FIXO}</p>
+    conteudo: html`<p class="pn-pub-aviso" role="note">${d.marcavel ? AVISO_MARCAVEL : AVISO_FIXO}</p>
 ${blocos}`,
   });
 }
@@ -349,9 +237,12 @@ export function registrarLinkPublico(app: FastifyInstance, limite: LimiteIp): vo
       if (link === null) {
         return paginaNaoEncontrada(reply);
       }
+      // 3. Só com o código valendo, pergunta se o dono permite marcar (nunca antes disto).
+      const marcavel = (await req.server.painel.plataforma.marcacaoDoLink(codigo)) !== null;
       const pagina = await montarPagina(req, codigo, {
         empresaId: link.empresaId,
         mostrarPrecos: link.mostrarPrecos,
+        marcavel,
       });
       if (pagina === null) {
         return paginaNaoEncontrada(reply);

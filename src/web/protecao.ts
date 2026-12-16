@@ -65,6 +65,8 @@ function csrfRequisicaoValido(req: FastifyRequest, config: ConfigPainel): boolea
  * 2. preValidation: `_csrf` do corpo confere com o cookie de sessão; o da pré-sessão só nas rotas com
  *    `config: { csrfPreSessao: true }` (/entrar, /esqueci-senha, /redefinir, /sair); falha = 403.
  * Rotas que não vêm de navegador (ex.: webhook da Meta) optam por sair com `config: { semProtecaoCsrf: true }`.
+ * Os formulários públicos do link (sem sessão e sem cookie) optam por `config: { semTokenCsrf: true }`:
+ * pulam só o `_csrf` e continuam sujeitas à checagem de origem do passo 1.
  * Também remove o parser de JSON: só formulários (application/x-www-form-urlencoded) são aceitos.
  */
 export function registrarProtecao(app: FastifyInstance, config: ConfigPainel): void {
@@ -89,7 +91,11 @@ export function registrarProtecao(app: FastifyInstance, config: ConfigPainel): v
   });
 
   app.addHook("preValidation", async (req, reply) => {
-    if (METODOS_SEGUROS.has(req.method) || req.routeOptions.config.semProtecaoCsrf) {
+    if (
+      METODOS_SEGUROS.has(req.method) ||
+      req.routeOptions.config.semProtecaoCsrf ||
+      req.routeOptions.config.semTokenCsrf
+    ) {
       return;
     }
     if (!csrfRequisicaoValido(req, config)) {

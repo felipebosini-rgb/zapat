@@ -1,5 +1,6 @@
-import type { FastifyInstance } from "fastify";
+import type { FastifyInstance, FastifyRequest } from "fastify";
 import { comEmpresa } from "../../db/index.ts";
+import { contarMarcacoesDoLinkHoje } from "../../db/link-resumo.ts";
 import type { EmpresaId } from "../../dominio/empresa-id.ts";
 import { botao, formulario } from "../formularios.ts";
 import { exigirSessao, sessaoDaRequisicao } from "../guardas.ts";
@@ -7,7 +8,8 @@ import { type HtmlSeguro, html } from "../html.ts";
 import { renderizarPagina } from "../layout.ts";
 import { navegacaoDoPainel } from "../navegacao.ts";
 import { csrfParaFormulario } from "../protecao.ts";
-import { empresaEfetiva } from "../sessao.ts";
+import { empresaEfetiva, type SessaoAtual } from "../sessao.ts";
+import { textoDaContagem } from "./link-painel.ts";
 
 /** Nome da empresa, lido dentro do contexto dela (RLS). `null` se a linha não aparece. */
 async function nomeDaEmpresa(empresaId: EmpresaId): Promise<string | null> {
@@ -23,6 +25,32 @@ async function nomeDaEmpresa(empresaId: EmpresaId): Promise<string | null> {
 /** Atalhos para as telas de configuração (dono, ou administrador atuando na empresa). */
 function linksDeConfiguracao(): HtmlSeguro {
   return html`<p class="pn-links"><a href="/painel/agenda">Agenda</a><a href="/painel/empresa">Dados da empresa</a><a href="/painel/servicos">Serviços</a><a href="/painel/horarios">Horários de funcionamento</a></p>`;
+}
+
+/**
+ * "Hoje: X agendamentos feitos pelo link", com atalho para a agenda. Aparece se a opção "permitir
+ * marcar" está ligada ou se já houve marcação hoje. É informação de apoio: se falhar, o início do
+ * painel continua (o log leva só o tipo do erro).
+ */
+async function avisoDoLink(
+  req: FastifyRequest,
+  sessao: SessaoAtual,
+  empresaId: EmpresaId,
+): Promise<HtmlSeguro | ""> {
+  try {
+    const [permite, hoje] = await Promise.all([
+      req.server.painel.plataforma.permiteMarcarLink(sessao.tokenHash),
+      contarMarcacoesDoLinkHoje(empresaId),
+    ]);
+    if (permite !== true && hoje === 0) {
+      return "";
+    }
+    return html`<p class="ax-nota"><strong>${textoDaContagem(hoje)}</strong> <a href="/painel/agenda">Ver a agenda</a></p>`;
+  } catch (erro) {
+    const nome = (erro as { name?: unknown }).name;
+    req.log.warn({ tipo: typeof nome === "string" ? nome : "Error" }, "aviso do link indisponível");
+    return "";
+  }
 }
 
 /**
@@ -44,6 +72,10 @@ export function registrarPainel(app: FastifyInstance): void {
 
     const nomeEmpresa = empresaId === null ? null : await nomeDaEmpresa(empresaId);
     const empresa = nomeEmpresa ?? "sua empresa";
+    const avisoLink =
+      sessao.papel === "funcionario" || empresaId === null
+        ? ""
+        : await avisoDoLink(req, sessao, empresaId);
 
     let titulo: string;
     let conteudo: HtmlSeguro;
@@ -54,11 +86,13 @@ export function registrarPainel(app: FastifyInstance): void {
       titulo = empresa;
       conteudo = html`<div class="ax-cartao"><p class="ax-intro">Você está vendo o painel de ${empresa} como administrador da Axiordos.</p>
 ${formulario({ acao: "/admin/parar-atuar", csrf, filhos: botao("Parar de atuar nesta empresa", "linha") })}
+${avisoLink}
 ${linksDeConfiguracao()}
 <p class="pn-links"><a href="/admin">Voltar para a administração</a></p></div>`;
     } else {
       titulo = empresa;
       conteudo = html`<div class="ax-cartao"><p class="ax-intro">Olá, ${sessao.nome}. Este é o painel de ${empresa}.</p><p class="ax-nota">Aqui você configura o seu negócio.</p>
+${avisoLink}
 ${linksDeConfiguracao()}</div>`;
     }
 

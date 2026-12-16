@@ -182,7 +182,7 @@ describe("F4. a rota nova da marcação (PR B)", () => {
     );
     for (const campo of lidos) {
       expect(
-        ["servico", "profissional", "inicio", "nome", "whatsapp", "pedido", "site"].includes(
+        ["servico", "profissional", "dia", "inicio", "nome", "whatsapp", "pedido", "site"].includes(
           campo ?? "",
         ),
         `campo do corpo fora da lista: ${campo}`,
@@ -209,4 +209,15 @@ describe("F5. a vitrine (grade pública) não alcança a marcação", () => {
       }
     });
   }
+});
+
+describe("F4b. o cofre e os clientes chegam à rota sem a plataforma (acréscimo do PR B)", () => {
+  // O módulo de banco da marcação usa o cofre e os clientes (`db/chaves.ts` e `db/clientes.ts`),
+  // que precisam só do executor e da classe de erro. Esses moram em `db/erros-plataforma.ts`, que
+  // não importa nenhum arquivo do projeto; assim o F4 (sem `plataforma.ts` no grafo) vale inteiro.
+  it("erros-plataforma.ts não importa arquivo do projeto; a rota usa a plataforma só pelo servidor", () => {
+    expect(importsRelativos(ler("src/db/erros-plataforma.ts"))).toEqual([]);
+    expect(alcancaveisDe(MARCACAO_ROTA).has("src/db/erros-plataforma.ts")).toBe(true);
+    expect(semComentarios(ler(MARCACAO_ROTA))).toContain("req.server.painel.plataforma");
+  });
 });

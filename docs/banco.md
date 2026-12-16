@@ -421,6 +421,10 @@ Cancelar é um UPDATE atômico (status `cancelado`, sem motivo; `motivo_cancelam
 
 `Agendamento` (em `src/db/agenda.ts`) ganhou `origem` e `clienteTelefone` (decifrado do cliente ligado; falha vira `dado_ilegivel`). `remarcar` do painel copia `cliente_id` e `origem`.
 
+### Rotas públicas (PR B)
+
+As rotas em `src/web/rotas/link-marcacao.ts` chamam só `plataforma.marcacaoDoLink(codigo)` (a empresa, se mostra preços e `gestaoValidaDesde`, que segue sem conversão para `gestaoPorToken`, `cancelarPeloLink` e `remarcarPeloLink`) e as funções de `db/link-marcacao.ts`; nada de SQL novo. A hora e o dia da revisão vêm de `gradeDoDia` (o horário só aparece se for um candidato livre da grade do dia pedido). A contagem do painel usa `contarMarcacoesDoLinkHoje`. Nenhuma função nova no banco; `semTokenCsrf` (em `contexto.ts` e `protecao.ts`) é só da camada web.
+
 ### Reversão
 
 A migração só adiciona (coluna com valor padrão, tabela nova, funções, trigger, constraints) e não exige tabela vazia. O bloco `down` é vazio, como nas demais: reverter é recriar o banco de desenvolvimento. **Não reverter o código mantendo o esquema novo**: o código antigo não conhece `cliente_id` obrigatório para `origem = 'link'` nem o trigger do ator do link.

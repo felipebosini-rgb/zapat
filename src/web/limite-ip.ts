@@ -61,8 +61,12 @@ export interface Decisao {
 }
 
 export interface LimiteIp {
-  /** Conta um pedido deste IP e diz se passa. Chame ANTES de procurar o código no banco. */
-  consumir(ip: unknown): Decisao;
+  /**
+   * Conta um pedido deste IP e diz se passa. Chame ANTES de procurar o código no banco. `extra`
+   * (opcional) separa a conta dentro do mesmo IP: o limite de marcações usa o código do link, para
+   * contar por IP e por empresa. Sem `extra`, a chave é só a do IP.
+   */
+  consumir(ip: unknown, extra?: string): Decisao;
   /** Quantos IPs estão sendo contados agora (para teste). */
   tamanho(): number;
 }
@@ -99,9 +103,9 @@ export function criarLimiteIp(op: OpcoesLimiteIp = {}): LimiteIp {
   }
 
   return {
-    consumir(ip) {
+    consumir(ip, extra) {
       const t = agora();
-      const chave = chaveDoIp(ip);
+      const chave = extra === undefined ? chaveDoIp(ip) : `${chaveDoIp(ip)}|${extra}`;
       let j = janelas.get(chave);
       if (j !== undefined && t - j.inicio >= janelaMs) {
         janelas.delete(chave);

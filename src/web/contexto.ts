@@ -26,6 +26,13 @@ declare module "fastify" {
     /** true = a rota não passa pela checagem global de Origin e CSRF em métodos que mudam estado. */
     semProtecaoCsrf?: boolean;
     /**
+     * true = a rota pula SÓ a conferência do `_csrf` (preValidation) e mantém a checagem de origem
+     * (onRequest). Para os formulários públicos do link (marcar, cancelar e remarcar), que não têm
+     * sessão nem cookie: sem credencial ambiente não há o que forjar, mas a origem continua
+     * exigida para que um site de fora não use o IP das vítimas contra o limite por IP.
+     */
+    semTokenCsrf?: boolean;
+    /**
      * true = a rota também aceita o token CSRF da pré-sessão (cookie anônimo). Só para as rotas que
      * existem antes do login: /entrar, /esqueci-senha, /redefinir e /sair. As demais só aceitam o
      * token derivado da sessão.

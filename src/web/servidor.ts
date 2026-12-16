@@ -18,6 +18,7 @@ import { registrarAdmin } from "./rotas/admin.ts";
 import { registrarAgenda } from "./rotas/agenda.ts";
 import { registrarBloqueios } from "./rotas/bloqueios.ts";
 import { registrarConfiguracao } from "./rotas/configuracao.ts";
+import { registrarLinkMarcacao } from "./rotas/link-marcacao.ts";
 import { registrarLinkPainel } from "./rotas/link-painel.ts";
 import { registrarLinkPublico } from "./rotas/link-publico.ts";
 import { registrarPainel } from "./rotas/painel.ts";
@@ -38,6 +39,11 @@ export interface OpcoesServidor {
   readonly logStream?: Writable;
   /** Limite por IP do link público (D4). Padrão: 60 pedidos a cada 5 minutos. Testes injetam o relógio. */
   readonly limiteLink?: LimiteIp;
+  /**
+   * Limite de marcações pelo link (D2): 5 por hora por IP e por link (por empresa). Consumido nos POST
+   * de marcar e de remarcar, além do limite de visitas. Testes injetam o relógio.
+   */
+  readonly limiteMarcacaoLink?: LimiteIp;
   /** Registra rotas adicionais depois da proteção global (CSRF/Origin) e antes do 404. */
   readonly registrarRotas?: (app: FastifyInstance) => void | Promise<void>;
 }
@@ -59,6 +65,15 @@ const REDACT = [
   "*._csrf",
   "*.token",
   "*.cookie",
+  // Dado do cliente final e código de gestão (o corpo nunca é registrado; defesa a mais).
+  "whatsapp",
+  "*.whatsapp",
+  "telefone",
+  "*.telefone",
+  "nome",
+  "*.nome",
+  "pedido",
+  "*.pedido",
 ];
 
 /**
@@ -196,7 +211,13 @@ export async function criarServidor(opcoes: OpcoesServidor): Promise<FastifyInst
   registrarProfissionais(app);
   registrarBloqueios(app);
   registrarLinkPainel(app);
-  registrarLinkPublico(app, opcoes.limiteLink ?? criarLimiteIp());
+  // O MESMO limite de visitas vale para a grade e para as rotas de marcar (60 a cada 5 minutos).
+  const limiteVisitas = opcoes.limiteLink ?? criarLimiteIp();
+  registrarLinkPublico(app, limiteVisitas);
+  registrarLinkMarcacao(app, {
+    visitas: limiteVisitas,
+    marcacoes: opcoes.limiteMarcacaoLink ?? criarLimiteIp({ maximo: 5, janelaMs: 60 * 60 * 1000 }),
+  });
   registrarAdmin(app);
   await opcoes.registrarRotas?.(app);
 

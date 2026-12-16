@@ -31,6 +31,7 @@ import {
   type MotivoRecusa,
   OBSERVACAO_MAX,
 } from "../../dominio/agenda.ts";
+import { ATOR_LINK_PUBLICO } from "../../dominio/atores.ts";
 import { formatarReais } from "../../dominio/dinheiro.ts";
 import { temCaractereDeControle } from "../../dominio/texto.ts";
 import { lerUuid } from "../../dominio/uuid.ts";
@@ -261,6 +262,17 @@ function selo(status: Agendamento["status"]): HtmlSeguro {
   return html`<span class="${s.classe}">${s.texto}</span>`;
 }
 
+/** Selo de quem marcou pelo link público (nada para o agendamento do painel). */
+function seloDaOrigem(origem: Agendamento["origem"]): HtmlSeguro | "" {
+  return origem === "link" ? html`<span class="ax-selo">pelo link</span>` : "";
+}
+
+/** "+5511999998888" vira "+55 11 99999-8888"; outro formato fica como está. */
+export function telefoneLegivel(e164: string): string {
+  const m = /^\+55(\d{2})(\d{4,5})(\d{4})$/.exec(e164);
+  return m ? `+55 ${m[1]} ${m[2]}-${m[3]}` : e164;
+}
+
 /** Opções de antecedência mínima (em minutos). */
 const ANTECEDENCIAS: readonly { valor: number; texto: string }[] = [
   { valor: 0, texto: "Sem antecedência" },
@@ -408,7 +420,7 @@ ${
 <tbody>
 ${itens.map((i) =>
   i.a
-    ? html`<tr><td class="pn-hora">${descreverPeriodo(i.a.inicio, i.a.fim, fuso, dia)}</td><td>${i.a.clienteNome} <span class="ax-nota">${i.a.servicoNome}</span></td><td>${selo(i.a.status)}</td><td><a href="/painel/agenda/${i.a.id}">Ver</a></td></tr>`
+    ? html`<tr><td class="pn-hora">${descreverPeriodo(i.a.inicio, i.a.fim, fuso, dia)}</td><td>${i.a.clienteNome} ${seloDaOrigem(i.a.origem)} <span class="ax-nota">${i.a.servicoNome}</span></td><td>${selo(i.a.status)}</td><td><a href="/painel/agenda/${i.a.id}">Ver</a></td></tr>`
     : i.b
       ? html`<tr><td class="pn-hora">${descreverPeriodo(i.b.inicio, i.b.fim, fuso, dia)}</td><td>Compromisso: ${i.b.titulo}</td><td><span class="ax-selo vazado">Compromisso</span></td><td><a href="${comQuery("/painel/bloqueios", { data: dia })}">Ver</a></td></tr>`
       : "",
@@ -684,6 +696,14 @@ ${botao("Salvar")}`,
   // Detalhe e histórico
   // -------------------------------------------------------------------------------------------
 
+  /** Quem fez: o cliente pelo link (ator de sistema), o próprio usuário ou outra pessoa da equipe. */
+  function autorDoEvento(h: EventoHistorico, contaId: string): string {
+    if (h.atorId === ATOR_LINK_PUBLICO) {
+      return "pelo cliente, no link";
+    }
+    return h.atorId === contaId ? "por você" : "por outra pessoa da equipe";
+  }
+
   function descreverEvento(h: EventoHistorico): string {
     if (h.acao === "inserir") {
       return "Horário marcado";
@@ -721,6 +741,8 @@ ${botao("Salvar")}`,
 <p class="pn-links">${selo(a.status)}</p>
 <dl class="pn-dados">
 <dt>Cliente</dt><dd>${a.clienteNome}</dd>
+${a.clienteTelefone === null ? "" : html`<dt>WhatsApp</dt><dd class="pn-hora">${telefoneLegivel(a.clienteTelefone)}</dd>`}
+${a.origem === "link" ? html`<dt>Origem</dt><dd>Marcado pelo link</dd>` : ""}
 <dt>Serviço</dt><dd>${a.servicoNome}</dd>
 <dt>Profissional</dt><dd>${a.profissionalNome}</dd>
 <dt>Dia</dt><dd>${diaPorExtenso(diaLocal(a.inicio, fuso))}</dd>
@@ -740,7 +762,7 @@ ${
 <div class="ax-cartao">
 <h2 class="ax-titulo-secao">Histórico</h2>
 <ul class="pn-historico">
-${detalhe.historico.map((h) => html`<li>${descreverEvento(h)} em ${formatarDiaHora(h.criadoEm, fuso)}, por ${h.atorId === sessao.contaId ? "você" : "outra pessoa da equipe"}.</li>`)}
+${detalhe.historico.map((h) => html`<li>${descreverEvento(h)} em ${formatarDiaHora(h.criadoEm, fuso)}, ${autorDoEvento(h, sessao.contaId)}.</li>`)}
 </ul>
 </div>
 <p class="pn-links"><a href="${comQuery("/painel/agenda", { data: diaLocal(a.inicio, fuso) })}">Voltar para a agenda</a></p>`,

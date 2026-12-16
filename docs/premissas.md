@@ -323,7 +323,7 @@ Detalhes técnicos e limites conhecidos em `docs/banco.md`, seção "Criptografi
 
 ## 16. Decisões da fatia 1.3d (marcar pelo link, 16/12/2026)
 
-Detalhes técnicos em `docs/banco.md`, seção "Marcar pelo link". Aprovadas pelo Felipe em 16/12/2026: as 8 decisões do briefing e as 5 recomendações do plano técnico. Esta seção cobre o banco e as regras (PR A); a tela e as rotas públicas (PR B) acrescentam as suas decisões.
+Detalhes técnicos em `docs/banco.md`, seção "Marcar pelo link". Aprovadas pelo Felipe em 16/12/2026: as 8 decisões do briefing e as 5 recomendações do plano técnico. Esta seção cobre o banco e as regras (PR A) e, abaixo, as telas e rotas públicas (PR B).
 
 | Tema | Decisão | Motivo |
 | --- | --- | --- |
@@ -342,4 +342,29 @@ Detalhes técnicos em `docs/banco.md`, seção "Marcar pelo link". Aprovadas pel
 | Recusa não destrói a transação | `SAVEPOINT` por tentativa | Evita derrubar a conexão a cada recusa e desfaz o cliente novo |
 | Testes existentes | Só `plataforma-catalogo` (C2d) e `link-fronteira` (F2) ganharam itens nas listas (funções novas, arquivos novos). Nenhuma asserção de R1, R2, R3, R10, R12 ou cifra foi afrouxada | Os arquivos e funções novos entram nas listas de controle |
 | Riscos residuais aceitos | Limite por IP em memória vale por processo; o código de gestão, se vazado, permite cancelar e remarcar aquele agendamento; nome e telefone do cliente ficam acessíveis ao dono (é o negócio dele) | Registrado e aceito pelo Felipe |
-| Pendências (PR B) | Rotas e telas públicas (marcar, ver, cancelar, remarcar), tela do dono com "permitir marcar" e a contagem do dia, aviso de privacidade na tela, teste de fronteira da rota (F4, hoje ignorado por não haver a rota) | Fica para o PR B |
+| Pendências | Ver "Telas e rotas públicas (PR B)", logo abaixo | PR A entregou banco e regras; o PR B, as telas |
+
+### Telas e rotas públicas (PR B)
+
+Código: `src/web/rotas/link-marcacao.ts` (rotas), `src/web/link-pagina.ts` (peças de HTML da grade, usadas também pela remarcação), `src/web/rotas/link-painel.ts` e `painel.ts` (dono), `rotas/agenda.ts` (selo, WhatsApp, histórico).
+
+| Tema | Decisão | Motivo |
+| --- | --- | --- |
+| Rotas | `GET/POST /agendar/<codigo>/marcar`; `GET /agendar/<codigo>/horario/<token>` (gestão); `GET/POST .../cancelar`; `GET .../remarcar` (grade) e `GET/POST .../remarcar/confirmar`. Toda requisição: limite de visitas, nos POST de marcar e remarcar o limite de marcações, formato do código, `marcacaoDoLink` (nulo = 404 padrão), só então o resto | Ordem do plano: nada vai ao banco antes dos limites |
+| Opção desligada | Todas as rotas novas dão o 404 do sistema, byte a byte; a grade fica igual à de antes (texto, sem links, aviso "Para marcar, fale com o estabelecimento.") | D3 |
+| Grade com a opção ligada | Cada horário livre vira link para a revisão (`servico`, `profissional`, `dia` e `inicio` em ISO UTC); "indisponível" continua texto com o mesmo HTML; aviso "Toque num horário livre para marcar." | Mesmo predicado da marcação (R3) |
+| Revisão | Serviço, profissional, dia e hora vindos do banco (a hora vem da própria grade do dia); nome e WhatsApp; aviso de privacidade fixo; campo isca `site` fora da tela por CSS (`pn-isca`); `pedido` (código de gestão) nasce aqui; sem `_csrf` e sem cookie | D4, D8 e duplo clique |
+| Formulário público | Sem cookie em nenhuma resposta. `semTokenCsrf` (nova opção de rota) pula só o `_csrf`; a checagem de origem (`Origin`/`Sec-Fetch-Site`) continua, para o site de fora não usar o IP das vítimas contra o limite por IP. Só `application/x-www-form-urlencoded`, até 16 KB | Não há credencial ambiente a forjar |
+| Recusa neutra | Corpo, status (409) e cabeçalhos idênticos para ocupado, compromisso pessoal, fora do horário, pausa, passado, longe demais, limite do telefone, isca e pedido malformado; só o link de volta depende de serviço, profissional e dia pedidos já validados nas listas públicas. A revisão (GET) de horário que não vale é uma página 200 também idêntica | R12 |
+| Dado inválido | Nome ou WhatsApp inválido num horário ainda livre: 400 e o formulário de volta com o que foi digitado (só nesse corpo). Em horário que não está livre: a recusa neutra (o 400 não revela mais que a grade pública) | R12 |
+| Limite de marcações | 5 por hora por IP e link (IPv6 por /64), em memória, `consumir(ip, codigo)`; isca e falhas também gastam; 429 com `Retry-After` e a mesma página da grade, antes de qualquer consulta ao banco. Visitas seguem o limite da grade (60 em 5 min) | D2 |
+| Resposta ao marcar | Sempre 303 para `/agendar/<codigo>/horario/<token>?confirmado=1` (POST, redirect, GET); duplo clique devolve o mesmo 303. Telefone novo ou existente: mesma resposta e mesma página | D5 |
+| Gestão | 5 estados (ativo, só leitura, passado, cancelado, remarcado); só o estado ativo tem botões; a faixa "Guarde este link" mostra o endereço completo em texto. Nunca nome nem telefone | D7 |
+| Cancelar e remarcar | Cancelar: confirmação (GET) e POST; fora do prazo e já alterado dão 409 com texto próprio do agendamento do cliente. Remarcar: grade com o mesmo serviço (o cliente pode trocar de profissional), revisão "de X para Y", POST com 303 para o link novo (`?remarcado=1`). Serviço desativado ou com outra duração: "fale com o estabelecimento" | Plano 6.3 |
+| Erro inesperado | Página 500 genérica; o log leva só o tipo e o código (`ErroLinkMarcacao` e seu código `erro_interno`), nunca mensagem nem causa | R9 |
+| Log | `REDACT` ganhou `whatsapp`, `telefone`, `nome` e `pedido` (e `*.`); o caminho `/agendar/...` sai como `/agendar/[codigo]` (cobre o token de gestão) | Dado pessoal e credencial fora do log |
+| Painel | `/painel/link`: caixa "Permitir marcar pelo link" (POST `/painel/link/marcar`, só dono ou administrador atuando), aviso de que desligar a opção, gerar endereço novo ou desligar o link mata os links dos clientes (também na confirmação de "Gerar novo endereço"), contagem do dia. Início do painel: "Hoje: X agendamentos feitos pelo link" (singular para 1), visível com a opção ligada ou X > 0 | D3 e D6 |
+| Agenda do painel | Selo "pelo link" na lista, WhatsApp formatado e "Marcado pelo link" no detalhe, histórico "pelo cliente, no link" | Dono vê quem marcou |
+| Testes existentes | Além de `plataforma-catalogo` e `link-fronteira` (PR A), só ganharam itens novos: F4 (campo `dia` na lista de campos do corpo), `web-protecao` (PX1) e `web-limite-ip` (L2). Nenhuma asserção foi afrouxada | Lista fechada |
+| Fronteira da plataforma | `Executor`, `ErroPlataforma` e `ErroEmpresaInexistente` saíram para `src/db/erros-plataforma.ts` (que não importa nada do projeto; `plataforma.ts` reexporta). Assim o cofre e os clientes não importam mais `plataforma.ts`, e o F4 (nenhuma `plataforma.ts` no grafo da rota) vale inteiro, sem afrouxar | O plano pedia F4 estrito e, ao mesmo tempo, que a marcação usasse cofre e clientes |
+
