@@ -102,11 +102,15 @@ function montarAad(empresa: Buffer, campo: CampoCifrado, cabecalho: Buffer): Buf
 export interface CifradorEmpresa {
   /** Versão da chave usada para cifrar. */
   readonly versaoAtual: number;
-  /** Cifra um texto não vazio. Vazio ou grande demais para o formato: `formato_invalido`. */
+  /** Cifra um texto não vazio (vazio: `formato_invalido`). O tamanho máximo é do chamador e do banco. */
   cifrar(campo: CampoCifrado, texto: string): Buffer;
   /** Decifra e autentica. Falha com `ErroCifra` (nunca devolve texto parcial). */
   decifrar(campo: CampoCifrado, valor: Uint8Array): string;
-  /** Índice cego do telefone em E.164: HMAC-SHA256 de 32 bytes, por empresa. */
+  /**
+   * Índice cego do telefone em E.164: HMAC-SHA256 de 32 bytes, por empresa. Sempre derivado da
+   * DEK de MENOR versão (a primeira), para o índice não mudar se um dia houver rotação da DEK.
+   * Texto fora de E.164: `formato_invalido` (evita cliente duplicado por telefone não normalizado).
+   */
   indiceTelefone(e164: string): Buffer;
 }
 
@@ -132,6 +136,7 @@ export function criarCifrador(
   const porVersao = new Map<number, KeyObject>();
   let indice: KeyObject | undefined;
   let versaoAtual = 0;
+  let versaoIndice = Number.POSITIVE_INFINITY;
   for (const c of chaves) {
     if (!Number.isInteger(c.versao) || c.versao < 1 || c.versao > 0xffffffff) {
       throw new ErroCifra("versao_desconhecida");
@@ -142,6 +147,9 @@ export function criarCifrador(
     porVersao.set(c.versao, createSecretKey(derivar(c.dek, empresa, INFO_CAMPO)));
     if (c.versao > versaoAtual) {
       versaoAtual = c.versao;
+    }
+    if (c.versao < versaoIndice) {
+      versaoIndice = c.versao;
       indice = createSecretKey(derivar(c.dek, empresa, INFO_INDICE));
     }
   }
@@ -193,7 +201,7 @@ export function criarCifrador(
         decifra.setAAD(montarAad(empresa, campo, cabecalho));
         decifra.setAuthTag(tag);
         const texto = Buffer.concat([decifra.update(miolo), decifra.final()]);
-        return new TextDecoder("utf-8", { fatal: true }).decode(texto);
+        return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(texto);
       } catch {
         // Autenticação (ou UTF-8) falhou: o motivo detalhado do OpenSSL não interessa e não sai.
         throw new ErroCifra("autenticacao_falhou");
@@ -201,6 +209,9 @@ export function criarCifrador(
     },
 
     indiceTelefone(e164) {
+      if (typeof e164 !== "string" || !/^\+[1-9]\d{7,14}$/.test(e164)) {
+        throw new ErroCifra("formato_invalido");
+      }
       return createHmac("sha256", chaveIndice)
         .update(PREFIXO_INDICE_TELEFONE + e164, "utf8")
         .digest();

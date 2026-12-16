@@ -278,4 +278,32 @@ describe("índice cego do telefone", () => {
     expect(b.indiceTelefone("+5511999998888").equals(i1)).toBe(false);
     expect(cifradorDe(EMPRESA_A).indiceTelefone("+5511999998888").equals(i1)).toBe(false);
   });
+
+  it("recusa texto fora de E.164 (evita cliente duplicado por número não normalizado)", () => {
+    const a = cifradorDe(EMPRESA_A);
+    for (const ruim of ["11999998888", "(11) 99999-8888", "+0123456789", "+55 11 999998888", ""]) {
+      expect(() => a.indiceTelefone(ruim)).toThrow(ErroCifra);
+    }
+  });
+
+  it("vem sempre da DEK de menor versão, para não mudar se a DEK for rotacionada", () => {
+    const dek1 = randomBytes(32);
+    const so1 = criarCifrador(EMPRESA_A, [{ versao: 1, dek: dek1 }]);
+    const com2 = criarCifrador(EMPRESA_A, [
+      { versao: 2, dek: randomBytes(32) },
+      { versao: 1, dek: dek1 },
+    ]);
+    expect(com2.versaoAtual).toBe(2);
+    expect(com2.indiceTelefone("+5511999998888").equals(so1.indiceTelefone("+5511999998888"))).toBe(
+      true,
+    );
+  });
+});
+
+describe("texto com BOM", () => {
+  it("ida e volta preserva U+FEFF no início", () => {
+    const a = cifradorDe(EMPRESA_A);
+    const texto = "\uFEFFabc";
+    expect(a.decifrar("clientes.nome", a.cifrar("clientes.nome", texto))).toBe(texto);
+  });
 });
