@@ -285,6 +285,6 @@ Todas as perguntas do briefing foram respondidas pelo Felipe.
 
 - O funcionário passa a poder ter conta ligada a UM profissional (uma conta por profissional). Ele vê e mexe só na agenda e nos compromissos dele, sem preço e sem regras. O escopo vem só do guarda (nunca do corpo ou da URL) e é aplicado também pelo banco (RLS por profissional, mais o gatilho "só o dono" nas tabelas de configuração).
 - Só o dono convida, tira e devolve o acesso. O administrador Axiordos atuando não convida. Tirar o acesso desativa a conta, revoga sessões e invalida links. Se o profissional é desativado, o painel dele mostra "Acesso pausado".
-- Se o e-mail já é de um funcionário ativo da mesma empresa sem vínculo, a conta só é ligada (sem e-mail). Outro e-mail já cadastrado dá a mesma resposta genérica de sempre.
+- Se o e-mail já é de um funcionário ativo da mesma empresa sem vínculo, a conta só é ligada (sem e-mail). Outro e-mail já cadastrado dá a mesma resposta genérica de sempre. A tentativa é registrada como evento `recusada` e conta nos limites de convite (sem enumeração livre de e-mails).
 - Riscos aceitos: o convite revela, a quem é dono, se um e-mail já existe (limitado pela sessão do dono); convites recusados não contam no limite; o preço continua legível no banco (só a tela esconde); quem atende em duas casas precisa de dois e-mails; desfazer o vínculo e trocar o e-mail ficam fora deste módulo.
 

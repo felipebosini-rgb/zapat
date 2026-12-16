@@ -158,10 +158,11 @@ Antecedência mínima, passado e horizonte de 180 dias dependem de "agora"; "o p
 
 ## Escopo por profissional (login do profissional)
 
-- `app.profissional_id` (variável de transação, definida por `comEmpresa` quando o alvo é `{ empresaId, profissionalId }`) e `app.profissional_atual()`. A política `isolamento_empresa` de `agendamentos`, `bloqueios`, `agendamentos_historico` e `profissionais` (por `id`) ganhou `AND (profissional_atual() IS NULL OR profissional_id = profissional_atual())`. Sem a variável, nada muda (dono).
+- `app.profissional_id` (variável de transação, definida por `comEmpresa` quando o alvo é `{ empresaId, profissionalId }`) e `app.profissional_atual()`. A política `isolamento_empresa` de `profissionais` (por `id`), `profissionais_servicos`, `agendamentos` e `bloqueios` ganhou `AND (profissional_atual() IS NULL OR profissional_id = profissional_atual())`. Sem a variável, nada muda (dono).
 - Cinto: o gatilho `app.recusar_com_profissional()` (por linha) dá 42501 `so_dono` em escritas de `profissionais`, `profissionais_servicos`, `servicos`, `horarios_funcionamento` e em UPDATE de `empresas` quando há profissional no contexto.
 - `plataforma.contas.profissional_id` (único, só para funcionário, FK composta com `empresa_id`). Funções novas, todas `SECURITY DEFINER`, `search_path = pg_catalog`, com a sessão conferida no banco: `convidar_profissional`, `acesso_dos_profissionais`, `alterar_acesso_profissional` (interface, `GRANT` a `zapat_app`) e `dono_da_sessao` (interna). `sessao_por_token` devolve `profissional_id`.
-- Convites: 10 por hora e 30 por dia por empresa (eventos `convite_profissional`, erro 54000), serializados por `pg_advisory_xact_lock`. Os eventos guardam só ids, nunca o e-mail.
+- Convites: 10 por hora e 30 por dia por empresa (eventos `convite_profissional`, erro 54000 `limite_convites`), serializados por `pg_advisory_xact_lock`. E-mail já existente (outra empresa, dono, inativo ou já ligado) não levanta erro: grava o evento com `situacao = 'recusada'` e devolve `situacao = 'email_em_uso'` (a rota responde 409), para que a tentativa conte no limite e não haja enumeração de e-mails sem teto. Os eventos guardam só ids, nunca o e-mail.
+- `public.auditoria` não é estreitada por profissional: só `detalheAgendamento` a lê, por `registro_id` já visível. Para a fatia 2.5, avaliar estreitar.
 - Quem rodar `aplicar_rls_empresa` de novo nessas tabelas perde o filtro por profissional; um teste confere.
 
 ## Criar empresa e migrar dados

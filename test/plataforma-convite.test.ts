@@ -401,6 +401,69 @@ describe("convite do profissional: ramo ligar", () => {
   });
 });
 
+describe("convite do profissional: e-mail em uso conta no limite (sem enumeração livre)", () => {
+  it("10 tentativas com e-mails já existentes: a 11ª (qualquer e-mail) dá limite", async () => {
+    await contaDeProfissional(ag.dono, {
+      email: "f@a.test",
+      empresaId: empA,
+      profissionalId: beto,
+    });
+    const existentes = ["dono@a.test", "dono@b.test", "adm@ax.test", "f@a.test"];
+    for (let i = 0; i < 10; i += 1) {
+      await expect(convidar(ju, existentes[i % existentes.length] ?? "")).rejects.toBeInstanceOf(
+        ErroEmailJaCadastrado,
+      );
+    }
+    const ev = await ag.dono.query<{ detalhe: Record<string, unknown> }>(
+      "SELECT detalhe FROM plataforma.eventos_acesso WHERE tipo = 'convite_profissional'",
+    );
+    expect(ev.rowCount).toBe(10);
+    for (const e of ev.rows) {
+      expect(e.detalhe).toEqual({ profissional_id: ju, situacao: "recusada" });
+    }
+    expect(JSON.stringify(ev.rows)).not.toMatch(/@/);
+    await expect(convidar(ju, "novo@a.test")).rejects.toBeInstanceOf(ErroLimiteConvites);
+    expect(await contaPorEmail("novo@a.test")).toBeUndefined();
+  });
+
+  it("contexto restaurado: erro dentro de SAVEPOINT não deixa empresa/profissional trocados", async () => {
+    const c = await ag.pool.connect();
+    try {
+      await c.query("BEGIN");
+      await c.query("SELECT set_config('app.empresa_id', $1, true)", [empB]);
+      await c.query("SELECT set_config('app.profissional_id', $1, true)", [profB]);
+      await c.query("SAVEPOINT s1");
+      await expect(
+        c.query("SELECT * FROM plataforma.convidar_profissional($1, $2, $3, $4)", [
+          hashDono,
+          "0198f6a0-0000-7000-8000-0000000000ff",
+          "x@a.test",
+          novoToken().hash,
+        ]),
+      ).rejects.toMatchObject({ code: "P0002" });
+      await c.query("ROLLBACK TO SAVEPOINT s1");
+      const r = await c.query<{ e: string; p: string }>(
+        "SELECT current_setting('app.empresa_id', true) AS e, current_setting('app.profissional_id', true) AS p",
+      );
+      expect(r.rows[0]).toEqual({ e: empB, p: profB });
+      // Também no caminho de sucesso (dentro da mesma transação).
+      await c.query("SELECT * FROM plataforma.convidar_profissional($1, $2, $3, $4)", [
+        hashDono,
+        ju,
+        "ok@a.test",
+        novoToken().hash,
+      ]);
+      const r2 = await c.query<{ e: string; p: string }>(
+        "SELECT current_setting('app.empresa_id', true) AS e, current_setting('app.profissional_id', true) AS p",
+      );
+      expect(r2.rows[0]).toEqual({ e: empB, p: profB });
+    } finally {
+      await c.query("ROLLBACK");
+      c.release();
+    }
+  });
+});
+
 describe("convite do profissional: concorrência", () => {
   it("dois convites simultâneos para o MESMO profissional: só um passa", async () => {
     const r = await Promise.allSettled([convidar(ju, "um@a.test"), convidar(ju, "dois@a.test")]);

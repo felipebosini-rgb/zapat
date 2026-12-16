@@ -317,6 +317,18 @@ describe("PA4: recusas do convite", () => {
     expect((await contasDeFuncionarios()).map((c) => c.email)).toEqual(["ju@a.test"]);
   });
 
+  it("10 tentativas com e-mails já existentes: a 11ª (qualquer e-mail) dá 429", async () => {
+    const dono = await comoDonoA();
+    for (let i = 0; i < 10; i += 1) {
+      const r = await convidar(dono, ju, "dono@a.test");
+      expect(r.statusCode, `tentativa ${i}`).toBe(409);
+    }
+    const r = await convidar(dono, ju, "novo@a.test");
+    expect(r.statusCode).toBe(429);
+    expect(a.s.enviador.para("novo@a.test")).toHaveLength(0);
+    expect(await contasDeFuncionarios()).toHaveLength(0);
+  });
+
   it("o 11º convite na hora dá 429 e nada é criado", async () => {
     const dono = await comoDonoA();
     const extras: string[] = [];
@@ -464,12 +476,14 @@ describe("PA7: escape e auditoria", () => {
     expect(r.body).not.toContain(nomeFeio);
     expect(r.body).toContain("feio@a.test");
     expect(r.body).not.toMatch(/<script|javascript:|\sstyle=/i);
-    // Um e-mail com HTML que o formato aceita sai escapado na página.
-    const mau = await convidar(dono, ju, '"><script>x</script>@a.test');
-    expect(mau.statusCode).toBe(303);
+    // O parseEmail estrito recusa e-mail com HTML ou vários endereços: 400 e nada é criado.
+    for (const ruim of ['"><script>x</script>@a.test', "a,b@c.test", "a;b@c.test", '"x"@c.test']) {
+      const mau = await convidar(dono, ju, ruim);
+      expect(mau.statusCode, ruim).toBe(400);
+    }
     const depois = await obter(dono, `/painel/profissionais/${ju}`);
     expect(depois.body).not.toContain("<script>x");
-    expect(depois.body).toContain("&lt;script&gt;x");
+    expect((await contasDeFuncionarios()).map((c) => c.email)).toEqual(["feio@a.test"]);
   });
 
   it("os eventos de acesso guardam ids e nunca o e-mail", async () => {

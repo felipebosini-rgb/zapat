@@ -192,13 +192,15 @@ $$;
 --   'convidada': conta nova de funcionario, sem senha, ligada ao profissional, com o token do link
 --                de "definir senha" (30 minutos, uso unico; o token chega so como HASH);
 --   'ligada':    o e-mail ja e de um funcionario ATIVO da mesma empresa e ainda sem vinculo: so liga
---                (sem token novo).
+--                (sem token novo);
+--   'email_em_uso': o e-mail ja e de outra conta (outra empresa, dono, inativa ou ja ligada). Sem
+--                erro: grava o evento 'recusada' (conta no limite) e devolve conta_id NULL.
 -- Regras: sessao de dono conferida no banco (42501); e-mail valido (22023, e o CHECK da tabela);
 -- trava de advisory por empresa (os convites da empresa se enfileiram); no maximo 10 por hora e 30
 -- por dia por empresa, contados em eventos_acesso (54000 limite_convites); so profissional ATIVO da
 -- empresa do dono (P0002 profissional_inexistente, 55000 profissional_inativo); um profissional
--- tem so uma conta (23505 profissional_ja_tem_conta); e-mail de qualquer outra conta: 23505
--- (contas_email_key). Os eventos guardam ids, nunca o e-mail.
+-- tem so uma conta (23505 profissional_ja_tem_conta); e-mail de outra conta: situacao
+-- 'email_em_uso' (sem erro, para a tentativa contar no limite). Os eventos guardam ids, nunca o e-mail.
 -- public.profissionais tem FORCE RLS: a funcao define a empresa do dono e tira o escopo de
 -- profissional so durante a leitura e RESTAURA os dois valores antes de sair (padrao C4).
 CREATE FUNCTION plataforma.convidar_profissional(
@@ -271,8 +273,15 @@ BEGIN
       RETURN QUERY SELECT v_conta.id, 'ligada'::text;
       RETURN;
     END IF;
-    RAISE EXCEPTION 'email_ja_cadastrado'
-      USING ERRCODE = '23505', CONSTRAINT = 'contas_email_key';
+    -- E-mail de outra empresa, de dono, inativo ou ja ligado: NAO levanta erro (o RAISE desfaria o
+    -- evento e a tentativa nao contaria no limite, abrindo enumeracao de e-mails sem teto).
+    -- Grava o evento recusado (so ids, nunca o e-mail) e devolve 'email_em_uso'.
+    INSERT INTO plataforma.eventos_acesso (tipo, conta_id, empresa_id, detalhe)
+      VALUES ('convite_profissional', v_dono.conta_id, v_dono.empresa_id,
+              pg_catalog.jsonb_build_object('profissional_id', p_profissional_id,
+                'situacao', 'recusada'));
+    RETURN QUERY SELECT NULL::uuid, 'email_em_uso'::text;
+    RETURN;
   END IF;
 
   IF p_convite_token_hash IS NULL THEN

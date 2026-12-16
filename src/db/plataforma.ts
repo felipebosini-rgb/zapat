@@ -266,7 +266,7 @@ function traduzir(erro: unknown): never {
   if (code === "55000" && mensagem === "profissional_inativo") {
     throw new ErroProfissionalInativo(mensagem);
   }
-  if (code === "54000") {
+  if (code === "54000" && mensagem === "limite_convites") {
     throw new ErroLimiteConvites(mensagem);
   }
   if (code === "23505" && constraint === "contas_email_key") {
@@ -471,18 +471,22 @@ export function criarPlataforma(executor: Executor): Plataforma {
     },
 
     async convidarProfissional(sessaoHash, e) {
-      const { rows } = await consultar<{ conta_id: string; situacao: "convidada" | "ligada" }>(
-        "SELECT * FROM plataforma.convidar_profissional($1, $2, $3, $4)",
-        [
-          exigirHash32(sessaoHash, "sessaoHash"),
-          e.profissionalId,
-          e.email,
-          exigirHash32(e.conviteTokenHash, "conviteTokenHash"),
-        ],
-      );
+      const { rows } = await consultar<{
+        conta_id: string | null;
+        situacao: "convidada" | "ligada" | "email_em_uso";
+      }>("SELECT * FROM plataforma.convidar_profissional($1, $2, $3, $4)", [
+        exigirHash32(sessaoHash, "sessaoHash"),
+        e.profissionalId,
+        e.email,
+        exigirHash32(e.conviteTokenHash, "conviteTokenHash"),
+      ]);
       const r = rows[0];
       if (!r) {
         throw new ErroPlataforma("convidar_profissional não devolveu a conta");
+      }
+      if (r.situacao === "email_em_uso" || r.conta_id === null) {
+        // O banco registrou a tentativa (conta no limite) e não levanta erro; aqui vira o 409.
+        throw new ErroEmailJaCadastrado("email_ja_cadastrado");
       }
       return { contaId: r.conta_id, situacao: r.situacao };
     },
