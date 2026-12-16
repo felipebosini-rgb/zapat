@@ -17,7 +17,7 @@ As senhas vêm das variáveis `ZAPAT_OWNER_PASSWORD` e `ZAPAT_APP_PASSWORD` (`.e
 ## Como o isolamento funciona
 
 1. `app.empresa_atual()` devolve o UUID de `current_setting('app.empresa_id', true)`. Sem contexto devolve `NULL`; UUID inválido dá erro.
-2. `comEmpresa(empresaId, fn)` (em `src/db/com-empresa.ts`) faz `BEGIN`, `SELECT set_config('app.empresa_id', $1, true)` (o `true` limita à transação), roda `fn`, `COMMIT`. Em erro faz `ROLLBACK` e destrói a conexão (`release(true)`) em vez de devolvê-la ao pool. Nunca usa `SET` de sessão.
+2. `comEmpresa(empresaId, fn, { atorId })` (em `src/db/com-empresa.ts`) faz `BEGIN`, `SELECT set_config('app.empresa_id', $1, true)` (o `true` limita à transação) e, se vier `atorId`, também `set_config('app.ator_id', $1, true)` (quem está mudando, para a auditoria), roda `fn`, `COMMIT`. Em erro faz `ROLLBACK` e destrói a conexão (`release(true)`) em vez de devolvê-la ao pool. Nunca usa `SET` de sessão.
 3. Cada tabela de dado de empresa tem `ENABLE` + `FORCE ROW LEVEL SECURITY` e a política `isolamento_empresa` (`USING` e `WITH CHECK` com `empresa_id = (SELECT app.empresa_atual())`). A tabela `empresas` usa `id` no lugar de `empresa_id`.
 4. Fora de `comEmpresa` a aplicação vê 0 linhas e não grava nada.
 
@@ -48,8 +48,33 @@ Checklist:
 - A coluna se chama `empresa_id`, é `NOT NULL` e vem na criação (a função recusa tabela sem ela).
 - Nada de `GRANT ... ON ALL TABLES` nem `ALTER DEFAULT PRIVILEGES`: um `GRANT` por tabela, só o que a regra permite.
 - Índices começam por `empresa_id` quando a consulta é por empresa.
+- Mudança de configuração fica na auditoria: crie `CREATE TRIGGER x_auditoria AFTER INSERT OR UPDATE OR DELETE ON public.x FOR EACH ROW EXECUTE FUNCTION app.auditar();` (veja "Auditoria" abaixo) e, se a tabela tem `atualizado_em`, `BEFORE UPDATE ... EXECUTE FUNCTION app.tocar_atualizado_em()`. A aplicação grava com `comEmpresa(id, fn, { atorId })`.
 - O teste de catálogo (`test/catalogo.test.ts`) falha se alguma tabela com `empresa_id` ficar sem `ENABLE` + `FORCE` + política. Não desligue esse teste.
 - Teste de isolamento da tabela nova, no mesmo molde de `test/isolamento.test.ts`.
+
+## Auditoria (`public.auditoria`)
+
+Fatia 1.2b. Premissas, seção 6: toda ação que muda configuração fica registrada com quem, quando e o quê.
+
+- **Tabela:** `id`, `empresa_id` (RLS padrão), `ator_id` (conta que fez a mudança; `NULL` se não veio de uma pessoa; sem FK, para o histórico sobreviver), `tabela`, `registro_id`, `acao` (`inserir`, `alterar` ou `apagar`), `antes` e `depois` (`jsonb` com a linha inteira) e `criado_em`.
+- **Imutável para a aplicação:** `zapat_app` só tem `SELECT` e `INSERT`. `UPDATE`, `DELETE` e `TRUNCATE` dão `permission denied` (teste C5). Só o dono do banco, em migração, mexe nela.
+- **Trigger genérico `app.auditar()`:** `AFTER INSERT OR UPDATE OR DELETE ... FOR EACH ROW`, `SECURITY INVOKER` (roda com as permissões e a RLS de quem faz a mudança, então só grava na auditoria da própria empresa), `SET search_path = pg_catalog`, nomes qualificados. Argumento opcional: a coluna que guarda a empresa (padrão `empresa_id`; em `empresas` é `id`, por isso `app.auditar('id')`). Está ligado em `empresas`, `servicos` e `horarios_funcionamento`.
+- **Ator:** `nullif(current_setting('app.ator_id', true), '')::uuid`. Quem define é `comEmpresa(empresaId, fn, { atorId })`, com `set_config(..., true)` na mesma transação; some no `COMMIT`/`ROLLBACK` e o `RESET ALL` ao devolver a conexão garante que não vaza para o próximo uso do pool (teste "atorId em comEmpresa"). UUID inválido faz a mudança inteira falhar. Sem `atorId`, o ator é `NULL`. Quando o administrador Axiordos atua numa empresa, o ator é a conta do administrador, não a do dono.
+- **Mudança e registro andam juntos:** estão na mesma transação; se uma desfaz, a outra também.
+- **`UPDATE` que não muda nada** (além de `atualizado_em`) não gera linha, para salvar um formulário sem alterar nada não encher o histórico.
+- **Limite:** como `app.empresa_id`, `app.ator_id` é uma variável que SQL arbitrário rodando como `zapat_app` poderia trocar (e a aplicação pode inserir linhas "de auditoria" na própria empresa). A auditoria protege contra esquecimento e bug de código, não contra aplicação comprometida (mesma regra da seção "Limite da RLS por contexto").
+- **Empresa criada pelo administrador** (`plataforma.criar_empresa`, função `SECURITY DEFINER` da 1.2a) grava a linha de auditoria `inserir` em `empresas` sem ator; quem criou fica em `plataforma.eventos_acesso` (`empresa_criada`).
+
+`app.tocar_atualizado_em()` (trigger `BEFORE UPDATE`) mantém `atualizado_em` correto sem depender da aplicação.
+
+## Tabelas de configuração (fatia 1.2b)
+
+| Tabela | Privilégios de `zapat_app` | Observações |
+| --- | --- | --- |
+| `empresas` (+ `endereco`) | `SELECT`, `UPDATE` só em `id`, `nome`, `endereco`, `fuso_horario` | `GRANT` por coluna: `ativo` e `criado_em` ficam fora do alcance do app. `id` fica na lista de propósito, para a RLS (`WITH CHECK`) continuar sendo quem recusa a troca de empresa (teste 7 de isolamento). |
+| `servicos` | `SELECT`, `INSERT`, `UPDATE` (sem `DELETE`) | Serviço nunca se apaga, só `ativo = false`. `UNIQUE (empresa_id, id)` para as FKs compostas da agenda. Nome único por empresa sem diferenciar maiúsculas (`UNIQUE (empresa_id, lower(nome))`, inclui os desativados). `CHECK`: duração de 5 a 720 minutos, preço de 0 a 100.000.000 centavos, nome e descrição sem espaços nas pontas. Preço é `integer` em **centavos** (R13). |
+| `horarios_funcionamento` | `SELECT`, `INSERT`, `DELETE` (sem `UPDATE`) | `dia_semana` 0 a 6 (0 = domingo), `inicio < fim` por `CHECK`. A semana é substituída por `DELETE` + `INSERT` numa transação, que antes trava a linha da empresa (`SELECT ... FOR UPDATE`) para dois salvamentos simultâneos não se misturarem. O trigger `app.horarios_sem_sobreposicao()` recusa (`23P01`) dois intervalos que se sobrepõem no mesmo dia; intervalos que só se encostam (12:00 e 12:00) são aceitos. |
+| `auditoria` | `SELECT`, `INSERT` | Veja acima. |
 
 ## Criar empresa e migrar dados
 

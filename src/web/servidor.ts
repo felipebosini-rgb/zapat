@@ -14,6 +14,7 @@ import { paginaErro } from "./layout.ts";
 import { registrarProtecao } from "./protecao.ts";
 import { registrarAcesso } from "./rotas/acesso.ts";
 import { registrarAdmin } from "./rotas/admin.ts";
+import { registrarConfiguracao } from "./rotas/configuracao.ts";
 import { registrarPainel } from "./rotas/painel.ts";
 import { type BuscarSessao, buscarSessaoNoBanco } from "./sessao.ts";
 
@@ -171,6 +172,7 @@ export async function criarServidor(opcoes: OpcoesServidor): Promise<FastifyInst
   app.get("/", async (_req, reply) => reply.redirect("/entrar", 303));
   registrarAcesso(app);
   registrarPainel(app);
+  registrarConfiguracao(app);
   registrarAdmin(app);
   await opcoes.registrarRotas?.(app);
 

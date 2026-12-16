@@ -1,7 +1,14 @@
 import type { FastifyRequest, preHandlerAsyncHookHandler } from "fastify";
+import type { EmpresaId } from "../dominio/empresa-id.ts";
 import type { Papel } from "../dominio/papel.ts";
 import { paginaErro } from "./layout.ts";
-import { carregarSessao, lerTokenSessao, limparCookieSessao, type SessaoAtual } from "./sessao.ts";
+import {
+  carregarSessao,
+  empresaEfetiva,
+  lerTokenSessao,
+  limparCookieSessao,
+  type SessaoAtual,
+} from "./sessao.ts";
 
 const guardadas = new WeakMap<FastifyRequest, SessaoAtual>();
 
@@ -53,4 +60,42 @@ export function exigirPapel(...papeis: readonly Papel[]): preHandlerAsyncHookHan
         .send(paginaErro(403, "Acesso negado", "Você não tem permissão para ver esta página."));
     }
   };
+}
+
+/**
+ * Guarda das rotas de configuração da empresa (`/painel/empresa`, `/painel/servicos`,
+ * `/painel/horarios`): só o dono da empresa, ou o administrador Axiordos atuando numa empresa.
+ * Funcionário: 403 (nunca configura). Administrador sem empresa em atuação: 303 para /admin, onde
+ * escolhe a empresa. Sem sessão: 303 para /entrar. Depois dela, `empresaDaConfiguracao(req)` dá a empresa.
+ */
+export const exigirConfigurador: preHandlerAsyncHookHandler = async function guardaConfigurador(
+  req,
+  reply,
+) {
+  const resposta = await exigirSessao.call(this, req, reply);
+  if (resposta !== undefined || reply.sent) {
+    return resposta;
+  }
+  const sessao = sessaoDaRequisicao(req);
+  if (sessao.papel === "admin_axiordos" && sessao.empresaAtuacaoId === null) {
+    return reply.redirect("/admin", 303);
+  }
+  if (sessao.papel === "funcionario" || empresaEfetiva(sessao) === null) {
+    return reply
+      .code(403)
+      .type("text/html; charset=utf-8")
+      .send(paginaErro(403, "Acesso negado", "Você não tem permissão para ver esta página."));
+  }
+};
+
+/**
+ * Empresa da requisição de configuração: SEMPRE a da sessão (`empresaEfetiva`), nunca do corpo nem
+ * da URL. Só vale depois de `exigirConfigurador`; lança se faltar (falha fechada: 500).
+ */
+export function empresaDaConfiguracao(req: FastifyRequest): EmpresaId {
+  const empresaId = empresaEfetiva(sessaoDaRequisicao(req));
+  if (empresaId === null) {
+    throw new Error("empresaDaConfiguracao chamado sem exigirConfigurador na rota");
+  }
+  return empresaId;
 }

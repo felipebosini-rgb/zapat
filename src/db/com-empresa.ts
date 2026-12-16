@@ -1,4 +1,5 @@
 import type pg from "pg";
+import { type ContaId, parseContaId } from "../dominio/conta-id.ts";
 import { type EmpresaId, parseEmpresaId } from "../dominio/empresa-id.ts";
 import { obterPool } from "./pool.ts";
 
@@ -16,23 +17,40 @@ export interface Transacao {
   ): Promise<Resultado<L>>;
 }
 
-export type ComEmpresa = <T>(empresaId: EmpresaId, fn: (tx: Transacao) => Promise<T>) => Promise<T>;
+/** Opções de uma transação de empresa. */
+export interface OpcoesComEmpresa {
+  /**
+   * Conta que está fazendo a mudança. Vai para a auditoria (`auditoria.ator_id`) via
+   * `set_config('app.ator_id', ..., true)`, local à transação (limpo no COMMIT/ROLLBACK e pelo
+   * RESET ALL). Sem ele, o ator da auditoria é NULL.
+   */
+  readonly atorId?: ContaId;
+}
+
+export type ComEmpresa = <T>(
+  empresaId: EmpresaId,
+  fn: (tx: Transacao) => Promise<T>,
+  opcoes?: OpcoesComEmpresa,
+) => Promise<T>;
 
 /**
  * Fábrica de comEmpresa sobre um pool. Usada com o pool padrão em src/db/index.ts
  * e, nos testes, com pools pequenos.
  *
- * Contrato: BEGIN, set_config('app.empresa_id', id, true) (local à transação),
- * fn, COMMIT, RESET ALL. Em erro: ROLLBACK e a conexão é destruída (release(true)), nunca
- * devolvida ao pool. Nunca usa SET de sessão.
+ * Contrato: BEGIN, set_config('app.empresa_id', id, true) (local à transação) e, se houver
+ * `atorId`, set_config('app.ator_id', ator, true) (também local), fn, COMMIT, RESET ALL.
+ * Em erro: ROLLBACK e a conexão é destruída (release(true)), nunca devolvida ao pool.
+ * Nunca usa SET de sessão.
  */
 export function criarComEmpresa(pool: pg.Pool): ComEmpresa {
   return async function comEmpresa<T>(
     empresaId: EmpresaId,
     fn: (tx: Transacao) => Promise<T>,
+    opcoes: OpcoesComEmpresa = {},
   ): Promise<T> {
     // Revalida em tempo de execução: o tipo marcado não protege contra cast.
     const id = parseEmpresaId(empresaId);
+    const ator = opcoes.atorId === undefined ? null : parseContaId(opcoes.atorId);
 
     const client = await pool.connect();
     let ativa = true;
@@ -49,6 +67,9 @@ export function criarComEmpresa(pool: pg.Pool): ComEmpresa {
     try {
       await client.query("BEGIN");
       await client.query("SELECT set_config('app.empresa_id', $1, true)", [id]);
+      if (ator !== null) {
+        await client.query("SELECT set_config('app.ator_id', $1, true)", [ator]);
+      }
       const resultado = await fn(tx);
       ativa = false;
       await client.query("COMMIT");
@@ -81,5 +102,5 @@ export function criarComEmpresa(pool: pg.Pool): ComEmpresa {
 }
 
 /** comEmpresa sobre o pool padrão (zapat_app, via DATABASE_URL_APP). */
-export const comEmpresa: ComEmpresa = (empresaId, fn) =>
-  criarComEmpresa(obterPool())(empresaId, fn);
+export const comEmpresa: ComEmpresa = (empresaId, fn, opcoes) =>
+  criarComEmpresa(obterPool())(empresaId, fn, opcoes);

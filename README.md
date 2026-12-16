@@ -1,6 +1,6 @@
 # zapat
 
-Atendente 2 em 1: secretária virtual no WhatsApp (Axiordos). Premissas e regras em [docs/premissas.md](docs/premissas.md). Este repositório está na fatia 1.2a (acesso): base da fatia 1.1 (PostgreSQL 18, migrações, row-level security) mais o painel web com login, sessão, redefinição de senha e administração de empresas e contas.
+Atendente 2 em 1: secretária virtual no WhatsApp (Axiordos). Premissas e regras em [docs/premissas.md](docs/premissas.md). Este repositório está na fatia 1.2b (configuração): base da fatia 1.1 (PostgreSQL 18, migrações, row-level security), o painel web com login, sessão, redefinição de senha e administração de empresas e contas (1.2a), e a configuração da empresa pelo painel: dados da empresa, serviços e horários de funcionamento, com auditoria.
 
 ## Requisitos
 
@@ -29,7 +29,12 @@ pnpm dev                 # http://localhost:3000 (reinicia ao salvar; Node 22.18
 ```
 
 - O painel é HTML renderizado no servidor, sem JavaScript no cliente e sem fontes externas (as fontes e os logos ficam em `src/web/estatico/`).
-- Telas: `/entrar`, `/sair` (botão Sair), `/esqueci-senha`, `/redefinir?t=...` (definir ou trocar a senha), `/painel` (dono: início com o nome da empresa; funcionário: "Sua agenda (em breve)") e `/admin` (só administrador Axiordos: listar e criar empresas, criar conta de dono ou funcionário com convite por e-mail, atuar em uma empresa).
+- Telas: `/entrar`, `/sair` (botão Sair), `/esqueci-senha`, `/redefinir?t=...` (definir ou trocar a senha), `/painel` (dono: início com o nome da empresa e atalhos de configuração; funcionário: "Sua agenda (em breve)"), as telas de configuração abaixo e `/admin` (só administrador Axiordos: listar e criar empresas, criar conta de dono ou funcionário com convite por e-mail, atuar em uma empresa).
+- Configuração da empresa (dono, ou administrador Axiordos atuando na empresa; funcionário recebe 403 em tudo):
+  - `/painel/empresa`: nome, endereço (opcional) e fuso horário.
+  - `/painel/servicos`, `/painel/servicos/novo`, `/painel/servicos/:id`: criar, editar, desativar e reativar serviços (nunca apagar). Nome, descrição opcional, duração de 5 a 720 minutos e preço em reais (`90`, `90,5`, `90,50` e `1.234,56` valem; mais de 2 casas é recusado). O preço é guardado em centavos inteiros, nunca em ponto flutuante.
+  - `/painel/horarios`: horário de funcionamento por dia da semana, até dois intervalos por dia (por exemplo 09:00 às 12:00 e 13:00 às 19:00). Salvar substitui a semana inteira numa transação; início antes do fim e sem sobreposição.
+  - Toda mudança fica em `public.auditoria` (quem, quando, antes e depois). A empresa vem sempre da sessão, nunca do corpo nem da URL.
 - `MODO_EMAIL=console` imprime os e-mails (com o link de definir senha) no terminal; os testes usam `falso`; em produção só `smtp`. Os links usam `PAINEL_URL_BASE`, nunca o cabeçalho Host.
 - O cookie de sessão é `__Host-zapat_sessao` (Secure). Chrome e Firefox aceitam em `http://localhost`; se o seu navegador recusar, ponha no `.env` `COOKIE_SESSAO_NOME=zapat_sessao` e `COOKIE_SESSAO_SEGURO=falso` (ignorado e recusado em produção).
 - `TRUST_PROXY` (padrão `falso`) define de onde vem o IP do cliente nos limites de tentativa de login e de pedido de redefinição. Sem proxy, deixe `falso`: o cabeçalho `X-Forwarded-For` é ignorado. Atrás de um proxy reverso confiável, informe o **número de proxies** entre o cliente e o painel (por exemplo `TRUST_PROXY=1` com um Nginx). Em produção `TRUST_PROXY=verdadeiro` é **recusado** (confiaria em toda a cadeia de `X-Forwarded-For`, e quem fala direto com o servidor escolheria o próprio IP). Um IP que não seja IPv4 ou IPv6 válido (cabeçalho forjado ou proxy mal configurado) é tratado como **ausente**, e ausente falha fechado: o login responde 429 e o pedido de redefinição não é processado (a resposta ao usuário é a mesma de sempre). Se todos os logins derem 429 atrás de um proxy, confira o número de saltos.
@@ -57,12 +62,12 @@ O global-setup zera o banco `zapat_teste` (recusa qualquer nome que não termine
 | --- | --- |
 | `db/bootstrap/` | Cria papéis e bancos (roda uma vez, na criação do volume) |
 | `db/migracoes/` | Migrações dbmate, SQL puro, só para frente |
-| `src/db/` | Acesso ao banco: único lugar que importa `pg`; exporta `comEmpresa` |
-| `src/dominio/` | Tipos de domínio (`EmpresaId`) |
+| `src/db/` | Acesso ao banco: único lugar que importa `pg`; exporta `comEmpresa` (aceita `{ atorId }` para a auditoria); `configuracao.ts` tem a leitura e a escrita de empresa, serviços e horários |
+| `src/dominio/` | Tipos e regras de domínio (`EmpresaId`, `ContaId`, dinheiro em centavos, horários, fusos) |
 | `src/config.ts` | Leitura e validação do ambiente (`lerConfig` do banco, `lerConfigPainel` do painel) |
 | `src/seguranca/` | Hash Argon2id, tokens, CSRF, checagem de Origin, lista de senhas comuns |
 | `src/email/` | Interface `EnviadorEmail` e implementações falso, console e smtp; modelos de e-mail |
-| `src/web/` | Painel: servidor Fastify, template `html```, layout, formulários, sessão, guardas e rotas (`rotas/acesso.ts`, `painel.ts`, `admin.ts`) |
+| `src/web/` | Painel: servidor Fastify, template `html```, layout, formulários, sessão, guardas e rotas (`rotas/acesso.ts`, `painel.ts`, `admin.ts`, `configuracao.ts`) |
 | `scripts/` | Comandos de operação (`criar-admin.ts`, via `pnpm admin:criar`) |
 | `src/web/estatico/` | CSS do design system Axiordos (sem o latão do SGPC), fontes e logos |
 | `test/` | Testes (Vitest) |
