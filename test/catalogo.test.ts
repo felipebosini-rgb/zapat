@@ -43,6 +43,10 @@ describe("catálogo: toda tabela de empresa tem RLS", () => {
     const nomes = rows.map((r) => r.tabela);
     expect(nomes).toContain("empresas");
     expect(nomes).toContain("teste.notas");
+    // Fatia 1.3a: as tabelas da agenda entram na conferência.
+    for (const tabela of ["profissionais", "profissionais_servicos", "agendamentos", "bloqueios"]) {
+      expect(nomes).toContain(tabela);
+    }
     for (const r of rows) {
       expect(r, `tabela ${r.tabela}`).toMatchObject({
         relrowsecurity: true,

@@ -76,6 +76,86 @@ Fatia 1.2b. Premissas, seção 6: toda ação que muda configuração fica regis
 | `horarios_funcionamento` | `SELECT`, `INSERT`, `DELETE` (sem `UPDATE`) | `dia_semana` 0 a 6 (0 = domingo), `inicio < fim` por `CHECK`. A semana é substituída por `DELETE` + `INSERT` numa transação, que antes trava a linha da empresa (`SELECT ... FOR UPDATE`) para dois salvamentos simultâneos não se misturarem. O trigger `app.horarios_sem_sobreposicao()` recusa (`23P01`) dois intervalos que se sobrepõem no mesmo dia; intervalos que só se encostam (12:00 e 12:00) são aceitos. |
 | `auditoria` | `SELECT`, `INSERT` | Veja acima. |
 
+## Agenda (fatia 1.3a)
+
+Premissas, seção 13. Migrações `20261219000001_agenda_preparo` e `20261219000002_agenda`.
+
+### Preparo
+
+- **`btree_gist`** (extensão "trusted", criada pelo `zapat_owner` em `public`): necessária para comparar `uuid` com `=` dentro da restrição de exclusão. O preparo dos testes faz `DROP SCHEMA public CASCADE`, que leva a extensão junto; a migração a recria (testado: o `global-setup` roda quantas vezes for preciso).
+- **Fuso válido:** trigger `app.validar_fuso()` em `empresas` (`BEFORE INSERT OR UPDATE OF fuso_horario`) confere `pg_timezone_names` e recusa com `fuso_invalido` (SQLSTATE `22023`).
+- **`empresas.antecedencia_min`:** inteiro de 0 a 10080, padrão 60, com `GRANT UPDATE (antecedencia_min)` ao app.
+- **`app.exigir_ator()`:** trigger que recusa INSERT, UPDATE e DELETE sem `app.ator_id` (`ator_obrigatorio`, `42501`; UUID inválido também falha). Ligado só nas 4 tabelas novas: nas antigas mudaria testes e o fluxo `plataforma.criar_empresa`. Quem grava nessas tabelas **precisa** usar `comEmpresa(..., { atorId })`; no teste, o dono do banco também.
+
+### Tabelas
+
+| Tabela | Privilégios de `zapat_app` | Observações |
+| --- | --- | --- |
+| `profissionais` | `SELECT`, `INSERT`, `UPDATE (nome, ativo)` | Nunca se apaga: `ativo = false`. Nome único por empresa sem diferenciar maiúsculas. |
+| `profissionais_servicos` | `SELECT`, `INSERT`, `DELETE` | Quem faz o quê. A lista é substituída por `DELETE` + `INSERT`. FKs compostas. |
+| `agendamentos` | `SELECT`, `INSERT`; `UPDATE` só de `(status, motivo_cancelamento)` | Sem `DELETE`. `periodo tstzrange [)`, minuto inteiro, finito, de 5 min a 12 h. `status` confirmado, cancelado ou remarcado (`proposto` fica para a 1.5). `preco_centavos integer` (cópia do preço do serviço). `origem = 'painel'`. |
+| `bloqueios` | `SELECT`, `INSERT`, `DELETE` | Compromisso pessoal. `periodo` de 5 min a 62 dias. `titulo` e `descricao` são privados (R12). |
+
+Todas têm `ENABLE` + `FORCE RLS`, política `isolamento_empresa`, e os triggers `exigir_ator` e `auditar` (`profissionais` e `agendamentos` também têm `tocar_atualizado_em`; as outras duas não têm `UPDATE`, então não têm `atualizado_em`). Todas as referências usam **FK composta** `(empresa_id, id)`, então uma linha nunca aponta para outra empresa (`23503`).
+
+### R1: restrição de exclusão
+
+```sql
+CONSTRAINT agendamentos_sem_sobreposicao EXCLUDE USING gist (
+  empresa_id WITH =, profissional_id WITH =, periodo WITH &&
+) WHERE (status IN ('proposto', 'confirmado'))
+```
+
+`periodo` é `[)`: encostar (fim de um = início do outro) é permitido. A empresa entra na chave porque restrições de exclusão ignoram a RLS (veja "Armadilhas"). O teste de catálogo confere a definição exata. Sobreposição dá `23P01` (com `constraint = agendamentos_sem_sobreposicao`); o detalhe do erro tem ids e horários e **nunca** vai para a tela (a camada TS devolve resultados tipados).
+
+### Funções (SECURITY INVOKER, `search_path = pg_catalog`, `REVOKE ALL FROM PUBLIC`)
+
+`EXECUTE` para `zapat_app` só nas 4 de leitura:
+
+- `app.janelas_funcionamento(p_dia date)`: intervalos de funcionamento do dia local, já em instantes (`(dia + hora) AT TIME ZONE fuso`).
+- `app.ocupacao(p_profissional, p_janela tstzrange, p_ignorar uuid)`: devolve **só** `periodo tstzrange` (agendamentos ativos e compromissos pessoais). É a fronteira da R12 para o link público: nada de título, descrição, cliente, motivo nem id. O teste confere o tipo de retorno e procura textos semeados nas saídas.
+- `app.horarios_livres(p_profissional, p_duracao_min, p_dia, p_ignorar, p_agora, p_passo_min = 15)`: `(inicio timestamptz, rotulo 'HH24:MI' no fuso da empresa)`. Horário livre: profissional ativo; `[t, t+d)` cabe inteiro num intervalo de funcionamento (sem atravessar a pausa); `t` na grade a partir do início do intervalo **ou** no fim de uma ocupação dentro do intervalo (encaixe colado); `t >= agora + antecedência`; sem sobreposição com agendamento ativo (exceto `p_ignorar`) nem com compromisso pessoal.
+- `app.motivo_fora_da_agenda(p_profissional, p_periodo, p_ignorar)`: `NULL`, `profissional_inativo`, `fora_do_funcionamento`, `sobre_bloqueio` ou `ocupado`. **VOLATILE de propósito:** cada chamada tira um retrato novo do banco; depois de obter a trava do profissional, enxerga o que a transação concorrente acabou de gravar (uma função STABLE usaria o retrato de antes da trava).
+
+As funções de trigger (`agendamento_antes_de_inserir`, `agendamento_transicao`, `agendamento_sem_apagar`, `bloqueio_valido`, `profissional_desativar_valido`, `exigir_ator`, `validar_fuso`) não têm `EXECUTE` para o app.
+
+### Triggers e travas
+
+- **Antes de inserir agendamento:** trava `empresas` (`FOR SHARE`), depois o profissional (`FOR UPDATE`); se há `remarcado_de_id`, exige a origem em `remarcado` e os mesmos serviço, cliente, preço e duração; chama `motivo_fora_da_agenda`: `profissional_inativo` e `fora_do_funcionamento` dão `23514`, `sobre_bloqueio` dá `23P01`, `ocupado` fica com a restrição de exclusão. Só nasce agendamento `confirmado`.
+- **UPDATE:** só de ativo para `cancelado` ou `remarcado`; nenhuma outra coluna muda (conferido por `to_jsonb` sem `status`, `motivo_cancelamento`, `encerrado_em`, `atualizado_em`); senão `agendamento_imutavel` (`23514`), até para o dono do banco. O trigger preenche `encerrado_em`.
+- **DELETE** em `agendamentos`: sempre recusado (`agendamento_nao_apagavel`, `42501`), até para o dono. Sem `TRUNCATE` para o app.
+- **Compromisso pessoal:** trava o profissional e recusa com `bloqueio_sobre_agendamento` (`23P01`) se cobrir um agendamento ativo.
+- **Desativar profissional** com agendamento ativo que ainda não terminou: `profissional_com_agendamento_futuro` (`23P01`).
+- **Ordem fixa das travas** (evita deadlock): empresa, profissional de destino, linha do agendamento. "Substituir horários" trava a empresa `FOR UPDATE`, então espera as marcações em curso e as seguintes enxergam a semana nova inteira. As FKs também seguram o profissional e a empresa (`KEY SHARE`), o que reforça a espera.
+- **Os triggers `BEFORE` rodam antes dos `CHECK`:** um período vazio ou infinito é recusado antes pela função de conferência (`22023 periodo_invalido`), e o `CHECK` de formato é a rede de baixo.
+
+### Hora local e horário de verão
+
+Toda conversão entre hora local e instante acontece **só no PostgreSQL**, com `AT TIME ZONE` e `empresas.fuso_horario`. Em hora que não existe (salto de verão) ou que se repete, vale o comportamento do PostgreSQL, fixado em `test/agenda-regras.test.ts`: hora inexistente usa o deslocamento de antes do salto (ex.: `02:00` em Nova York em 14/03/2027 vira `03:00` EDT) e hora repetida usa o segundo deslocamento (`01:00` em 07/11/2027 vira `01:00` EST). O intervalo de funcionamento que cruza um salto tem mais ou menos horas reais; os rótulos de horários livres mostram a hora local de verdade (pula `02:xx`, repete `01:xx`).
+
+### O que o banco não garante (fica no backend, `src/db/agenda.ts`)
+
+Antecedência mínima, passado e horizonte de 180 dias dependem de "agora"; "o profissional faz o serviço" e "serviço ativo" também. `marcar` e `remarcar` conferem tudo isso **na mesma transação, depois das travas**, e devolvem resultado tipado (`ocupado`, `antecedencia`, `ja_alterado`...). Trocar o fuso da empresa com agendamento ativo que ainda não terminou é recusado (`salvarEmpresa`, `fuso_com_agendamentos`).
+
+### Limites conhecidos e regras para a 1.3b
+
+- **TRUNCATE continua possível para o dono do banco** (`zapat_owner`): o trigger de DELETE não pega `TRUNCATE`. O app (`zapat_app`) não tem esse privilégio (testado). Quem opera com o papel dono em produção é o único risco; fica só em migração e manutenção.
+- **A garantia depende de `READ COMMITTED`** (o padrão). Em `REPEATABLE READ` a conferência não enxergaria o que a transação concorrente acabou de gravar; nesse caso a falha é **fechada**: a restrição de exclusão (R1) e as travas recusam com erro (`40001` ou `23P01`) em vez de gravar sobreposição (análise do desenho, ainda sem teste automatizado). Não mude o nível de isolamento da conexão do app.
+- **VOLATILE é "cinto e suspensório":** o plpgsql já tira retrato novo a cada comando, mas a marcação explícita impede que alguém, no futuro, a troque por STABLE ou a transforme em `LANGUAGE sql` inline com retrato antigo.
+- **Colunas novas em `agendamentos` nascem protegidas:** a conferência do trigger compara `to_jsonb(NEW)` com `to_jsonb(OLD)` menos as 4 colunas livres, e o app só tem `UPDATE` por coluna. Um teste (`test/agenda-historico.test.ts`) adiciona uma coluna dentro de `BEGIN ... ROLLBACK` e prova o `agendamento_imutavel`. Os arquivos de teste rodam um por vez (`fileParallelism: false`), então o DDL não atrapalha outros testes.
+- **`profissionais`:** `UPDATE` só nas colunas `nome` e `ativo` (`empresa_id` e `criado_em` dão `permission denied`). Diferente de `empresas`, `id` não precisou entrar: o `WITH CHECK` da RLS de `profissionais` olha só `empresa_id`.
+- **Relógio injetável (`{ agora }`)** existe só para teste: com `AMBIENTE=producao`, `marcar`, `remarcar` e `cancelar` lançam `ErroAgenda("relogio_injetado_em_producao")`.
+- **Regras para a 1.3b (link público):**
+  1. nunca expor `p_ignorar` vindo do usuário (`horarios_livres`, `ocupacao`, `motivo_fora_da_agenda`): ele serve só para a remarcação interna, e do lado de fora revelaria quem ocupa o horário;
+  2. nunca expor `motivo_fora_da_agenda` (separa "compromisso pessoal" de "ocupado", o que vaza R12);
+  3. nunca importar `src/db/agenda.ts` no código do link público: lá só entram as funções de `src/db/disponibilidade.ts`.
+- **Remarcar com o mesmo profissional que deixou de fazer o serviço é permitido** (só trocar de profissional exige que o novo faça o serviço). Revisar com o Felipe.
+- **Compromisso de dia inteiro não se move quando o fuso muda:** o período é guardado em instantes; ao trocar o fuso da empresa (só possível sem agendamento futuro ativo) um compromisso "o dia todo" continua cobrindo os mesmos instantes, que passam a ser outras horas locais.
+
+### Para testes
+
+`reiniciarDados()` já limpa as tabelas novas (`TRUNCATE public.empresas ... CASCADE`). Quem insere nas tabelas da agenda como dono precisa definir também `app.ator_id` (veja `comoDonoAtor` em `test/ajudantes/agenda.ts`). Para provar espera entre transações, `esperarBloqueioPor` consulta `pg_blocking_pids` de uma conexão separada antes do `COMMIT`.
+
 ## Criar empresa e migrar dados
 
 `empresas` também tem `FORCE RLS`, com a política `id = empresa_atual()`. Nem o dono insere sem contexto. Para criar uma empresa (testes, implantação), gere o id antes e defina o contexto:

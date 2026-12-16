@@ -282,18 +282,32 @@ ${botao("Salvar")}`,
       endereco: corpo.data.endereco === "" ? null : corpo.data.endereco,
       fusoHorario: corpo.data.fuso,
     });
-    if (resultado === "inexistente") {
-      return naoEncontrado(reply, "empresa");
+    switch (resultado) {
+      case "ok":
+        return reply.redirect("/painel/empresa?ok=empresa", 303);
+      case "inexistente":
+        return naoEncontrado(reply, "empresa");
+      case "fuso_invalido":
+        return paginaEmpresa(req, reply, {
+          status: 400,
+          valores,
+          erros: { fuso: "Escolha um fuso horário da lista." },
+          fusoAtual: atual.fusoHorario,
+        });
+      case "fuso_com_agendamentos":
+        return paginaEmpresa(req, reply, {
+          status: 409,
+          valores,
+          erros: {
+            fuso: "Há agendamentos marcados para frente. Remarque ou cancele antes de trocar o fuso horário.",
+          },
+          fusoAtual: atual.fusoHorario,
+        });
+      default: {
+        const _exaustivo: never = resultado;
+        return _exaustivo;
+      }
     }
-    if (resultado === "fuso_invalido") {
-      return paginaEmpresa(req, reply, {
-        status: 400,
-        valores,
-        erros: { fuso: "Escolha um fuso horário da lista." },
-        fusoAtual: atual.fusoHorario,
-      });
-    }
-    return reply.redirect("/painel/empresa?ok=empresa", 303);
   });
 
   // -------------------------------------------------------------------------------------------

@@ -1,3 +1,4 @@
+import { antecedenciaValida } from "../dominio/agenda.ts";
 import type { ContaId } from "../dominio/conta-id.ts";
 import type { EmpresaId } from "../dominio/empresa-id.ts";
 import { FUSOS } from "../dominio/fusos.ts";
@@ -80,13 +81,15 @@ export async function lerEmpresa(empresaId: EmpresaId): Promise<DadosEmpresa | n
 
 /**
  * Atualiza nome, endereço e fuso. O fuso tem de estar na lista oferecida ou ser o que a empresa já
- * tem (uma empresa criada com outro fuso continua podendo salvar sem trocá-lo).
+ * tem (uma empresa criada com outro fuso continua podendo salvar sem trocá-lo). Trocar o fuso com
+ * agendamento ativo que ainda não terminou é recusado ("fuso_com_agendamentos"): os instantes
+ * gravados continuam certos, mas o dia e o funcionamento mudariam de lugar.
  */
 export async function salvarEmpresa(
   empresaId: EmpresaId,
   atorId: ContaId,
   dados: DadosEmpresa,
-): Promise<"ok" | "fuso_invalido" | "inexistente"> {
+): Promise<"ok" | "fuso_invalido" | "inexistente" | "fuso_com_agendamentos"> {
   return comEmpresa(
     empresaId,
     async (tx) => {
@@ -101,11 +104,55 @@ export async function salvarEmpresa(
       if (dados.fusoHorario !== atual && !FUSOS.some((f) => f.valor === dados.fusoHorario)) {
         return "fuso_invalido" as const;
       }
+      if (dados.fusoHorario !== atual) {
+        // A empresa já está travada (FOR UPDATE), então nenhuma marcação nova entra no meio.
+        const futuros = await tx.query(
+          `SELECT 1 FROM public.agendamentos
+            WHERE status IN ('proposto', 'confirmado') AND upper(periodo) > clock_timestamp()
+            LIMIT 1`,
+        );
+        if (futuros.rowCount) {
+          return "fuso_com_agendamentos" as const;
+        }
+      }
       await tx.query(
         "UPDATE public.empresas SET nome = $1, endereco = $2, fuso_horario = $3 WHERE id = $4",
         [dados.nome, dados.endereco, dados.fusoHorario, empresaId],
       );
       return "ok" as const;
+    },
+    { atorId },
+  );
+}
+
+/** Antecedência mínima para marcar, em minutos (vale também no painel). null = empresa inexistente. */
+export async function lerAntecedencia(empresaId: EmpresaId): Promise<number | null> {
+  return comEmpresa(empresaId, async (tx) => {
+    const { rows } = await tx.query<{ antecedencia_min: number }>(
+      "SELECT antecedencia_min FROM public.empresas WHERE id = $1",
+      [empresaId],
+    );
+    return rows[0]?.antecedencia_min ?? null;
+  });
+}
+
+/** Salva a antecedência mínima (inteiro de 0 a 10080 minutos). Repetir o mesmo valor não audita. */
+export async function salvarAntecedencia(
+  empresaId: EmpresaId,
+  atorId: ContaId,
+  minutos: number,
+): Promise<"ok" | "invalido" | "inexistente"> {
+  if (!antecedenciaValida(minutos)) {
+    return "invalido";
+  }
+  return comEmpresa(
+    empresaId,
+    async (tx) => {
+      const r = await tx.query("UPDATE public.empresas SET antecedencia_min = $1 WHERE id = $2", [
+        minutos,
+        empresaId,
+      ]);
+      return r.rowCount ? ("ok" as const) : ("inexistente" as const);
     },
     { atorId },
   );
