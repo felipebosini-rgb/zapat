@@ -1,5 +1,6 @@
 import type pg from "pg";
 import { type EmpresaId, parseEmpresaId } from "../dominio/empresa-id.ts";
+import { gerarCodigoLink, pareceCodigoLink } from "../seguranca/token.ts";
 import { obterPool } from "./pool.ts";
 
 /**
@@ -136,6 +137,19 @@ export interface CriarContaEntrada {
   conviteTokenHash?: Buffer;
 }
 
+/** O que a rota pública do link descobre pelo código: a empresa e se mostra preços. Nada mais. */
+export interface EmpresaDoLink {
+  empresaId: EmpresaId;
+  mostrarPrecos: boolean;
+}
+
+/** O link de horários da empresa, como o dono o vê no painel (com o código em claro, D1). */
+export interface LinkDaEmpresa {
+  codigo: string;
+  ativo: boolean;
+  mostrarPrecos: boolean;
+}
+
 export interface Plataforma {
   /** Credencial pelo e-mail (normalizado no banco). `null` se não existe. */
   credencialParaLogin(email: string): Promise<Credencial | null>;
@@ -183,11 +197,42 @@ export interface Plataforma {
   criarConta(sessaoHash: Buffer, entrada: CriarContaEntrada): Promise<string>;
   /** Admin: passa a atuar em `empresaId` (ou, com `null`, deixa de atuar). Empresa inexistente → erro. */
   atuarEmEmpresa(sessaoHash: Buffer, empresaId: EmpresaId | null): Promise<void>;
+  /**
+   * Rota pública (sem sessão): a empresa do link, ou `null` se o código não existe, o link está
+   * desligado, a empresa está inativa ou o código é antigo (trocado). Todos os casos dão o mesmo
+   * `null`. Código fora do formato (22 caracteres base64url) devolve `null` SEM ir ao banco.
+   */
+  empresaDoLink(codigo: string): Promise<EmpresaDoLink | null>;
+  /**
+   * Dono, ou administrador atuando: o link da empresa dele; `null` se ainda não há. Funcionário,
+   * sessão inválida ou administrador sem atuação → `ErroSemPermissao`.
+   */
+  linkDaEmpresa(sessaoHash: Buffer): Promise<LinkDaEmpresa | null>;
+  /**
+   * Cria o link (ligado, sem preços) ou, se já existe, troca o código (o antigo deixa de valer;
+   * ligado e preços ficam como estavam). O código nasce aqui (`gerarCodigoLink`). Vai à auditoria
+   * sem o código. Mesmas permissões de `linkDaEmpresa`.
+   */
+  gerarLink(sessaoHash: Buffer): Promise<LinkDaEmpresa>;
+  /**
+   * Liga ou desliga o link, sem trocar o código (religar volta o mesmo endereço, D2). `null` se
+   * ainda não há link. Sem mudança, não grava auditoria. Mesmas permissões de `linkDaEmpresa`.
+   */
+  definirLinkAtivo(sessaoHash: Buffer, ativo: boolean): Promise<LinkDaEmpresa | null>;
+  /** Liga ou desliga "mostrar preços no link". `null` se ainda não há link. Mesmas regras. */
+  definirPrecosLink(sessaoHash: Buffer, mostrar: boolean): Promise<LinkDaEmpresa | null>;
 }
 
 function exigirHash32(valor: unknown, nome: string): Buffer {
   if (!Buffer.isBuffer(valor) || valor.length !== 32) {
     throw new TypeError(`${nome} deve ser um Buffer de 32 bytes (SHA-256)`);
+  }
+  return valor;
+}
+
+function exigirBooleano(valor: unknown, nome: string): boolean {
+  if (typeof valor !== "boolean") {
+    throw new TypeError(`${nome} deve ser boolean`);
   }
   return valor;
 }
@@ -215,6 +260,18 @@ function traduzir(erro: unknown): never {
 }
 
 const comoData = (v: unknown): Date => v as Date;
+
+interface LinhaLink {
+  codigo: string;
+  ativo: boolean;
+  mostrar_precos: boolean;
+}
+
+const comoLink = (r: LinhaLink): LinkDaEmpresa => ({
+  codigo: r.codigo,
+  ativo: r.ativo,
+  mostrarPrecos: r.mostrar_precos,
+});
 
 /** Cria o acesso à plataforma sobre um executor (o pool de zapat_app; nos testes, um pool próprio). */
 export function criarPlataforma(executor: Executor): Plataforma {
@@ -399,6 +456,58 @@ export function criarPlataforma(executor: Executor): Plataforma {
         exigirHash32(sessaoHash, "sessaoHash"),
         empresaId === null ? null : parseEmpresaId(empresaId),
       ]);
+    },
+
+    async empresaDoLink(codigo) {
+      if (!pareceCodigoLink(codigo)) {
+        return null;
+      }
+      const { rows } = await consultar<{ empresa_id: string; mostrar_precos: boolean }>(
+        "SELECT * FROM plataforma.empresa_do_link($1)",
+        [codigo],
+      );
+      const r = rows[0];
+      return r
+        ? { empresaId: parseEmpresaId(r.empresa_id), mostrarPrecos: r.mostrar_precos }
+        : null;
+    },
+
+    async linkDaEmpresa(sessaoHash) {
+      const { rows } = await consultar<LinhaLink>("SELECT * FROM plataforma.link_da_empresa($1)", [
+        exigirHash32(sessaoHash, "sessaoHash"),
+      ]);
+      const r = rows[0];
+      return r ? comoLink(r) : null;
+    },
+
+    async gerarLink(sessaoHash) {
+      const { rows } = await consultar<LinhaLink>("SELECT * FROM plataforma.gerar_link($1, $2)", [
+        exigirHash32(sessaoHash, "sessaoHash"),
+        gerarCodigoLink(),
+      ]);
+      const r = rows[0];
+      if (!r) {
+        throw new ErroPlataforma("gerar_link não devolveu o link");
+      }
+      return comoLink(r);
+    },
+
+    async definirLinkAtivo(sessaoHash, ativo) {
+      const { rows } = await consultar<LinhaLink>(
+        "SELECT * FROM plataforma.definir_link_ativo($1, $2)",
+        [exigirHash32(sessaoHash, "sessaoHash"), exigirBooleano(ativo, "ativo")],
+      );
+      const r = rows[0];
+      return r ? comoLink(r) : null;
+    },
+
+    async definirPrecosLink(sessaoHash, mostrar) {
+      const { rows } = await consultar<LinhaLink>(
+        "SELECT * FROM plataforma.definir_precos_link($1, $2)",
+        [exigirHash32(sessaoHash, "sessaoHash"), exigirBooleano(mostrar, "mostrar")],
+      );
+      const r = rows[0];
+      return r ? comoLink(r) : null;
     },
   };
 }

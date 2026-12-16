@@ -11,6 +11,12 @@ export const ANTECEDENCIA_MIN_MAXIMA = 10_080;
 /** Até quantos dias à frente (contados em dias locais, a partir de hoje) se marca. */
 export const HORIZONTE_DIAS = 180;
 
+/**
+ * Quantos dias o link público mostra, contando hoje: de hoje até hoje + 59 (aprovado pelo
+ * Felipe: 60 dias, não 14). O link só mostra horários; não marca.
+ */
+export const DIAS_LINK_PUBLICO = 60;
+
 /** Limites dos textos (iguais aos CHECKs das tabelas). */
 export const NOME_PROFISSIONAL_MAX = 120;
 export const CLIENTE_NOME_MAX = 200;
