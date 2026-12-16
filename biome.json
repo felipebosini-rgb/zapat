@@ -50,6 +50,7 @@
       "includes": [
         "src/web/rotas/link-publico.ts",
         "src/web/rotas/link-painel.ts",
+        "src/web/rotas/link-marcacao.ts",
         "src/web/limite-ip.ts"
       ],
       "linter": {
@@ -76,6 +77,58 @@
                       "./agenda.js"
                     ],
                     "message": "O link publico nunca importa db/agenda (R12): so disponibilidade.ts, link-publico.ts e dominio/*."
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "includes": ["src/db/link-marcacao.ts", "src/db/link-resumo.ts"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "paths": {
+                  "pg": "Importar 'pg' so dentro de src/db, e o link usa so comEmpresa."
+                },
+                "patterns": [
+                  {
+                    "group": [
+                      "**/db/agenda",
+                      "**/db/agenda.ts",
+                      "**/db/agenda.js",
+                      "./agenda",
+                      "./agenda.ts",
+                      "./agenda.js"
+                    ],
+                    "message": "O link publico nunca importa db/agenda (R12): so com-empresa, chaves, clientes, disponibilidade, dominio/* e seguranca/token."
+                  },
+                  {
+                    "group": [
+                      "**/db/configuracao",
+                      "**/db/configuracao.ts",
+                      "**/db/configuracao.js",
+                      "./configuracao",
+                      "./configuracao.ts",
+                      "./configuracao.js"
+                    ],
+                    "message": "O link publico nunca importa db/configuracao."
+                  },
+                  {
+                    "group": [
+                      "**/db/pool",
+                      "**/db/pool.ts",
+                      "**/db/pool.js",
+                      "./pool",
+                      "./pool.ts",
+                      "./pool.js"
+                    ],
+                    "message": "O link usa so comEmpresa; o pool e interno a src/db."
                   }
                 ]
               }

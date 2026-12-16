@@ -143,6 +143,22 @@ export interface EmpresaDoLink {
   mostrarPrecos: boolean;
 }
 
+/**
+ * O que as rotas públicas de marcar e de gestão descobrem pelo código: a empresa, se mostra preços
+ * e o instante a partir do qual os links de gestão valem.
+ */
+export interface MarcacaoDoLink {
+  empresaId: EmpresaId;
+  mostrarPrecos: boolean;
+  /**
+   * Instante (relógio do banco, microssegundos) em que o link foi gerado, desligado ou teve
+   * "permitir marcar" desligado pela última vez. Texto opaco: vai SEM conversão para
+   * `gestaoPorToken`, `cancelarPeloLink` e `remarcarPeloLink`, que só aceitam gestão criada depois
+   * dele. Nunca passe por `Date` (perderia os microssegundos e a comparação ficaria frouxa).
+   */
+  gestaoValidaDesde: string;
+}
+
 /** O link de horários da empresa, como o dono o vê no painel (com o código em claro, D1). */
 export interface LinkDaEmpresa {
   codigo: string;
@@ -221,6 +237,25 @@ export interface Plataforma {
   definirLinkAtivo(sessaoHash: Buffer, ativo: boolean): Promise<LinkDaEmpresa | null>;
   /** Liga ou desliga "mostrar preços no link". `null` se ainda não há link. Mesmas regras. */
   definirPrecosLink(sessaoHash: Buffer, mostrar: boolean): Promise<LinkDaEmpresa | null>;
+  /**
+   * Rotas públicas de marcar e de gestão (sem sessão): a empresa do link, mas SÓ se o código
+   * existe, o link está ativo, "permitir marcar" está ligado e a empresa está ativa. Devolve também
+   * `gestaoValidaDesde` (a invalidação dos links de gestão). Qualquer outro
+   * caso (inexistente, desligado, sem permissão de marcar, empresa inativa, código antigo) dá o
+   * mesmo `null`. Código fora do formato devolve `null` SEM ir ao banco.
+   */
+  marcacaoDoLink(codigo: string): Promise<MarcacaoDoLink | null>;
+  /**
+   * Painel: "permitir marcar pelo link" da empresa do gestor; `null` se ainda não há link.
+   * Funcionário, sessão inválida ou administrador sem atuação → `ErroSemPermissao`.
+   */
+  permiteMarcarLink(sessaoHash: Buffer): Promise<boolean | null>;
+  /**
+   * Painel: liga ou desliga "permitir marcar pelo link". Devolve o valor novo, ou `null` se ainda
+   * não há link. Vai à auditoria (`{permitir_marcar}`, nunca o código); salvar o mesmo valor não
+   * grava linha. Mesmas permissões de `permiteMarcarLink`.
+   */
+  definirMarcarLink(sessaoHash: Buffer, permitir: boolean): Promise<boolean | null>;
 }
 
 function exigirHash32(valor: unknown, nome: string): Buffer {
@@ -508,6 +543,46 @@ export function criarPlataforma(executor: Executor): Plataforma {
       );
       const r = rows[0];
       return r ? comoLink(r) : null;
+    },
+
+    async marcacaoDoLink(codigo) {
+      if (!pareceCodigoLink(codigo)) {
+        return null;
+      }
+      // O instante sai como texto (::text): `Date` truncaria os microssegundos do relógio do banco.
+      const { rows } = await consultar<{
+        empresa_id: string;
+        mostrar_precos: boolean;
+        gestao_valida_desde: string;
+      }>(
+        `SELECT empresa_id, mostrar_precos, gestao_valida_desde::text AS gestao_valida_desde
+           FROM plataforma.marcacao_do_link($1)`,
+        [codigo],
+      );
+      const r = rows[0];
+      return r
+        ? {
+            empresaId: parseEmpresaId(r.empresa_id),
+            mostrarPrecos: r.mostrar_precos,
+            gestaoValidaDesde: r.gestao_valida_desde,
+          }
+        : null;
+    },
+
+    async permiteMarcarLink(sessaoHash) {
+      const { rows } = await consultar<{ permite: boolean | null }>(
+        "SELECT plataforma.permite_marcar_link($1) AS permite",
+        [exigirHash32(sessaoHash, "sessaoHash")],
+      );
+      return rows[0]?.permite ?? null;
+    },
+
+    async definirMarcarLink(sessaoHash, permitir) {
+      const { rows } = await consultar<{ permite: boolean | null }>(
+        "SELECT plataforma.definir_marcar_link($1, $2) AS permite",
+        [exigirHash32(sessaoHash, "sessaoHash"), exigirBooleano(permitir, "permitir")],
+      );
+      return rows[0]?.permite ?? null;
     },
   };
 }

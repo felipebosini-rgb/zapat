@@ -24,6 +24,7 @@ export type {
   EmpresaListada,
   Executor,
   LinkDaEmpresa,
+  MarcacaoDoLink,
   PapelConta,
   PapelCriavel,
   PedirRedefinicaoEntrada,
