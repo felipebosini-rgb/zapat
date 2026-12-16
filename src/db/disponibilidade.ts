@@ -1,4 +1,4 @@
-import { HORIZONTE_DIAS, lerDia, PASSO_PADRAO_MINUTOS } from "../dominio/agenda.ts";
+import { ehHoraLocal, HORIZONTE_DIAS, lerDia, PASSO_PADRAO_MINUTOS } from "../dominio/agenda.ts";
 import type { EmpresaId } from "../dominio/empresa-id.ts";
 import { lerUuid } from "../dominio/uuid.ts";
 import { comEmpresa } from "./com-empresa.ts";
@@ -95,5 +95,51 @@ export async function horariosLivres(
       [agoraTexto, empresaId, profissional, duracao, dia, ignorar, passo, HORIZONTE_DIAS],
     );
     return rows.map((l) => ({ inicio: l.inicio, rotulo: l.rotulo }));
+  });
+}
+
+// Apoio das telas do painel (só leitura; a conta de hora local acontece no PostgreSQL).
+// Mora aqui, e não em agenda.ts, para o link público poder usar sem importar a agenda interna.
+
+/** Instante de agora, pelo relógio do PostgreSQL (o mesmo das regras de antecedência e passado). */
+export async function agoraDoBanco(empresaId: EmpresaId): Promise<Date> {
+  return comEmpresa(empresaId, async (tx) => {
+    const { rows } = await tx.query<{ agora: Date }>("SELECT clock_timestamp() AS agora");
+    return rows[0]?.agora ?? new Date();
+  });
+}
+
+/** Dia de hoje "AAAA-MM-DD" no fuso da empresa (relógio do banco). null = empresa inexistente. */
+export async function diaDeHoje(empresaId: EmpresaId): Promise<string | null> {
+  return comEmpresa(empresaId, async (tx) => {
+    const { rows } = await tx.query<{ dia: string }>(
+      `SELECT to_char((clock_timestamp() AT TIME ZONE fuso_horario)::date, 'YYYY-MM-DD') AS dia
+         FROM public.empresas WHERE id = $1`,
+      [empresaId],
+    );
+    return rows[0]?.dia ?? null;
+  });
+}
+
+/**
+ * Instante de uma hora local ("AAAA-MM-DD" e "HH:MM") no fuso da empresa, calculado no PostgreSQL.
+ * null = dia ou hora inválidos, ou empresa inexistente.
+ */
+export async function instanteLocal(
+  empresaId: EmpresaId,
+  dia: string,
+  hora: string,
+): Promise<Date | null> {
+  const d = lerDia(dia);
+  if (d === null || !ehHoraLocal(hora)) {
+    return null;
+  }
+  return comEmpresa(empresaId, async (tx) => {
+    const { rows } = await tx.query<{ instante: Date }>(
+      `SELECT (($1::date + $2::time) AT TIME ZONE fuso_horario) AS instante
+         FROM public.empresas WHERE id = $3`,
+      [d, hora, empresaId],
+    );
+    return rows[0]?.instante ?? null;
   });
 }

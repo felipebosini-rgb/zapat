@@ -9,7 +9,7 @@ export function campoCsrf(token: string): HtmlSeguro {
 export interface OpcoesCampo {
   readonly nome: string;
   readonly rotulo: string;
-  readonly tipo?: "text" | "email" | "password";
+  readonly tipo?: "text" | "email" | "password" | "date" | "time";
   /** Valor a repopular. Ignorado em campos de senha (senha nunca volta na página). */
   readonly valor?: string;
   readonly erro?: string;
@@ -68,6 +68,8 @@ export interface OpcoesSelecao {
   readonly selecionado?: string;
   readonly erro?: string;
   readonly ajuda?: string;
+  /** false = pode ficar sem escolha (a primeira opção costuma ter valor vazio). Padrão: true. */
+  readonly obrigatorio?: boolean;
 }
 
 /** Lista de escolha (select) com rótulo, ajuda e erro acessíveis. */
@@ -76,7 +78,7 @@ export function campoSelecao(op: OpcoesSelecao): HtmlSeguro {
   const idAjuda = `ajuda-${op.nome}`;
   const descricao = [op.erro ? idErro : "", op.ajuda ? idAjuda : ""].filter(Boolean).join(" ");
   return html`<label class="ax-campo"><span>${op.rotulo}</span>
-<select name="${op.nome}" required${op.erro ? html` aria-invalid="true"` : ""}${descricao ? html` aria-describedby="${descricao}"` : ""}>
+<select name="${op.nome}"${op.obrigatorio === false ? "" : html` required`}${op.erro ? html` aria-invalid="true"` : ""}${descricao ? html` aria-describedby="${descricao}"` : ""}>
 ${op.opcoes.map((o) => html`<option value="${o.valor}"${o.valor === op.selecionado ? html` selected` : ""}>${o.texto}</option>`)}
 </select>
 ${op.ajuda ? html`<span class="pn-ajuda" id="${idAjuda}">${op.ajuda}</span>` : ""}
@@ -109,4 +111,63 @@ export interface OpcoesFormulario {
 /** <form method="post"> com o campo _csrf já incluído. */
 export function formulario(op: OpcoesFormulario): HtmlSeguro {
   return html`<form method="post" action="${op.acao}">${campoCsrf(op.csrf)}${op.filhos}</form>`;
+}
+
+export interface OpcoesGrupo {
+  readonly nome: string;
+  readonly rotulo: string;
+  readonly opcoes: readonly {
+    readonly valor: string;
+    readonly texto: string;
+    /** Só para caixas de seleção: já vem marcada. */
+    readonly marcado?: boolean;
+  }[];
+  /** Só para botões de opção: valor já escolhido. */
+  readonly selecionado?: string;
+  readonly erro?: string;
+  readonly ajuda?: string;
+  /** Só para botões de opção: é preciso escolher um. Padrão: true. */
+  readonly obrigatorio?: boolean;
+}
+
+function notasDoGrupo(op: OpcoesGrupo): { descricao: string; ajuda: HtmlSeguro; erro: HtmlSeguro } {
+  const idErro = `erro-${op.nome}`;
+  const idAjuda = `ajuda-${op.nome}`;
+  return {
+    descricao: [op.erro ? idErro : "", op.ajuda ? idAjuda : ""].filter(Boolean).join(" "),
+    ajuda: op.ajuda ? html`<span class="pn-ajuda" id="${idAjuda}">${op.ajuda}</span>` : html``,
+    erro: op.erro ? html`<span class="pn-erro-campo" id="${idErro}">${op.erro}</span>` : html``,
+  };
+}
+
+/** Botões de opção (radio): uma só escolha entre várias, todas à vista. */
+export function botoesDeOpcao(op: OpcoesGrupo): HtmlSeguro {
+  const n = notasDoGrupo(op);
+  return html`<fieldset class="pn-grupo"${n.descricao ? html` aria-describedby="${n.descricao}"` : ""}><legend>${op.rotulo}</legend>
+<div class="pn-opcoes">
+${op.opcoes.map((o, i) => html`<label class="ax-caixa"><input type="radio" name="${op.nome}" value="${o.valor}"${o.valor === op.selecionado ? html` checked` : ""}${op.obrigatorio === false || i > 0 ? "" : html` required`}><span>${o.texto}</span></label>`)}
+</div>
+${n.ajuda}${n.erro}
+</fieldset>`;
+}
+
+/** Caixas de seleção (checkbox): várias escolhas. Cada uma vai no corpo com o mesmo nome. */
+export function caixasDeSelecao(op: OpcoesGrupo): HtmlSeguro {
+  const n = notasDoGrupo(op);
+  return html`<fieldset class="pn-grupo"${n.descricao ? html` aria-describedby="${n.descricao}"` : ""}><legend>${op.rotulo}</legend>
+<div class="pn-opcoes pn-coluna">
+${op.opcoes.map((o) => html`<label class="ax-caixa"><input type="checkbox" name="${op.nome}" value="${o.valor}"${o.marcado ? html` checked` : ""}><span>${o.texto}</span></label>`)}
+</div>
+${n.ajuda}${n.erro}
+</fieldset>`;
+}
+
+/** Uma caixa de seleção sozinha (sim ou não). Marcada, chega no corpo como `valor`. */
+export function caixaSimples(op: {
+  readonly nome: string;
+  readonly valor: string;
+  readonly texto: string;
+  readonly marcada?: boolean;
+}): HtmlSeguro {
+  return html`<label class="ax-caixa"><input type="checkbox" name="${op.nome}" value="${op.valor}"${op.marcada ? html` checked` : ""}><span>${op.texto}</span></label>`;
 }
