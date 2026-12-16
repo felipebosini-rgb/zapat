@@ -198,13 +198,13 @@ Regras do schema:
 Toda função do schema (as de interface e as internas) segue, e o teste C2 confere o catálogo:
 
 1. Dono `zapat_owner`, `SECURITY DEFINER`, `SET search_path = pg_catalog`, nomes sempre qualificados (`plataforma.`, `public.`).
-2. `REVOKE ALL ... FROM PUBLIC`; `GRANT EXECUTE` só a `zapat_app` e **só nas funções de interface** (lista exata, com a assinatura completa, no teste C2d). As internas (`limites_sessao`, `sessao_valida`, `admin_da_sessao`, `empresa_existe`) não têm EXECUTE para a aplicação.
+2. `REVOKE ALL ... FROM PUBLIC`; `GRANT EXECUTE` só a `zapat_app` e **só nas funções de interface** (lista exata, com a assinatura completa, no teste C2d). As internas (`limites_sessao`, `sessao_valida`, `admin_da_sessao`, `empresa_existe`, `gestor_da_sessao`) não têm EXECUTE para a aplicação.
 3. Funções de administração (`criar_empresa`, `listar_empresas`, `criar_conta`, `atuar_em_empresa`) recebem o **hash da sessão** e conferem no banco, a cada chamada, que a sessão é válida (não revogada, dentro dos limites) e de `admin_axiordos`. Senão: erro `42501` (`ErroSemPermissao` no TS). Nunca confiam em papel vindo da aplicação.
 4. Nada de SQL dinâmico com entrada de usuário; entradas por parâmetro.
-5. `app.empresa_id`: a função que precisa de contexto de empresa (as que tocam `public.empresas`, que tem `FORCE RLS` até para o dono: `criar_empresa`, `empresa_existe`) guarda o valor anterior, define o da empresa só durante a chamada e **restaura** antes de sair (teste C4). Não dá para usar `SET app.empresa_id = ''` na definição da função: o PostgreSQL recusa parâmetro personalizado ali para quem não é superusuário (`permission denied to set parameter`). Se a função falhar, a transação (ou o savepoint) desfaz o contexto também.
+5. `app.empresa_id`: a função que precisa de contexto de empresa (as que tocam `public.empresas` ou `public.auditoria`, que têm `FORCE RLS` até para o dono: `criar_empresa`, `empresa_existe` e, desde a 1.3b, `empresa_do_link`, `gerar_link`, `definir_link_ativo`, `definir_precos_link`) guarda o valor anterior, define o da empresa só durante a chamada e **restaura** antes de sair (teste C4). Não dá para usar `SET app.empresa_id = ''` na definição da função: o PostgreSQL recusa parâmetro personalizado ali para quem não é superusuário (`permission denied to set parameter`). Se a função falhar, a transação (ou o savepoint) desfaz o contexto também.
 6. Erros previstos usam SQLSTATE fixos, traduzidos em `src/db/plataforma.ts`: `42501` sem permissão, `P0002` empresa inexistente, `22023`/`23514` dado inválido, `23505` em `contas_email_key` e-mail repetido.
 
-Funções de interface (assinaturas em `src/db/plataforma.ts`; a lista exata, com os tipos dos argumentos, está no teste C2d): `credencial_para_login`, `reservar_tentativa_login`, `registrar_falha_login`, `abrir_sessao`, `sessao_por_token`, `encerrar_sessao`, `pedir_redefinicao`, `redefinir_senha`, `criar_empresa`, `listar_empresas`, `criar_conta`, `atuar_em_empresa`.
+Funções de interface (assinaturas em `src/db/plataforma.ts`; a lista exata, com os tipos dos argumentos, está no teste C2d): `credencial_para_login`, `reservar_tentativa_login`, `registrar_falha_login`, `abrir_sessao`, `sessao_por_token`, `encerrar_sessao`, `pedir_redefinicao`, `redefinir_senha`, `criar_empresa`, `listar_empresas`, `criar_conta`, `atuar_em_empresa` e, desde a 1.3b, as do link público (seção abaixo).
 
 ### O que as funções `SECURITY DEFINER` protegem (e o que não)
 
@@ -233,6 +233,19 @@ O total é gravado em `sessoes.expira_em` ao abrir a sessão (`abrir_sessao` nã
 ### Para testes
 
 `test/global-setup.ts` derruba também o schema `plataforma` antes de migrar. `reiniciarDados()` faz `TRUNCATE ... CASCADE` das tabelas novas. `criarConta()` (`test/ajudantes/banco.ts`) insere direto como dono, com `HASH_EXEMPLO` (hash literal, nunca uma senha). Para envelhecer linhas (janelas de 15 min, 30 min, dias), faça `UPDATE` como dono: essas tabelas não têm RLS.
+
+### Link público de horários: `plataforma.links_agendamento` (fatia 1.3b)
+
+Uma requisição sem sessão precisa achar a empresa pelo código do link antes de saber qual é a empresa. Por isso a tabela mora no schema `plataforma`, fora da RLS por empresa, no mesmo padrão do login. Migração `20261220000001_link_agendamento`.
+
+- **Tabela:** `empresa_id` (chave primária, um link por empresa), `codigo` (`UNIQUE`, `CHECK ~ '^[A-Za-z0-9_-]{22}$'`: 16 bytes aleatórios em base64url, 128 bits, gerados no Node por `gerarCodigoLink()`), `ativo` (padrão `true`), `mostrar_precos` (padrão `false`), `criado_em`, `atualizado_em`. `zapat_app` e `PUBLIC` não têm nenhum privilégio nela (teste C2a).
+- **D1:** o código fica **em claro**, na tabela que o app não lê: o endereço é feito para ser publicado e só com ele em claro o dono pode copiá-lo de novo. **D2:** religar volta o **mesmo** código; só `gerar_link` troca.
+- **Funções** (regras 1 a 6 acima; `src/db/plataforma.ts`): `empresa_do_link(text)` (pública, sem sessão), `link_da_empresa(bytea)`, `gerar_link(bytea, text)`, `definir_link_ativo(bytea, boolean)` e `definir_precos_link(bytea, boolean)` (as quatro do painel recebem o hash da sessão), mais a interna `gestor_da_sessao(bytea)` (sem EXECUTE para o app): dono = a empresa dele; administrador = `empresa_atuacao_id`; funcionário, sessão inválida e administrador sem atuação dão `42501`.
+- **`empresa_do_link`** devolve no máximo `(empresa_id, mostrar_precos)`, e só se o código existe, o link está ativo **e** a empresa está ativa. Inexistente, desligado, empresa inativa e código antigo seguem o mesmo caminho de comandos (procura, guarda o contexto, define o contexto com o id achado ou com um UUID nulo fixo, lê `empresas.ativo`, restaura). `empresaDoLink` no TypeScript devolve `null` sem ir ao banco se o formato não bate.
+- **Auditoria:** as funções do painel gravam em `public.auditoria` (`tabela = 'links_agendamento'`, `registro_id` = a empresa) com o ator da sessão; `antes`/`depois` = `{ativo, mostrar_precos, codigo_trocado}`, **nunca o código**. Criar o link é `inserir`; trocar, ligar/desligar e mudar preços são `alterar`; salvar sem mudar nada não gera linha.
+- **Horizonte:** o link mostra `DIAS_LINK_PUBLICO = 60` dias (de hoje a hoje + 59, no fuso da empresa, relógio do banco). Só mostra horários; não marca.
+- **R12 no código:** `gradeDoDia` (`src/db/disponibilidade.ts`) devolve só `{inicio, rotulo, livre}` e nunca recebe `ignorar`, `agora`, duração nem passo; `src/db/link-publico.ts` (vitrine: nome, serviços, profissionais do serviço, dias) só importa `com-empresa.ts`, `disponibilidade.ts` e `dominio/*`, lista as colunas dos `SELECT` e nunca importa `src/db/agenda.ts`. Os testes são `test/link-banco.test.ts` (comportamento) e `test/link-fronteira.test.ts` (leitura do código-fonte: imports e termos proibidos).
+- **Limite conhecido:** o banco confere só o formato do código, não a entropia. Uma aplicação comprometida poderia gravar um código fraco (`aaaa...`); o código forte depende de `gerarCodigoLink()` (`randomBytes(16)`).
 
 ## Migrações
 

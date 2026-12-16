@@ -27,3 +27,21 @@ export function sha256(entrada: string | Uint8Array): Buffer {
 export function hashToken(token: string): Buffer {
   return sha256(token);
 }
+
+/** Bytes aleatórios do código do link público de horários (128 bits). */
+const BYTES_CODIGO_LINK = 16;
+// 16 bytes em base64url sem preenchimento = 22 caracteres (igual ao CHECK da tabela).
+const FORMATO_CODIGO_LINK = /^[A-Za-z0-9_-]{22}$/;
+
+/**
+ * Código do link público de horários: 16 bytes aleatórios em base64url (22 caracteres, 128 bits).
+ * Guardado em claro na tabela `plataforma.links_agendamento`, que o app não lê (D1).
+ */
+export function gerarCodigoLink(): string {
+  return randomBytes(BYTES_CODIGO_LINK).toString("base64url");
+}
+
+/** O texto tem a forma de um código de link? Serve para nem consultar o banco com lixo. */
+export function pareceCodigoLink(valor: unknown): valor is string {
+  return typeof valor === "string" && FORMATO_CODIGO_LINK.test(valor);
+}

@@ -1,4 +1,10 @@
-import { ehHoraLocal, HORIZONTE_DIAS, lerDia, PASSO_PADRAO_MINUTOS } from "../dominio/agenda.ts";
+import {
+  DIAS_LINK_PUBLICO,
+  ehHoraLocal,
+  HORIZONTE_DIAS,
+  lerDia,
+  PASSO_PADRAO_MINUTOS,
+} from "../dominio/agenda.ts";
 import type { EmpresaId } from "../dominio/empresa-id.ts";
 import { lerUuid } from "../dominio/uuid.ts";
 import { comEmpresa } from "./com-empresa.ts";
@@ -95,6 +101,89 @@ export async function horariosLivres(
       [agoraTexto, empresaId, profissional, duracao, dia, ignorar, passo, HORIZONTE_DIAS],
     );
     return rows.map((l) => ({ inicio: l.inicio, rotulo: l.rotulo }));
+  });
+}
+
+/** Um horário da grade do link público: só "livre" ou "indisponível" (R12). */
+export interface HorarioDaGrade {
+  readonly inicio: Date;
+  /** "HH:MM" no fuso da empresa. */
+  readonly rotulo: string;
+  readonly livre: boolean;
+}
+
+/** Consulta da grade do link público. Só isto entra: nada de ignorar, agora, duração nem passo. */
+export interface ConsultaGrade {
+  readonly servicoId: string;
+  readonly profissionalId: string;
+  /** Dia local "AAAA-MM-DD". */
+  readonly dia: string;
+}
+
+/**
+ * Grade do dia para o link público (R12). Candidatos: de 15 em 15 minutos dentro das janelas de
+ * funcionamento do dia, a partir de agora (relógio do banco), mais os horários livres que caem
+ * fora dessa grade (encaixe colado em uma ocupação). Cada candidato é "livre" se está em
+ * `app.horarios_livres` e "indisponível" se não, sem distinguir o motivo (compromisso pessoal,
+ * agendamento, pausa, antecedência e serviço que não cabe dão o mesmo resultado).
+ *
+ * Fronteira da R12 (docs/banco.md, "Regras para a 1.3b"): a função NUNCA recebe de fora `ignorar`
+ * (sempre NULL), `agora` (sempre o do banco), duração (sempre a do serviço) nem passo (sempre
+ * 15); não chama `app.ocupacao` nem `app.motivo_fora_da_agenda`; devolve só (inicio, rotulo, livre).
+ *
+ * Lista vazia se o serviço não existe ou está inativo, o profissional não existe, está inativo ou
+ * não faz o serviço, algum id ou o dia é inválido, ou o dia está fora do horizonte do link
+ * (de hoje a hoje + 59 dias, no fuso da empresa).
+ */
+export async function gradeDoDia(
+  empresaId: EmpresaId,
+  consulta: ConsultaGrade,
+): Promise<HorarioDaGrade[]> {
+  const servico = lerUuid(consulta.servicoId);
+  const profissional = lerUuid(consulta.profissionalId);
+  const dia = lerDia(consulta.dia);
+  if (servico === null || profissional === null || dia === null) {
+    return [];
+  }
+  return comEmpresa(empresaId, async (tx) => {
+    const { rows } = await tx.query<{ inicio: Date; rotulo: string; livre: boolean }>(
+      `WITH param AS (
+         SELECT clock_timestamp() AS agora, e.fuso_horario, s.duracao_min
+           FROM public.empresas e
+           JOIN public.servicos s ON s.empresa_id = e.id AND s.id = $2::uuid AND s.ativo
+           JOIN public.profissionais p ON p.empresa_id = e.id AND p.id = $3::uuid AND p.ativo
+           JOIN public.profissionais_servicos ps
+             ON ps.empresa_id = e.id AND ps.servico_id = s.id AND ps.profissional_id = p.id
+          WHERE e.id = $1::uuid
+            AND e.ativo
+            AND $4::date BETWEEN (clock_timestamp() AT TIME ZONE e.fuso_horario)::date
+                             AND (clock_timestamp() AT TIME ZONE e.fuso_horario)::date + $6::int - 1),
+       livres AS (
+         SELECT h.inicio
+           FROM param
+           CROSS JOIN LATERAL app.horarios_livres($3::uuid, param.duracao_min, $4::date,
+                                                  NULL::uuid, param.agora, $5::int) h),
+       candidatos AS (
+         SELECT x.t
+           FROM param
+           CROSS JOIN LATERAL app.janelas_funcionamento($4::date) j
+           CROSS JOIN LATERAL (
+             SELECT j.abre + make_interval(mins => g.k * $5::int) AS t
+               FROM generate_series(
+                 0, (extract(epoch FROM (j.fecha - j.abre)) / 60)::int / $5::int) AS g(k)) x
+          WHERE x.t < j.fecha
+         UNION
+         SELECT l.inicio FROM livres l)
+       SELECT c.t AS inicio,
+              to_char(c.t AT TIME ZONE param.fuso_horario, 'HH24:MI') AS rotulo,
+              EXISTS (SELECT 1 FROM livres l WHERE l.inicio = c.t) AS livre
+         FROM candidatos c
+         CROSS JOIN param
+        WHERE c.t >= param.agora
+        ORDER BY c.t`,
+      [empresaId, servico, profissional, dia, PASSO_PADRAO_MINUTOS, DIAS_LINK_PUBLICO],
+    );
+    return rows.map((l) => ({ inicio: l.inicio, rotulo: l.rotulo, livre: l.livre }));
   });
 }
 

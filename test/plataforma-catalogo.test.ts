@@ -24,7 +24,12 @@ const FUNCOES_DA_APP = [
   "credencial_para_login(text)",
   "criar_conta(bytea,uuid,text,text,text,bytea)",
   "criar_empresa(bytea,text,text,text)",
+  "definir_link_ativo(bytea,boolean)",
+  "definir_precos_link(bytea,boolean)",
+  "empresa_do_link(text)",
   "encerrar_sessao(bytea)",
+  "gerar_link(bytea,text)",
+  "link_da_empresa(bytea)",
   "listar_empresas(bytea)",
   "pedir_redefinicao(text,bytea,inet)",
   "redefinir_senha(bytea,text)",
@@ -37,6 +42,7 @@ const TABELAS = [
   "contas",
   "empresas",
   "eventos_acesso",
+  "links_agendamento",
   "sessoes",
   "tentativas_login",
   "tokens_redefinicao",
@@ -146,8 +152,8 @@ describe("schema plataforma: fora da RLS, acesso só por funções definer estre
         WHERE n.nspname = 'plataforma'
         ORDER BY 1`,
     );
-    // Garante que o teste não é vazio: as 12 de interface + as 4 internas.
-    expect(rows.length).toBe(FUNCOES_DA_APP.length + 4);
+    // Garante que o teste não é vazio: as 17 de interface + as 5 internas (a 5ª: gestor_da_sessao).
+    expect(rows.length).toBe(FUNCOES_DA_APP.length + 5);
     for (const f of rows) {
       expect(f.dono, f.assinatura).toBe("zapat_owner");
       expect(f.definer, `${f.assinatura} é SECURITY DEFINER`).toBe(true);
