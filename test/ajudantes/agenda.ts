@@ -1,9 +1,11 @@
 import type pg from "pg";
+import { obterCofre } from "../../src/db/chaves.ts";
 import { type ComEmpresa, criarComEmpresa } from "../../src/db/com-empresa.ts";
 import { criarPool } from "../../src/db/pool.ts";
 import { type ContaId, parseContaId } from "../../src/dominio/conta-id.ts";
 import { type EmpresaId, parseEmpresaId } from "../../src/dominio/empresa-id.ts";
 import type { DiaSemana } from "../../src/dominio/horarios.ts";
+import type { CampoCifrado, CifradorEmpresa } from "../../src/seguranca/cifra.ts";
 import { abrirApp, abrirDono, reiniciarDados, urlAppTeste } from "./banco.ts";
 
 /** Ferramentas dos testes da agenda (fatia 1.3a). Tudo que grava leva o ator, como a aplicação. */
@@ -66,8 +68,47 @@ export async function comoDonoAtor<T>(
   }
 }
 
+// ---------------------------------------------------------------------------------------------
+// Criptografia por campo (fatia 1.3c): agendamentos.cliente_nome, observacao e motivo_cancelamento
+// são bytea cifrado. O teste que insere direto no banco cifra com a MESMA chave da aplicação (o
+// cofre da aplicação, `obterCofre()`), para a camada TS conseguir ler o que o teste gravou.
+// ---------------------------------------------------------------------------------------------
+
+const cifradoresDeTeste = new Map<EmpresaId, CifradorEmpresa>();
+
+/**
+ * Obtém (e cria, se preciso) a chave da empresa no cofre da aplicação e guarda o cifrador no
+ * Map do teste, para `cifradoDeTeste` ser síncrono. Chame depois de a empresa existir no banco e
+ * ANTES de qualquer `comEmpresa`/transação do teste (regra do cofre).
+ */
+export async function prepararCifra(empresa: EmpresaId): Promise<CifradorEmpresa> {
+  const cifrador = await obterCofre().daEmpresa(empresa);
+  cifradoresDeTeste.set(empresa, cifrador);
+  return cifrador;
+}
+
+/** Cifra um texto para gravar direto no banco (a empresa precisa ter passado por `prepararCifra`). */
+export function cifradoDeTeste(empresa: EmpresaId, campo: CampoCifrado, texto: string): Buffer {
+  const cifrador = cifradoresDeTeste.get(empresa);
+  if (cifrador === undefined) {
+    throw new Error("empresa sem cifrador de teste: chame prepararCifra(empresa) antes");
+  }
+  return cifrador.cifrar(campo, texto);
+}
+
+/** Decifra um valor lido direto do banco (a empresa precisa ter passado por `prepararCifra`). */
+export function decifradoDeTeste(empresa: EmpresaId, campo: CampoCifrado, valor: Buffer): string {
+  const cifrador = cifradoresDeTeste.get(empresa);
+  if (cifrador === undefined) {
+    throw new Error("empresa sem cifrador de teste: chame prepararCifra(empresa) antes");
+  }
+  return cifrador.decifrar(campo, valor);
+}
+
 export interface OpcoesEmpresa {
   readonly nome?: string;
+  /** Não cria a chave da empresa (testes do primeiro uso do cofre). Padrão: cria. */
+  readonly semCifra?: boolean;
   readonly fuso?: string;
   readonly antecedenciaMin?: number;
   readonly semana?: SemanaTeste;
@@ -92,6 +133,9 @@ export async function semearEmpresa(a: Ambiente, o: OpcoesEmpresa = {}): Promise
       }
     }
   });
+  if (o.semCifra !== true) {
+    await prepararCifra(id);
+  }
   return id;
 }
 
@@ -179,6 +223,7 @@ export const SQL_INSERIR_AGENDAMENTO = `
   VALUES ($1, $2, $3, tstzrange($4::timestamptz, $5::timestamptz, '[)'), $6, $7, $8)
   RETURNING id`;
 
+/** Valores do INSERT acima, com nome e observação já cifrados (síncrono: usa o Map do teste). */
 export function valoresAgendamento(l: LinhaAgendamento): unknown[] {
   return [
     l.empresa,
@@ -186,8 +231,10 @@ export function valoresAgendamento(l: LinhaAgendamento): unknown[] {
     l.servico,
     l.inicio,
     l.fim,
-    l.cliente ?? "Cliente Teste",
-    l.observacao ?? null,
+    cifradoDeTeste(l.empresa, "agendamentos.cliente_nome", l.cliente ?? "Cliente Teste"),
+    l.observacao == null
+      ? null
+      : cifradoDeTeste(l.empresa, "agendamentos.observacao", l.observacao),
     l.preco ?? 5000,
   ];
 }

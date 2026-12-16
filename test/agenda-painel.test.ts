@@ -18,6 +18,7 @@ import {
   inserirAgendamento,
   inserirBloqueio,
   paresSobrepostos,
+  prepararCifra,
   semearEmpresa,
   semearProfissional,
   semearServico,
@@ -91,15 +92,34 @@ interface LinhaAg {
   motivo_cancelamento: string | null;
 }
 
+interface LinhaAgCifrada
+  extends Omit<LinhaAg, "cliente_nome" | "observacao" | "motivo_cancelamento"> {
+  cliente_nome: Buffer;
+  observacao: Buffer | null;
+  motivo_cancelamento: Buffer | null;
+}
+
+/** As linhas como dono, com nome, observação e motivo DECIFRADOS (no banco ficam cifrados). */
 async function agendamentosNoBanco(empresa: EmpresaId): Promise<LinhaAg[]> {
-  return comoDono(a.dono, empresa, async (c) => {
-    const r = await c.query<LinhaAg>(
+  const cifrador = await prepararCifra(empresa);
+  const linhas = await comoDono(a.dono, empresa, async (c) => {
+    const r = await c.query<LinhaAgCifrada>(
       `SELECT id, status, cliente_nome, observacao, profissional_id, lower(periodo) AS inicio,
               upper(periodo) AS fim, preco_centavos, remarcado_de_id, motivo_cancelamento
          FROM public.agendamentos ORDER BY lower(periodo), criado_em`,
     );
     return r.rows;
   });
+  return linhas.map((l) => ({
+    ...l,
+    cliente_nome: cifrador.decifrar("agendamentos.cliente_nome", l.cliente_nome),
+    observacao:
+      l.observacao === null ? null : cifrador.decifrar("agendamentos.observacao", l.observacao),
+    motivo_cancelamento:
+      l.motivo_cancelamento === null
+        ? null
+        : cifrador.decifrar("agendamentos.motivo_cancelamento", l.motivo_cancelamento),
+  }));
 }
 
 async function auditoriaAgenda(empresa: EmpresaId, tabela: string) {

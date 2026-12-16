@@ -8,6 +8,7 @@ import {
   type Ambiente,
   abrirAmbiente,
   comoDonoAtor,
+  decifradoDeTeste,
   diaDeHoje,
   fecharAmbiente,
   inserirAgendamento,
@@ -212,15 +213,34 @@ async function marcadoresNoBanco(m: Mundo): Promise<Set<string>> {
              UNION ALL SELECT nome FROM public.servicos
              UNION ALL SELECT nome FROM public.profissionais
              UNION ALL SELECT titulo FROM public.bloqueios
-             UNION ALL SELECT descricao FROM public.bloqueios
-             UNION ALL SELECT cliente_nome FROM public.agendamentos
-             UNION ALL SELECT observacao FROM public.agendamentos
-             UNION ALL SELECT motivo_cancelamento FROM public.agendamentos) x
+             UNION ALL SELECT descricao FROM public.bloqueios) x
             WHERE x.t = $1 LIMIT 1`,
           [marcador],
         );
         if (rowCount) {
           achados.add(marcador);
+        }
+      }
+      // Cliente, observação e motivo ficam cifrados (bytea): lidos à parte e decifrados.
+      const { rows } = await c.query<{
+        cliente_nome: Buffer;
+        observacao: Buffer | null;
+        motivo_cancelamento: Buffer | null;
+      }>("SELECT cliente_nome, observacao, motivo_cancelamento FROM public.agendamentos");
+      for (const l of rows) {
+        const textos = [
+          decifradoDeTeste(empresa, "agendamentos.cliente_nome", l.cliente_nome),
+          l.observacao === null
+            ? null
+            : decifradoDeTeste(empresa, "agendamentos.observacao", l.observacao),
+          l.motivo_cancelamento === null
+            ? null
+            : decifradoDeTeste(empresa, "agendamentos.motivo_cancelamento", l.motivo_cancelamento),
+        ];
+        for (const t of textos) {
+          if (t !== null && MARCADORES.includes(t)) {
+            achados.add(t);
+          }
         }
       }
     });

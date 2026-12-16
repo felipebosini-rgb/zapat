@@ -20,7 +20,10 @@ import {
 import type { ContaId } from "../dominio/conta-id.ts";
 import type { EmpresaId } from "../dominio/empresa-id.ts";
 import { lerUuid } from "../dominio/uuid.ts";
+import { ErroCifra } from "../seguranca/cifra.ts";
+import { type CampoCifrado, type CifradorEmpresa, obterCofre } from "./chaves.ts";
 import { comEmpresa, type Transacao } from "./com-empresa.ts";
+import { ErroEmpresaInexistente } from "./plataforma.ts";
 
 /**
  * Agenda: profissionais, agendamentos e compromissos pessoais (bloqueios). Tudo dentro de
@@ -32,6 +35,12 @@ import { comEmpresa, type Transacao } from "./com-empresa.ts";
  *    imutabilidade e "nada se apaga" (R10);
  *  - aqui, na mesma transação e depois das travas: serviço ativo, profissional faz o serviço,
  *    antecedência, passado e horizonte de 180 dias (dependem de "agora").
+ *
+ * Criptografia por campo (fatia 1.3c): `cliente_nome`, `observacao` e `motivo_cancelamento` são
+ * guardados cifrados (bytea). O cifrador da empresa vem do cofre (`chaves.ts`) e é obtido ANTES de
+ * `comEmpresa`, nunca dentro (veja a regra de uso lá). A validação de conteúdo continua aqui, no
+ * backend, antes de cifrar; o banco só confere o formato. Remarcar copia os bytes sem decifrar.
+ * Dado que não decifra: `ErroAgenda("dado_ilegivel")`, com a causa (sem texto) só em `cause`.
  *
  * Ordem fixa das travas (evita deadlock): empresa, profissional de destino, linha do agendamento.
  * Erros viram resultados tipados; erro inesperado vira `ErroAgenda` (a causa original, com o
@@ -59,6 +68,34 @@ function lerErroPg(erro: unknown): ErroPg {
 }
 
 const RESTRICAO_SEM_SOBREPOSICAO = "agendamentos_sem_sobreposicao";
+
+/**
+ * O cifrador da empresa, pelo cofre. Chame ANTES de `comEmpresa`, nunca dentro. Empresa que não
+ * existe: `null` (o chamador devolve o mesmo resultado de "não encontrado" de antes). Qualquer
+ * outra falha do cofre vira `ErroAgenda("erro_interno")`.
+ */
+async function cifradorDaEmpresa(empresaId: EmpresaId): Promise<CifradorEmpresa | null> {
+  try {
+    return await obterCofre().daEmpresa(empresaId);
+  } catch (erro) {
+    if (erro instanceof ErroEmpresaInexistente) {
+      return null;
+    }
+    throw new ErroAgenda("erro_interno", { cause: erro });
+  }
+}
+
+/** Decifra um campo da linha; falha de autenticação ou formato vira `dado_ilegivel`. */
+function decifrarCampo(cifrador: CifradorEmpresa, campo: CampoCifrado, valor: Buffer): string {
+  try {
+    return cifrador.decifrar(campo, valor);
+  } catch (erro) {
+    if (erro instanceof ErroCifra) {
+      throw new ErroAgenda("dado_ilegivel", { cause: erro });
+    }
+    throw erro;
+  }
+}
 
 // ---------------------------------------------------------------------------------------------
 // Tipos
@@ -646,6 +683,16 @@ export async function marcar(
   }
   const inicio = dados.inicio;
 
+  // Antes de comEmpresa, nunca dentro: o cofre usa o pool em autocommit (veja chaves.ts). A chave
+  // fica gravada mesmo se a marcação for recusada.
+  const cifrador = await cifradorDaEmpresa(empresaId);
+  if (cifrador === null) {
+    return recusa("dados_invalidos");
+  }
+  const nomeCifrado = cifrador.cifrar("agendamentos.cliente_nome", clienteNome);
+  const observacaoCifrada =
+    observacao === null ? null : cifrador.cifrar("agendamentos.observacao", observacao);
+
   try {
     return await comEmpresa(
       empresaId,
@@ -707,8 +754,8 @@ export async function marcar(
             servicoId,
             inicio,
             fim,
-            clienteNome,
-            observacao,
+            nomeCifrado,
+            observacaoCifrada,
             servico.preco_centavos,
           ],
         );
@@ -741,12 +788,13 @@ interface LinhaAgendamento {
   inicio: Date;
   fim: Date;
   status: StatusAgendamento;
-  cliente_nome: string;
-  observacao: string | null;
+  /** Bytes cifrados (veja `paraAgendamento`). */
+  cliente_nome: Buffer;
+  observacao: Buffer | null;
   preco_centavos: number;
   remarcado_de_id: string | null;
   encerrado_em: Date | null;
-  motivo_cancelamento: string | null;
+  motivo_cancelamento: Buffer | null;
 }
 
 const SELECT_AGENDAMENTO = `
@@ -757,7 +805,8 @@ const SELECT_AGENDAMENTO = `
     JOIN public.profissionais p ON p.empresa_id = a.empresa_id AND p.id = a.profissional_id
     JOIN public.servicos s ON s.empresa_id = a.empresa_id AND s.id = a.servico_id`;
 
-function paraAgendamento(l: LinhaAgendamento): Agendamento {
+/** Decifra os 3 campos cifrados da linha. Falha: `ErroAgenda("dado_ilegivel")`. */
+function paraAgendamento(l: LinhaAgendamento, cifrador: CifradorEmpresa): Agendamento {
   return {
     id: l.id,
     profissionalId: l.profissional_id,
@@ -767,12 +816,18 @@ function paraAgendamento(l: LinhaAgendamento): Agendamento {
     inicio: l.inicio,
     fim: l.fim,
     status: l.status,
-    clienteNome: l.cliente_nome,
-    observacao: l.observacao,
+    clienteNome: decifrarCampo(cifrador, "agendamentos.cliente_nome", l.cliente_nome),
+    observacao:
+      l.observacao === null
+        ? null
+        : decifrarCampo(cifrador, "agendamentos.observacao", l.observacao),
     precoCentavos: l.preco_centavos,
     remarcadoDeId: l.remarcado_de_id,
     encerradoEm: l.encerrado_em,
-    motivoCancelamento: l.motivo_cancelamento,
+    motivoCancelamento:
+      l.motivo_cancelamento === null
+        ? null
+        : decifrarCampo(cifrador, "agendamentos.motivo_cancelamento", l.motivo_cancelamento),
   };
 }
 
@@ -837,8 +892,9 @@ export async function remarcar(
         const profissional = prof.rows[0];
         const { rows } = await tx.query<{
           servico_id: string;
-          cliente_nome: string;
-          observacao: string | null;
+          // Bytes cifrados, copiados como estão para o agendamento novo (nada é decifrado aqui).
+          cliente_nome: Buffer;
+          observacao: Buffer | null;
           preco_centavos: number;
           profissional_id: string;
           status: string;
@@ -949,6 +1005,15 @@ export async function cancelar(
   if (motivoTexto === undefined) {
     return "dados_invalidos";
   }
+  // Antes de comEmpresa, nunca dentro (veja chaves.ts). Sem motivo não há o que cifrar.
+  let motivoCifrado: Buffer | null = null;
+  if (motivoTexto !== null) {
+    const cifrador = await cifradorDaEmpresa(empresaId);
+    if (cifrador === null) {
+      return "nao_encontrado";
+    }
+    motivoCifrado = cifrador.cifrar("agendamentos.motivo_cancelamento", motivoTexto);
+  }
   try {
     return await comEmpresa(
       empresaId,
@@ -972,7 +1037,7 @@ export async function cancelar(
         const r = await tx.query(
           `UPDATE public.agendamentos SET status = 'cancelado', motivo_cancelamento = $2
             WHERE id = $1 AND status = 'confirmado'`,
-          [uuid, motivoTexto],
+          [uuid, motivoCifrado],
         );
         return r.rowCount ? ("ok" as const) : ("ja_alterado" as const);
       },
@@ -994,13 +1059,17 @@ export async function lerAgendamento(
   if (uuid === null) {
     return null;
   }
-  return comEmpresa(empresaId, async (tx) => {
+  const cifrador = await cifradorDaEmpresa(empresaId);
+  if (cifrador === null) {
+    return null;
+  }
+  const linha = await comEmpresa(empresaId, async (tx) => {
     const { rows } = await tx.query<LinhaAgendamento>(`${SELECT_AGENDAMENTO} WHERE a.id = $1`, [
       uuid,
     ]);
-    const l = rows[0];
-    return l ? paraAgendamento(l) : null;
+    return rows[0] ?? null;
   });
+  return linha ? paraAgendamento(linha, cifrador) : null;
 }
 
 /** Detalhe e histórico (da auditoria) de um agendamento. Id de outra empresa: null (RLS). */
@@ -1012,7 +1081,11 @@ export async function detalheAgendamento(
   if (uuid === null) {
     return null;
   }
-  return comEmpresa(empresaId, async (tx) => {
+  const cifrador = await cifradorDaEmpresa(empresaId);
+  if (cifrador === null) {
+    return null;
+  }
+  const lido = await comEmpresa(empresaId, async (tx) => {
     const { rows } = await tx.query<LinhaAgendamento>(`${SELECT_AGENDAMENTO} WHERE a.id = $1`, [
       uuid,
     ]);
@@ -1039,8 +1112,7 @@ export async function detalheAgendamento(
       [uuid],
     );
     return {
-      agendamento: paraAgendamento(l),
-      remarcadoDeId: l.remarcado_de_id,
+      linha: l,
       remarcadoParaId: proximo.rows[0]?.id ?? null,
       historico: hist.rows.map((h) => ({
         acao: h.acao,
@@ -1051,6 +1123,15 @@ export async function detalheAgendamento(
       })),
     };
   });
+  if (lido === null) {
+    return null;
+  }
+  return {
+    agendamento: paraAgendamento(lido.linha, cifrador),
+    remarcadoDeId: lido.linha.remarcado_de_id,
+    remarcadoParaId: lido.remarcadoParaId,
+    historico: lido.historico,
+  };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1196,7 +1277,11 @@ export async function agendaDoDia(
   const janela = `(SELECT tstzrange(($1::date)::timestamp AT TIME ZONE e.fuso_horario,
                                     (($1::date) + 1)::timestamp AT TIME ZONE e.fuso_horario, '[)')
                     FROM public.empresas e WHERE e.id = $2)`;
-  return comEmpresa(empresaId, async (tx) => {
+  const cifrador = await cifradorDaEmpresa(empresaId);
+  if (cifrador === null) {
+    return { agendamentos: [], bloqueios: [] };
+  }
+  const lido = await comEmpresa(empresaId, async (tx) => {
     const ag = await tx.query<LinhaAgendamento>(
       `${SELECT_AGENDAMENTO}
         WHERE a.periodo && ${janela}
@@ -1224,7 +1309,7 @@ export async function agendaDoDia(
       [dia, empresaId, profissional],
     );
     return {
-      agendamentos: ag.rows.map(paraAgendamento),
+      linhas: ag.rows,
       bloqueios: bl.rows.map((b) => ({
         id: b.id,
         profissionalId: b.profissional_id,
@@ -1236,6 +1321,11 @@ export async function agendaDoDia(
       })),
     };
   });
+  // Decifra fora da transação: uma linha ilegível não derruba (nem destrói) a conexão.
+  return {
+    agendamentos: lido.linhas.map((l) => paraAgendamento(l, cifrador)),
+    bloqueios: lido.bloqueios,
+  };
 }
 
 // ---------------------------------------------------------------------------------------------

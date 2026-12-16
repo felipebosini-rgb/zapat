@@ -15,6 +15,7 @@ import {
   abrirAmbiente,
   type Cenario,
   cenarioBasico,
+  cifradoDeTeste,
   comoDonoAtor,
   contarAgendamentos,
   erroDe,
@@ -492,12 +493,27 @@ describe("R10: remarcar encerra a linha antiga e cria outra ligada a ela", () =>
         tx.query("UPDATE public.agendamentos SET status = 'remarcado' WHERE id = $1", [remarcado]),
       { atorId: a.ator },
     );
-    const filho = (
+    // Sem `cliente`, o filho copia os bytes cifrados do nome da origem (como `remarcar` faz); com
+    // `cliente`, grava outro nome cifrado (nonce novo, bytes diferentes: o trigger recusa).
+    const nomeDe = async (origem: string, cliente: string | undefined): Promise<Buffer> => {
+      if (cliente !== undefined) {
+        return cifradoDeTeste(c.empresa, "agendamentos.cliente_nome", cliente);
+      }
+      return comoDonoAtor(a.dono, c.empresa, a.ator, async (d) => {
+        const r = await d.query<{ cliente_nome: Buffer }>(
+          "SELECT cliente_nome FROM public.agendamentos WHERE id = $1",
+          [origem],
+        );
+        return r.rows[0]?.cliente_nome ?? Buffer.alloc(0);
+      });
+    };
+    const filho = async (
       origem: string,
       ini: string,
       extra: { preco?: number; cliente?: string; fim?: string } = {},
-    ) =>
-      a.comEmpresa(
+    ) => {
+      const nome = await nomeDe(origem, extra.cliente);
+      return a.comEmpresa(
         c.empresa,
         (tx) =>
           tx.query(
@@ -510,13 +526,14 @@ describe("R10: remarcar encerra a linha antiga e cria outra ligada a ela", () =>
               c.servico,
               sp(D, ini),
               sp(D, extra.fim ?? addMin(ini, 30)),
-              extra.cliente ?? "Maria",
+              nome,
               extra.preco ?? 5000,
               origem,
             ],
           ),
         { atorId: a.ator },
       );
+    };
     const addMin = (hora: string, m: number) => {
       const t = Number(hora.slice(0, 2)) * 60 + Number(hora.slice(3)) + m;
       return `${String(Math.floor(t / 60)).padStart(2, "0")}:${String(t % 60).padStart(2, "0")}`;
@@ -543,8 +560,15 @@ describe("R10: sem ator, nada grava", () => {
       a.comEmpresa(c.empresa, (tx) =>
         tx.query(
           `INSERT INTO public.agendamentos (empresa_id, profissional_id, servico_id, periodo, cliente_nome, preco_centavos)
-           VALUES ($1, $2, $3, tstzrange($4::timestamptz, $5::timestamptz), 'X', 0)`,
-          [c.empresa, c.profissional, c.servico, sp(D, "10:00"), sp(D, "10:30")],
+           VALUES ($1, $2, $3, tstzrange($4::timestamptz, $5::timestamptz), $6, 0)`,
+          [
+            c.empresa,
+            c.profissional,
+            c.servico,
+            sp(D, "10:00"),
+            sp(D, "10:30"),
+            cifradoDeTeste(c.empresa, "agendamentos.cliente_nome", "X"),
+          ],
         ),
       ),
     );
