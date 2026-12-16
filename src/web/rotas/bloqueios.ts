@@ -2,21 +2,21 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import {
   agendaDoDia,
   criarBloqueio,
-  diaDeHoje,
-  ehHoraLocal,
-  instanteLocal,
   lerProfissional,
   listarProfissionais,
   removerBloqueio,
 } from "../../db/agenda.ts";
 import { lerEmpresa } from "../../db/configuracao.ts";
+import { diaDeHoje, instanteLocal } from "../../db/disponibilidade.ts";
 import {
   DESCRICAO_BLOQUEIO_MAX,
+  ehHoraLocal,
   lerDia,
   lerTextoObrigatorio,
   lerTextoOpcional,
   TITULO_BLOQUEIO_MAX,
 } from "../../dominio/agenda.ts";
+import { temCaractereDeControle } from "../../dominio/texto.ts";
 import { lerUuid } from "../../dominio/uuid.ts";
 import { textoDoCorpo } from "../corpo.ts";
 import {
@@ -41,6 +41,8 @@ import {
   parametro,
   somarDias,
 } from "./agenda.ts";
+
+const SO_TEXTO = "Use só letras, números e pontuação.";
 
 const SUCESSOS = {
   criado: "Compromisso criado.",
@@ -202,11 +204,15 @@ ${botao("Criar compromisso")}`,
     }
     const titulo = lerTextoObrigatorio(valores.titulo, TITULO_BLOQUEIO_MAX);
     if (titulo === null) {
-      erros.titulo = `Informe o título, com até ${TITULO_BLOQUEIO_MAX} letras.`;
+      erros.titulo = temCaractereDeControle(valores.titulo)
+        ? SO_TEXTO
+        : `Informe o título, com até ${TITULO_BLOQUEIO_MAX} letras.`;
     }
-    const descricao = lerTextoOpcional(valores.descricao, DESCRICAO_BLOQUEIO_MAX);
+    const descricao = lerTextoOpcional(valores.descricao, DESCRICAO_BLOQUEIO_MAX, true);
     if (descricao === undefined) {
-      erros.descricao = `Use no máximo ${DESCRICAO_BLOQUEIO_MAX} letras.`;
+      erros.descricao = temCaractereDeControle(valores.descricao, true)
+        ? SO_TEXTO
+        : `Use no máximo ${DESCRICAO_BLOQUEIO_MAX} letras.`;
     }
     const diaInteiro = valores.dia_inteiro === "1";
     if (!diaInteiro) {

@@ -148,7 +148,7 @@ Antecedência mínima, passado e horizonte de 180 dias dependem de "agora"; "o p
 - **Regras para a 1.3b (link público):**
   1. nunca expor `p_ignorar` vindo do usuário (`horarios_livres`, `ocupacao`, `motivo_fora_da_agenda`): ele serve só para a remarcação interna, e do lado de fora revelaria quem ocupa o horário;
   2. nunca expor `motivo_fora_da_agenda` (separa "compromisso pessoal" de "ocupado", o que vaza R12);
-  3. nunca importar `src/db/agenda.ts` no código do link público: lá só entram as funções de `src/db/disponibilidade.ts`.
+  3. nunca importar `src/db/agenda.ts` no código do link público: lá só entram as funções de `src/db/disponibilidade.ts` (que também guarda `diaDeHoje`, `instanteLocal` e `agoraDoBanco`; a função pura `ehHoraLocal` fica em `src/dominio/agenda.ts`).
 - **Remarcar com o mesmo profissional que deixou de fazer o serviço é permitido** (só trocar de profissional exige que o novo faça o serviço). Revisar com o Felipe.
 - **Compromisso de dia inteiro não se move quando o fuso muda:** o período é guardado em instantes; ao trocar o fuso da empresa (só possível sem agendamento futuro ativo) um compromisso "o dia todo" continua cobrindo os mesmos instantes, que passam a ser outras horas locais.
 

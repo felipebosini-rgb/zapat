@@ -5,7 +5,6 @@ import {
   agendaDoDia,
   cancelar,
   detalheAgendamento,
-  diaDeHoje,
   type EventoHistorico,
   lerAgendamento,
   lerProfissional,
@@ -21,7 +20,7 @@ import {
   listarServicos,
   salvarAntecedencia,
 } from "../../db/configuracao.ts";
-import { horariosLivres } from "../../db/disponibilidade.ts";
+import { agoraDoBanco, diaDeHoje, horariosLivres } from "../../db/disponibilidade.ts";
 import {
   CLIENTE_NOME_MAX,
   HORIZONTE_DIAS,
@@ -33,6 +32,7 @@ import {
   OBSERVACAO_MAX,
 } from "../../dominio/agenda.ts";
 import { formatarReais } from "../../dominio/dinheiro.ts";
+import { temCaractereDeControle } from "../../dominio/texto.ts";
 import { lerUuid } from "../../dominio/uuid.ts";
 import { textoDoCorpo } from "../corpo.ts";
 import {
@@ -209,6 +209,8 @@ export function comQuery(caminho: string, campos: Record<string, string | undefi
 // Textos
 // ---------------------------------------------------------------------------------------------
 
+const SO_TEXTO = "Use só letras, números e pontuação.";
+
 const SUCESSOS = {
   marcado: "Horário marcado.",
   remarcado: "Horário remarcado. O horário antigo ficou guardado como remarcado.",
@@ -374,7 +376,7 @@ ${campoSelecao({ nome: "profissional", rotulo: "Profissional", obrigatorio: fals
 ${caixaSimples({ nome: "cancelados", valor: "1", texto: "Mostrar também os cancelados e remarcados", marcada: encerrados })}
 ${botao("Ver este dia", "linha")}
 </form>
-<p class="pn-links"><a class="ax-botao" href="${comQuery("/painel/agenda/novo", { data: dia, profissional: filtro ?? undefined })}">Marcar horário</a><a href="/painel/bloqueios?data=${dia}">Compromissos pessoais</a><a href="/painel/agenda/regras">Regras da agenda</a></p>
+<p class="pn-links"><a class="ax-botao" href="${comQuery("/painel/agenda/novo", { data: dia, profissional: filtro ?? undefined })}">Marcar horário</a><a href="${comQuery("/painel/bloqueios", { data: dia })}">Compromissos pessoais</a><a href="/painel/agenda/regras">Regras da agenda</a></p>
 </section>
 ${
   profissionais.filter((p) => p.ativo).length === 0
@@ -408,7 +410,7 @@ ${itens.map((i) =>
   i.a
     ? html`<tr><td class="pn-hora">${descreverPeriodo(i.a.inicio, i.a.fim, fuso, dia)}</td><td>${i.a.clienteNome} <span class="ax-nota">${i.a.servicoNome}</span></td><td>${selo(i.a.status)}</td><td><a href="/painel/agenda/${i.a.id}">Ver</a></td></tr>`
     : i.b
-      ? html`<tr><td class="pn-hora">${descreverPeriodo(i.b.inicio, i.b.fim, fuso, dia)}</td><td>Compromisso: ${i.b.titulo}</td><td><span class="ax-selo vazado">Compromisso</span></td><td><a href="/painel/bloqueios?data=${dia}">Ver</a></td></tr>`
+      ? html`<tr><td class="pn-hora">${descreverPeriodo(i.b.inicio, i.b.fim, fuso, dia)}</td><td>Compromisso: ${i.b.titulo}</td><td><span class="ax-selo vazado">Compromisso</span></td><td><a href="${comQuery("/painel/bloqueios", { data: dia })}">Ver</a></td></tr>`
       : "",
 )}
 </tbody></table>`
@@ -575,11 +577,15 @@ ${campoAreaTexto({ nome: "observacao", rotulo: "Observação (se quiser)", valor
     }
     const cliente = lerTextoObrigatorio(valores.cliente, CLIENTE_NOME_MAX);
     if (cliente === null) {
-      erros.cliente = "Informe o nome do cliente.";
+      erros.cliente = temCaractereDeControle(valores.cliente ?? "")
+        ? SO_TEXTO
+        : "Informe o nome do cliente.";
     }
-    const observacao = lerTextoOpcional(valores.observacao, OBSERVACAO_MAX);
+    const observacao = lerTextoOpcional(valores.observacao, OBSERVACAO_MAX, true);
     if (observacao === undefined) {
-      erros.observacao = `Use no máximo ${OBSERVACAO_MAX} letras.`;
+      erros.observacao = temCaractereDeControle(valores.observacao ?? "", true)
+        ? SO_TEXTO
+        : `Use no máximo ${OBSERVACAO_MAX} letras.`;
     }
     if (inicio === null || cliente === null || observacao === undefined) {
       return paginaNovo(req, reply, { status: 400, valores, erros });
@@ -705,7 +711,9 @@ ${botao("Salvar")}`,
     const sessao = sessaoDaRequisicao(req);
     const a = detalhe.agendamento;
     const ok = parametro(req, "ok");
-    const podeAlterar = a.status === "confirmado" && a.inicio.getTime() > Date.now();
+    // Relógio do PostgreSQL (o mesmo que o POST usa), não o do processo.
+    const podeAlterar =
+      a.status === "confirmado" && a.inicio.getTime() > (await agoraDoBanco(empresaId)).getTime();
     return entregar(req, reply, {
       titulo: "Horário marcado",
       conteudo: () => html`${ehChaveSucesso(ok) ? avisoOk(SUCESSOS[ok]) : ""}
@@ -809,7 +817,9 @@ ${botao("Sim, cancelar o horário")}`,
       case "dados_invalidos":
         return paginaCancelar(req, reply, a, {
           status: 400,
-          erro: `Use no máximo ${MOTIVO_CANCELAMENTO_MAX} letras.`,
+          erro: temCaractereDeControle(motivo, true)
+            ? SO_TEXTO
+            : `Use no máximo ${MOTIVO_CANCELAMENTO_MAX} letras.`,
           motivo,
         });
       default: {

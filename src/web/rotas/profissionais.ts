@@ -2,9 +2,8 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import {
   contarAgendamentosFuturos,
   criarProfissional,
-  definirServicosDoProfissional,
   desativarProfissional,
-  editarProfissional,
+  editarProfissionalComServicos,
   lerProfissional,
   listarProfissionais,
   type Profissional,
@@ -12,6 +11,7 @@ import {
 } from "../../db/agenda.ts";
 import { listarServicos, type Servico } from "../../db/configuracao.ts";
 import { NOME_PROFISSIONAL_MAX } from "../../dominio/agenda.ts";
+import { temCaractereDeControle } from "../../dominio/texto.ts";
 import { lerUuid } from "../../dominio/uuid.ts";
 import { textoDoCorpo } from "../corpo.ts";
 import {
@@ -25,6 +25,8 @@ import {
 import { empresaDaConfiguracao, exigirConfigurador, sessaoDaRequisicao } from "../guardas.ts";
 import { type HtmlSeguro, html } from "../html.ts";
 import { entregarPagina, idDaUrl, paginaNaoEncontrada, parametro } from "./agenda.ts";
+
+const SO_TEXTO = "Use só letras, números e pontuação.";
 
 const SUCESSOS = {
   criado: "Profissional cadastrado.",
@@ -187,6 +189,14 @@ ${profissionais.map(
         erros: { servico: "Escolha só serviços da lista." },
       });
     }
+    if (temCaractereDeControle(nome)) {
+      return paginaNovo(req, reply, {
+        status: 400,
+        nome,
+        marcados: new Set(escolhidos),
+        erros: { nome: SO_TEXTO },
+      });
+    }
     const r = await criarProfissional(empresaId, sessaoDaRequisicao(req).contaId, {
       nome,
       servicoIds: ids as string[],
@@ -297,7 +307,18 @@ ${formulario({ acao: `/painel/profissionais/${p.id}/reativar`, csrf, filhos: bot
       });
     }
     const marcados = new Set(ids as string[]);
-    const r = await editarProfissional(empresaId, ator, id, { nome });
+    if (temCaractereDeControle(nome)) {
+      return paginaEdicao(req, reply, p, {
+        status: 400,
+        nome,
+        marcados,
+        erros: { nome: SO_TEXTO },
+      });
+    }
+    const r = await editarProfissionalComServicos(empresaId, ator, id, {
+      nome,
+      servicoIds: [...marcados],
+    });
     if (r === "nao_encontrado") {
       return semProfissional(reply);
     }
@@ -317,11 +338,7 @@ ${formulario({ acao: `/painel/profissionais/${p.id}/reativar`, csrf, filhos: bot
         erros: { nome: "Já existe outro profissional com este nome." },
       });
     }
-    const s = await definirServicosDoProfissional(empresaId, ator, id, [...marcados]);
-    if (s === "nao_encontrado") {
-      return semProfissional(reply);
-    }
-    if (s === "servico_inexistente") {
+    if (r === "servico_inexistente") {
       return paginaEdicao(req, reply, p, {
         status: 400,
         nome,

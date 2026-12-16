@@ -957,3 +957,61 @@ describe("G5: regras da agenda", () => {
     expect(aud.at(-1)?.ator_id).toBe(contaDono);
   });
 });
+
+describe("G6: texto com caractere de controle e horário fora da grade", () => {
+  it("%00 no cliente, na observação e no motivo dá 400 com mensagem de campo e nada é gravado", async () => {
+    const dia = diaDeHoje(3);
+    const s = await comoDonoA();
+    const base = {
+      profissional: juA,
+      servico: corteA,
+      data: dia,
+      inicio: sp(dia, "10:00").toISOString(),
+      cliente: "Maria",
+      observacao: "",
+    };
+    const cliente = await postarLogado(s, "/painel/agenda/novo", {
+      ...base,
+      cliente: "Ma\u0000ria",
+    });
+    expect(cliente.statusCode).toBe(400);
+    expect(cliente.body).toContain("Use só letras, números e pontuação.");
+    const obs = await postarLogado(s, "/painel/agenda/novo", { ...base, observacao: "a\u0000b" });
+    expect(obs.statusCode).toBe(400);
+    expect(obs.body).toContain("Use só letras, números e pontuação.");
+    expect(await agendamentosNoBanco(empA)).toEqual([]);
+    // Quebra de linha na observação continua valendo.
+    const ok = await postarLogado(s, "/painel/agenda/novo", {
+      ...base,
+      observacao: "linha 1\nlinha 2",
+    });
+    expect(ok.statusCode).toBe(303);
+    const [linha] = await agendamentosNoBanco(empA);
+    expect(linha?.status).toBe("confirmado");
+    const id = /\/painel\/agenda\/([0-9a-f-]{36})\?ok=marcado/.exec(
+      String(ok.headers.location),
+    )?.[1];
+    const motivo = await postarLogado(s, `/painel/agenda/${id}/cancelar`, { motivo: "x\u0000y" });
+    expect(motivo.statusCode).toBe(400);
+    expect(motivo.body).toContain("Use só letras, números e pontuação.");
+    const [depois] = await agendamentosNoBanco(empA);
+    expect(depois?.status).toBe("confirmado");
+    expect(depois?.motivo_cancelamento).toBeNull();
+  });
+
+  it("documenta: horário fora da grade de 15 min (10:07), dentro do funcionamento, é aceito num POST manual", async () => {
+    const dia = diaDeHoje(3);
+    const s = await comoDonoA();
+    const r = await postarLogado(s, "/painel/agenda/novo", {
+      profissional: juA,
+      servico: corteA,
+      data: dia,
+      inicio: sp(dia, "10:07").toISOString(),
+      cliente: "Maria",
+    });
+    expect(r.statusCode).toBe(303);
+    const linhas = await agendamentosNoBanco(empA);
+    expect(linhas).toHaveLength(1);
+    expect(linhas[0]?.inicio.toISOString()).toBe(sp(dia, "10:07").toISOString());
+  });
+});

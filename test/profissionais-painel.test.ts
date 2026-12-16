@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { editarProfissionalComServicos } from "../src/db/agenda.ts";
 import { criarComEmpresa } from "../src/db/com-empresa.ts";
 import type { ContaId } from "../src/dominio/conta-id.ts";
 import { parseContaId } from "../src/dominio/conta-id.ts";
@@ -149,6 +150,22 @@ describe("P1: acesso", () => {
     const r = await postarForm(s, "/painel/profissionais/novo", { nome: "Sem csrf" });
     expect(r.statusCode).toBe(403);
     expect(await profissionaisNoBanco(empA)).toEqual([]);
+  });
+
+  it("POST sem _csrf é recusado também em editar, desativar e reativar; nada muda", async () => {
+    const prof = await semearProfissional(ag, empA, { nome: "Ju", servicos: [corteA] });
+    const inativa = await semearProfissional(ag, empA, { nome: "Lia", ativo: false });
+    const s = await comoDonoA();
+    const antes = JSON.stringify(await profissionaisNoBanco(empA));
+    for (const [url, corpo] of [
+      [`/painel/profissionais/${prof}`, { nome: "Renomeada", servico: barbaA }],
+      [`/painel/profissionais/${prof}/desativar`, {}],
+      [`/painel/profissionais/${inativa}/reativar`, {}],
+    ] as const) {
+      const r = await postarForm(s, url, { ...corpo });
+      expect(r.statusCode, url).toBe(403);
+    }
+    expect(JSON.stringify(await profissionaisNoBanco(empA))).toBe(antes);
   });
 });
 
@@ -321,5 +338,48 @@ describe("P3: isolamento e escape", () => {
       expect(tela.body).not.toContain("<b>negrito");
       expect(tela.body).not.toMatch(/\son[a-z]+=/i);
     }
+  });
+});
+
+describe("P4: texto inválido e edição atômica", () => {
+  it("%00 no nome dá 400 com mensagem de campo, na criação e na edição; nada é gravado", async () => {
+    const prof = await semearProfissional(ag, empA, { nome: "Ju", servicos: [corteA] });
+    const s = await comoDonoA();
+    const antes = JSON.stringify(await profissionaisNoBanco(empA));
+    const novo = await postarLogado(s, "/painel/profissionais/novo", { nome: "Ana\u0000" });
+    expect(novo.statusCode).toBe(400);
+    expect(novo.body).toContain("Use só letras, números e pontuação.");
+    const edicao = await postarLogado(s, `/painel/profissionais/${prof}`, {
+      nome: "Ju\u0000",
+      servico: barbaA,
+    });
+    expect(edicao.statusCode).toBe(400);
+    expect(edicao.body).toContain("Use só letras, números e pontuação.");
+    expect(JSON.stringify(await profissionaisNoBanco(empA))).toBe(antes);
+  });
+
+  it("serviços inválidos na edição: o nome não muda (uma transação só)", async () => {
+    const prof = await semearProfissional(ag, empA, { nome: "Ju", servicos: [corteA] });
+    const servicoB = await semearServico(ag, empB, { nome: "Alinhamento B" });
+    const s = await comoDonoA();
+    const antes = JSON.stringify(await profissionaisNoBanco(empA));
+    const r = await postarLogado(s, `/painel/profissionais/${prof}`, {
+      nome: "Renomeada",
+      servico: servicoB,
+    });
+    expect(r.statusCode).toBe(400);
+    expect(JSON.stringify(await profissionaisNoBanco(empA))).toBe(antes);
+    // Direto na camada db, com um id bem formado que não é serviço da empresa.
+    const direto = await editarProfissionalComServicos(
+      empA,
+      parseContaId(contaDono) as ContaId,
+      prof,
+      {
+        nome: "Renomeada",
+        servicoIds: [servicoB],
+      },
+    );
+    expect(direto).toBe("servico_inexistente");
+    expect(JSON.stringify(await profissionaisNoBanco(empA))).toBe(antes);
   });
 });

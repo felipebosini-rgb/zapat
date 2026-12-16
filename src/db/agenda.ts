@@ -301,6 +301,73 @@ export async function editarProfissional(
 }
 
 /**
+ * Edita nome e serviços do profissional numa única transação: se qualquer parte for recusada,
+ * nada muda (o nome só é gravado depois de conferir nome repetido e serviços).
+ */
+export async function editarProfissionalComServicos(
+  empresaId: EmpresaId,
+  atorId: ContaId,
+  id: string,
+  dados: { readonly nome: string; readonly servicoIds: readonly string[] },
+): Promise<"ok" | "nao_encontrado" | "nome_invalido" | "nome_repetido" | "servico_inexistente"> {
+  const nome = lerTextoObrigatorio(dados.nome, NOME_PROFISSIONAL_MAX);
+  const uuid = lerUuid(id);
+  if (uuid === null) {
+    return "nao_encontrado";
+  }
+  if (nome === null) {
+    return "nome_invalido";
+  }
+  const lista = lerListaDeIds(dados.servicoIds);
+  if (lista === null) {
+    return "servico_inexistente";
+  }
+  try {
+    return await comEmpresa(
+      empresaId,
+      async (tx) => {
+        const trava = await tx.query(
+          "SELECT 1 FROM public.profissionais WHERE id = $1 FOR UPDATE",
+          [uuid],
+        );
+        if (!trava.rowCount) {
+          return "nao_encontrado" as const;
+        }
+        const repetido = await tx.query(
+          "SELECT 1 FROM public.profissionais WHERE lower(nome) = lower($1) AND id <> $2",
+          [nome, uuid],
+        );
+        if (repetido.rowCount) {
+          return "nome_repetido" as const;
+        }
+        if (!(await servicosExistem(tx, lista))) {
+          return "servico_inexistente" as const;
+        }
+        await tx.query("UPDATE public.profissionais SET nome = $1 WHERE id = $2", [nome, uuid]);
+        await tx.query(
+          `DELETE FROM public.profissionais_servicos
+            WHERE profissional_id = $1 AND NOT (servico_id = ANY($2::uuid[]))`,
+          [uuid, lista],
+        );
+        await tx.query(
+          `INSERT INTO public.profissionais_servicos (empresa_id, profissional_id, servico_id)
+           SELECT $1, $2, s FROM unnest($3::uuid[]) AS s
+           ON CONFLICT (empresa_id, profissional_id, servico_id) DO NOTHING`,
+          [empresaId, uuid, lista],
+        );
+        return "ok" as const;
+      },
+      { atorId },
+    );
+  } catch (erro) {
+    if (ehNomeRepetido(erro)) {
+      return "nome_repetido";
+    }
+    throw new ErroAgenda("erro_interno", { cause: erro });
+  }
+}
+
+/**
  * Desativa o profissional. Recusa se ele tiver agendamento ativo que ainda não terminou. A linha
  * do profissional é travada antes da conferência (mesma trava da marcação), então uma marcação
  * concorrente ou entra antes (e a conferência a vê) ou espera e leva "profissional_inativo".
@@ -567,7 +634,7 @@ export async function marcar(
   const profissionalId = lerUuid(dados.profissionalId);
   const servicoId = lerUuid(dados.servicoId);
   const clienteNome = lerTextoObrigatorio(dados.clienteNome, CLIENTE_NOME_MAX);
-  const observacao = lerTextoOpcional(dados.observacao, OBSERVACAO_MAX);
+  const observacao = lerTextoOpcional(dados.observacao, OBSERVACAO_MAX, true);
   if (
     profissionalId === null ||
     servicoId === null ||
@@ -875,7 +942,7 @@ export async function cancelar(
   opcoes: OpcoesAgenda = {},
 ): Promise<"ok" | "nao_encontrado" | "ja_alterado" | "ja_comecou" | "dados_invalidos"> {
   const uuid = lerUuid(agendamentoId);
-  const motivoTexto = lerTextoOpcional(motivo, MOTIVO_CANCELAMENTO_MAX);
+  const motivoTexto = lerTextoOpcional(motivo, MOTIVO_CANCELAMENTO_MAX, true);
   if (uuid === null) {
     return "nao_encontrado";
   }
@@ -1017,7 +1084,7 @@ export async function criarBloqueio(
 ): Promise<ResultadoBloqueio> {
   const profissionalId = lerUuid(dados.profissionalId);
   const titulo = lerTextoObrigatorio(dados.titulo, TITULO_BLOQUEIO_MAX);
-  const descricao = lerTextoOpcional(dados.descricao, DESCRICAO_BLOQUEIO_MAX);
+  const descricao = lerTextoOpcional(dados.descricao, DESCRICAO_BLOQUEIO_MAX, true);
   if (profissionalId === null || titulo === null || descricao === undefined) {
     return { ok: false, motivo: "dados_invalidos" };
   }
@@ -1174,48 +1241,6 @@ export async function agendaDoDia(
 // ---------------------------------------------------------------------------------------------
 // Apoio das telas do painel (só leitura; a conta de hora local acontece no PostgreSQL)
 // ---------------------------------------------------------------------------------------------
-
-/** Dia de hoje "AAAA-MM-DD" no fuso da empresa (relógio do banco). null = empresa inexistente. */
-export async function diaDeHoje(empresaId: EmpresaId): Promise<string | null> {
-  return comEmpresa(empresaId, async (tx) => {
-    const { rows } = await tx.query<{ dia: string }>(
-      `SELECT to_char((clock_timestamp() AT TIME ZONE fuso_horario)::date, 'YYYY-MM-DD') AS dia
-         FROM public.empresas WHERE id = $1`,
-      [empresaId],
-    );
-    return rows[0]?.dia ?? null;
-  });
-}
-
-const FORMATO_HORA = /^([01]\d|2[0-3]):[0-5]\d$/;
-
-/** Hora "HH:MM" válida? */
-export function ehHoraLocal(hora: unknown): hora is string {
-  return typeof hora === "string" && FORMATO_HORA.test(hora);
-}
-
-/**
- * Instante de uma hora local ("AAAA-MM-DD" e "HH:MM") no fuso da empresa, calculado no PostgreSQL.
- * null = dia ou hora inválidos, ou empresa inexistente.
- */
-export async function instanteLocal(
-  empresaId: EmpresaId,
-  dia: string,
-  hora: string,
-): Promise<Date | null> {
-  const d = lerDia(dia);
-  if (d === null || !ehHoraLocal(hora)) {
-    return null;
-  }
-  return comEmpresa(empresaId, async (tx) => {
-    const { rows } = await tx.query<{ instante: Date }>(
-      `SELECT (($1::date + $2::time) AT TIME ZONE fuso_horario) AS instante
-         FROM public.empresas WHERE id = $3`,
-      [d, hora, empresaId],
-    );
-    return rows[0]?.instante ?? null;
-  });
-}
 
 /**
  * Quantos agendamentos ativos que ainda não terminaram o profissional tem (os mesmos que impedem

@@ -2,6 +2,7 @@
  * Agenda: tipos, limites e validação do que não depende do banco. Nenhuma conversão entre hora
  * local e instante acontece aqui (isso é feito só no PostgreSQL, com o fuso da empresa).
  */
+import { temCaractereDeControle } from "./texto.ts";
 
 /** Antecedência mínima da empresa, em minutos (igual ao CHECK de public.empresas). */
 export const ANTECEDENCIA_MIN_PADRAO = 60;
@@ -70,17 +71,35 @@ export function lerDia(texto: unknown): string | null {
   return confere && ano >= 1900 && ano <= 2200 ? texto : null;
 }
 
-/** Texto obrigatório: sem espaços nas pontas, não vazio, até `max` caracteres. null = inválido. */
-export function lerTextoObrigatorio(valor: unknown, max: number): string | null {
+const FORMATO_HORA = /^([01]\d|2[0-3]):[0-5]\d$/;
+
+/** Hora "HH:MM" válida? */
+export function ehHoraLocal(hora: unknown): hora is string {
+  return typeof hora === "string" && FORMATO_HORA.test(hora);
+}
+
+/**
+ * Texto obrigatório: sem espaços nas pontas, não vazio, até `max` caracteres, sem caractere de
+ * controle (`multilinha` deixa passar a quebra de linha). null = inválido.
+ */
+export function lerTextoObrigatorio(
+  valor: unknown,
+  max: number,
+  multilinha = false,
+): string | null {
   if (typeof valor !== "string") {
     return null;
   }
   const t = valor.trim();
-  return t !== "" && t.length <= max ? t : null;
+  return t !== "" && t.length <= max && !temCaractereDeControle(t, multilinha) ? t : null;
 }
 
 /** Texto opcional: vazio vira null; `undefined` quando inválido (longo demais ou não é texto). */
-export function lerTextoOpcional(valor: unknown, max: number): string | null | undefined {
+export function lerTextoOpcional(
+  valor: unknown,
+  max: number,
+  multilinha = false,
+): string | null | undefined {
   if (valor === null || valor === undefined) {
     return null;
   }
@@ -91,7 +110,7 @@ export function lerTextoOpcional(valor: unknown, max: number): string | null | u
   if (t === "") {
     return null;
   }
-  return t.length <= max ? t : undefined;
+  return t.length <= max && !temCaractereDeControle(t, multilinha) ? t : undefined;
 }
 
 /** Instante válido, em minuto inteiro (segundos e milissegundos zerados)? */

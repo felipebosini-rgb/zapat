@@ -420,3 +420,95 @@ describe("B3: isolamento, escape e auditoria", () => {
     expect(todos[2]?.ator_id).toBe(adm);
   });
 });
+
+describe("B4: texto inválido", () => {
+  it("%00 no título e na descrição dá 400 com mensagem de campo; nada é gravado", async () => {
+    const dia = diaDeHoje(3);
+    const s = await comoDonoA();
+    const titulo = await postarLogado(
+      s,
+      "/painel/bloqueios/novo",
+      corpoNovo(dia, { titulo: "Den\u0000tista" }),
+    );
+    expect(titulo.statusCode).toBe(400);
+    expect(titulo.body).toContain("Use só letras, números e pontuação.");
+    const descricao = await postarLogado(
+      s,
+      "/painel/bloqueios/novo",
+      corpoNovo(dia, { descricao: "a\u0000b" }),
+    );
+    expect(descricao.statusCode).toBe(400);
+    expect(descricao.body).toContain("Use só letras, números e pontuação.");
+    expect(await bloqueiosNoBanco(empA)).toEqual([]);
+    // Quebra de linha na descrição continua valendo.
+    const ok = await postarLogado(
+      s,
+      "/painel/bloqueios/novo",
+      corpoNovo(dia, { descricao: "linha 1\nlinha 2" }),
+    );
+    expect(ok.statusCode).toBe(303);
+  });
+});
+
+describe("B5: horário de verão (America/New_York)", () => {
+  async function empresaNovaIorque() {
+    const emp = await semearEmpresa(ag, { nome: "Salon NY", fuso: "America/New_York" });
+    const prof = await semearProfissional(ag, emp, { nome: "Kim" });
+    await contaComSenha(a.dono, { email: "dono@ny.test", empresaId: emp, papel: "dono" });
+    return { emp, prof, s: await entrarComo("dono@ny.test") };
+  }
+
+  function linkDe(corpo: string, texto: "Próximo dia" | "Dia anterior"): string {
+    const m = new RegExp(`href="([^"]+)">${texto}</a>`).exec(corpo);
+    expect(m, texto).not.toBeNull();
+    return (m?.[1] ?? "").replaceAll("&amp;", "&");
+  }
+
+  it("dia inteiro dura 23 h na entrada do horário de verão e 25 h na saída", async () => {
+    const { emp, prof, s } = await empresaNovaIorque();
+    for (const dia of ["2027-03-14", "2027-11-07"]) {
+      const r = await postarLogado(s, "/painel/bloqueios/novo", {
+        profissional: prof,
+        data: dia,
+        dia_inteiro: "1",
+        inicio: "",
+        fim: "",
+        titulo: `Folga ${dia}`,
+        descricao: "",
+      });
+      expect(r.statusCode, dia).toBe(303);
+    }
+    const linhas = await bloqueiosNoBanco(emp);
+    expect(linhas.map((l) => (l.fim.getTime() - l.inicio.getTime()) / 3_600_000)).toEqual([23, 25]);
+    // Meia-noite local: 05:00 UTC antes da mudança de março (EST) e 04:00 UTC em novembro (EDT).
+    expect(linhas[0]?.inicio.toISOString()).toBe("2027-03-14T05:00:00.000Z");
+    expect(linhas[1]?.inicio.toISOString()).toBe("2027-11-07T04:00:00.000Z");
+  });
+
+  it("próximo dia e dia anterior atravessam as duas datas sem pular nem repetir dia", async () => {
+    const { s } = await empresaNovaIorque();
+    for (const rota of ["/painel/bloqueios", "/painel/agenda"]) {
+      for (const [inicio, esperado] of [
+        ["2027-03-13", ["2027-03-14", "2027-03-15"]],
+        ["2027-11-06", ["2027-11-07", "2027-11-08"]],
+      ] as const) {
+        let url = `${rota}?data=${inicio}`;
+        for (const dia of esperado) {
+          const tela = await obter(s, url);
+          expect(tela.statusCode, url).toBe(200);
+          url = linkDe(tela.body, "Próximo dia");
+          expect(url, rota).toContain(`data=${dia}`);
+        }
+        // E de volta.
+        const volta = [...esperado].reverse();
+        let atual = url;
+        for (const dia of [...volta.slice(1), inicio]) {
+          const tela = await obter(s, atual);
+          expect(tela.statusCode, atual).toBe(200);
+          atual = linkDe(tela.body, "Dia anterior");
+          expect(atual, rota).toContain(`data=${dia}`);
+        }
+      }
+    }
+  });
+});
