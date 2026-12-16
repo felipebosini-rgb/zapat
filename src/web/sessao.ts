@@ -19,6 +19,12 @@ export interface SessaoAtual {
   /** Empresa em que o administrador está atuando (plataforma.atuar_em_empresa). null se nenhuma. */
   readonly empresaAtuacaoId: EmpresaId | null;
   readonly expiraEm: Date;
+  /**
+   * Profissional da agenda a que a conta de funcionário está ligada (plataforma.contas.profissional_id).
+   * Ausente ou null = sem vínculo. A guarda `exigirProfissional` ainda confere, a cada requisição,
+   * se o profissional segue ativo.
+   */
+  readonly profissionalId?: string | null;
   /** SHA-256 do token do cookie (o que o banco guarda); usado para sair e para atuar em empresa. */
   readonly tokenHash: Buffer;
 }
@@ -46,6 +52,7 @@ export function buscarSessaoNoBanco(plataforma: Plataforma): BuscarSessao {
       empresaId: s.empresaId,
       empresaAtuacaoId: s.empresaAtuacaoId,
       expiraEm: s.expiraEm,
+      profissionalId: s.profissionalId,
     };
   };
 }

@@ -1,7 +1,6 @@
 import { ehHoraLocal, HORIZONTE_DIAS, lerDia, PASSO_PADRAO_MINUTOS } from "../dominio/agenda.ts";
-import type { EmpresaId } from "../dominio/empresa-id.ts";
 import { lerUuid } from "../dominio/uuid.ts";
-import { comEmpresa } from "./com-empresa.ts";
+import { type AlvoEmpresa, comEmpresa, empresaDoAlvo, profissionalDoAlvo } from "./com-empresa.ts";
 
 /**
  * Horários livres de um profissional num dia local. Só lê `app.horarios_livres` (que devolve
@@ -40,9 +39,10 @@ export interface ConsultaHorarios {
  * empresa), o profissional não existe ou está inativo, ou o serviço não vale.
  */
 export async function horariosLivres(
-  empresaId: EmpresaId,
+  alvo: AlvoEmpresa,
   consulta: ConsultaHorarios,
 ): Promise<HorarioLivre[]> {
+  const empresaId = empresaDoAlvo(alvo);
   const profissional = lerUuid(consulta.profissionalId);
   const dia = lerDia(consulta.dia);
   const servico = consulta.servicoId === undefined ? null : lerUuid(consulta.servicoId);
@@ -56,7 +56,12 @@ export async function horariosLivres(
   ) {
     return [];
   }
-  return comEmpresa(empresaId, async (tx) => {
+  // Com escopo de profissional, só a agenda dele tem horários (outro profissional: lista vazia).
+  const escopo = profissionalDoAlvo(alvo);
+  if (escopo !== null && escopo.toLowerCase() !== profissional) {
+    return [];
+  }
+  return comEmpresa(alvo, async (tx) => {
     let duracao = consulta.duracaoMin ?? null;
     if (servico !== null) {
       const { rows } = await tx.query<{ duracao_min: number }>(
@@ -102,16 +107,17 @@ export async function horariosLivres(
 // Mora aqui, e não em agenda.ts, para o link público poder usar sem importar a agenda interna.
 
 /** Instante de agora, pelo relógio do PostgreSQL (o mesmo das regras de antecedência e passado). */
-export async function agoraDoBanco(empresaId: EmpresaId): Promise<Date> {
-  return comEmpresa(empresaId, async (tx) => {
+export async function agoraDoBanco(alvo: AlvoEmpresa): Promise<Date> {
+  return comEmpresa(alvo, async (tx) => {
     const { rows } = await tx.query<{ agora: Date }>("SELECT clock_timestamp() AS agora");
     return rows[0]?.agora ?? new Date();
   });
 }
 
 /** Dia de hoje "AAAA-MM-DD" no fuso da empresa (relógio do banco). null = empresa inexistente. */
-export async function diaDeHoje(empresaId: EmpresaId): Promise<string | null> {
-  return comEmpresa(empresaId, async (tx) => {
+export async function diaDeHoje(alvo: AlvoEmpresa): Promise<string | null> {
+  const empresaId = empresaDoAlvo(alvo);
+  return comEmpresa(alvo, async (tx) => {
     const { rows } = await tx.query<{ dia: string }>(
       `SELECT to_char((clock_timestamp() AT TIME ZONE fuso_horario)::date, 'YYYY-MM-DD') AS dia
          FROM public.empresas WHERE id = $1`,
@@ -126,15 +132,16 @@ export async function diaDeHoje(empresaId: EmpresaId): Promise<string | null> {
  * null = dia ou hora inválidos, ou empresa inexistente.
  */
 export async function instanteLocal(
-  empresaId: EmpresaId,
+  alvo: AlvoEmpresa,
   dia: string,
   hora: string,
 ): Promise<Date | null> {
+  const empresaId = empresaDoAlvo(alvo);
   const d = lerDia(dia);
   if (d === null || !ehHoraLocal(hora)) {
     return null;
   }
-  return comEmpresa(empresaId, async (tx) => {
+  return comEmpresa(alvo, async (tx) => {
     const { rows } = await tx.query<{ instante: Date }>(
       `SELECT (($1::date + $2::time) AT TIME ZONE fuso_horario) AS instante
          FROM public.empresas WHERE id = $3`,

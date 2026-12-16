@@ -20,7 +20,10 @@ import { abrirSessaoDe } from "./ajudantes/plataforma.ts";
  */
 const FUNCOES_DA_APP = [
   "abrir_sessao(uuid,bytea,inet,text,text,uuid,text)",
+  "acesso_dos_profissionais(bytea)",
+  "alterar_acesso_profissional(bytea,uuid,boolean)",
   "atuar_em_empresa(bytea,uuid)",
+  "convidar_profissional(bytea,uuid,text,bytea)",
   "credencial_para_login(text)",
   "criar_conta(bytea,uuid,text,text,text,bytea)",
   "criar_empresa(bytea,text,text,text)",
@@ -146,8 +149,8 @@ describe("schema plataforma: fora da RLS, acesso só por funções definer estre
         WHERE n.nspname = 'plataforma'
         ORDER BY 1`,
     );
-    // Garante que o teste não é vazio: as 12 de interface + as 4 internas.
-    expect(rows.length).toBe(FUNCOES_DA_APP.length + 4);
+    // Garante que o teste não é vazio: as 15 de interface + as 5 internas.
+    expect(rows.length).toBe(FUNCOES_DA_APP.length + 5);
     for (const f of rows) {
       expect(f.dono, f.assinatura).toBe("zapat_owner");
       expect(f.definer, `${f.assinatura} é SECURITY DEFINER`).toBe(true);

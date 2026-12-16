@@ -156,6 +156,14 @@ Antecedência mínima, passado e horizonte de 180 dias dependem de "agora"; "o p
 
 `reiniciarDados()` já limpa as tabelas novas (`TRUNCATE public.empresas ... CASCADE`). Quem insere nas tabelas da agenda como dono precisa definir também `app.ator_id` (veja `comoDonoAtor` em `test/ajudantes/agenda.ts`). Para provar espera entre transações, `esperarBloqueioPor` consulta `pg_blocking_pids` de uma conexão separada antes do `COMMIT`.
 
+## Escopo por profissional (login do profissional)
+
+- `app.profissional_id` (variável de transação, definida por `comEmpresa` quando o alvo é `{ empresaId, profissionalId }`) e `app.profissional_atual()`. A política `isolamento_empresa` de `agendamentos`, `bloqueios`, `agendamentos_historico` e `profissionais` (por `id`) ganhou `AND (profissional_atual() IS NULL OR profissional_id = profissional_atual())`. Sem a variável, nada muda (dono).
+- Cinto: o gatilho `app.recusar_com_profissional()` (por linha) dá 42501 `so_dono` em escritas de `profissionais`, `profissionais_servicos`, `servicos`, `horarios_funcionamento` e em UPDATE de `empresas` quando há profissional no contexto.
+- `plataforma.contas.profissional_id` (único, só para funcionário, FK composta com `empresa_id`). Funções novas, todas `SECURITY DEFINER`, `search_path = pg_catalog`, com a sessão conferida no banco: `convidar_profissional`, `acesso_dos_profissionais`, `alterar_acesso_profissional` (interface, `GRANT` a `zapat_app`) e `dono_da_sessao` (interna). `sessao_por_token` devolve `profissional_id`.
+- Convites: 10 por hora e 30 por dia por empresa (eventos `convite_profissional`, erro 54000), serializados por `pg_advisory_xact_lock`. Os eventos guardam só ids, nunca o e-mail.
+- Quem rodar `aplicar_rls_empresa` de novo nessas tabelas perde o filtro por profissional; um teste confere.
+
 ## Criar empresa e migrar dados
 
 `empresas` também tem `FORCE RLS`, com a política `id = empresa_atual()`. Nem o dono insere sem contexto. Para criar uma empresa (testes, implantação), gere o id antes e defina o contexto:

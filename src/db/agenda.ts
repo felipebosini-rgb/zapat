@@ -20,7 +20,13 @@ import {
 import type { ContaId } from "../dominio/conta-id.ts";
 import type { EmpresaId } from "../dominio/empresa-id.ts";
 import { lerUuid } from "../dominio/uuid.ts";
-import { comEmpresa, type Transacao } from "./com-empresa.ts";
+import {
+  type AlvoEmpresa,
+  comEmpresa,
+  empresaDoAlvo,
+  profissionalDoAlvo,
+  type Transacao,
+} from "./com-empresa.ts";
 
 /**
  * Agenda: profissionais, agendamentos e compromissos pessoais (bloqueios). Tudo dentro de
@@ -32,6 +38,11 @@ import { comEmpresa, type Transacao } from "./com-empresa.ts";
  *    imutabilidade e "nada se apaga" (R10);
  *  - aqui, na mesma transação e depois das travas: serviço ativo, profissional faz o serviço,
  *    antecedência, passado e horizonte de 180 dias (dependem de "agora").
+ *
+ * Com um escopo de profissional (`AlvoEmpresa` = `{ empresaId, profissionalId }`, vindo só da guarda
+ * das rotas do profissional) a RLS mostra e altera só as linhas dele: um profissional diferente dá
+ * `profissional_inexistente` antes de chegar ao banco, e id de outro profissional some
+ * (`nao_encontrado`, null, false).
  *
  * Ordem fixa das travas (evita deadlock): empresa, profissional de destino, linha do agendamento.
  * Erros viram resultados tipados; erro inesperado vira `ErroAgenda` (a causa original, com o
@@ -139,8 +150,8 @@ function paraProfissional(l: LinhaProfissional): Profissional {
 }
 
 /** Ativos primeiro, por nome. */
-export async function listarProfissionais(empresaId: EmpresaId): Promise<Profissional[]> {
-  return comEmpresa(empresaId, async (tx) => {
+export async function listarProfissionais(alvo: AlvoEmpresa): Promise<Profissional[]> {
+  return comEmpresa(alvo, async (tx) => {
     const { rows } = await tx.query<LinhaProfissional>(
       `${SELECT_PROFISSIONAL} ORDER BY p.ativo DESC, lower(p.nome), p.id`,
     );
@@ -149,15 +160,12 @@ export async function listarProfissionais(empresaId: EmpresaId): Promise<Profiss
 }
 
 /** Profissional da empresa pelo id. Id de outra empresa não aparece (RLS): devolve null. */
-export async function lerProfissional(
-  empresaId: EmpresaId,
-  id: string,
-): Promise<Profissional | null> {
+export async function lerProfissional(alvo: AlvoEmpresa, id: string): Promise<Profissional | null> {
   const uuid = lerUuid(id);
   if (uuid === null) {
     return null;
   }
-  return comEmpresa(empresaId, async (tx) => {
+  return comEmpresa(alvo, async (tx) => {
     const { rows } = await tx.query<LinhaProfissional>(`${SELECT_PROFISSIONAL} WHERE p.id = $1`, [
       uuid,
     ]);
@@ -527,6 +535,12 @@ function recusa(motivo: MotivoRecusa): Recusa {
   return { ok: false, motivo };
 }
 
+/** Com escopo de profissional, qualquer outro profissional está fora (nem chega ao banco). */
+function foraDoEscopo(alvo: AlvoEmpresa, profissionalId: string): boolean {
+  const escopo = profissionalDoAlvo(alvo);
+  return escopo !== null && escopo.toLowerCase() !== profissionalId;
+}
+
 async function agoraDoBanco(tx: Transacao, opcoes: OpcoesAgenda): Promise<Date> {
   if (opcoes.agora !== undefined) {
     // O relógio injetado existe só para teste: em produção seria burlar antecedência e passado.
@@ -626,11 +640,12 @@ function recusaDoBanco(erro: unknown): Recusa | null {
  * o serviço depois não altera o que foi combinado).
  */
 export async function marcar(
-  empresaId: EmpresaId,
+  alvo: AlvoEmpresa,
   atorId: ContaId,
   dados: DadosMarcacao,
   opcoes: OpcoesAgenda = {},
 ): Promise<ResultadoMarcacao> {
+  const empresaId = empresaDoAlvo(alvo);
   const profissionalId = lerUuid(dados.profissionalId);
   const servicoId = lerUuid(dados.servicoId);
   const clienteNome = lerTextoObrigatorio(dados.clienteNome, CLIENTE_NOME_MAX);
@@ -644,11 +659,14 @@ export async function marcar(
   ) {
     return recusa("dados_invalidos");
   }
+  if (foraDoEscopo(alvo, profissionalId)) {
+    return recusa("profissional_inexistente");
+  }
   const inicio = dados.inicio;
 
   try {
     return await comEmpresa(
-      empresaId,
+      alvo,
       async (tx): Promise<ResultadoMarcacao> => {
         // Travas, nesta ordem: empresa (SHARE), profissional (UPDATE).
         if (!(await travarEmpresa(tx, empresaId))) {
@@ -800,22 +818,26 @@ export type ResultadoRemarcacao =
  * impede a remarcação (o agendamento já existia).
  */
 export async function remarcar(
-  empresaId: EmpresaId,
+  alvo: AlvoEmpresa,
   atorId: ContaId,
   dados: DadosRemarcacao,
   opcoes: OpcoesAgenda = {},
 ): Promise<ResultadoRemarcacao> {
+  const empresaId = empresaDoAlvo(alvo);
   const agendamentoId = lerUuid(dados.agendamentoId);
   const destinoInformado =
     dados.profissionalId === undefined ? undefined : lerUuid(dados.profissionalId);
   if (agendamentoId === null || destinoInformado === null || !ehMinutoInteiro(dados.novoInicio)) {
     return recusa("dados_invalidos");
   }
+  if (destinoInformado !== undefined && foraDoEscopo(alvo, destinoInformado)) {
+    return recusa("profissional_inexistente");
+  }
   const novoInicio = dados.novoInicio;
 
   try {
     return await comEmpresa(
-      empresaId,
+      alvo,
       async (tx): Promise<ResultadoRemarcacao> => {
         // Leitura sem trava, só para saber o profissional de destino padrão.
         const previa = await tx.query<{ profissional_id: string }>(
@@ -935,7 +957,7 @@ export async function remarcar(
 
 /** Cancela. Só agendamento confirmado que ainda não começou. A linha fica, com motivo e ator. */
 export async function cancelar(
-  empresaId: EmpresaId,
+  alvo: AlvoEmpresa,
   atorId: ContaId,
   agendamentoId: string,
   motivo?: string | null,
@@ -951,7 +973,7 @@ export async function cancelar(
   }
   try {
     return await comEmpresa(
-      empresaId,
+      alvo,
       async (tx) => {
         const { rows } = await tx.query<{ status: string; inicio: Date }>(
           "SELECT status, lower(periodo) AS inicio FROM public.agendamentos WHERE id = $1",
@@ -986,15 +1008,12 @@ export async function cancelar(
   }
 }
 
-export async function lerAgendamento(
-  empresaId: EmpresaId,
-  id: string,
-): Promise<Agendamento | null> {
+export async function lerAgendamento(alvo: AlvoEmpresa, id: string): Promise<Agendamento | null> {
   const uuid = lerUuid(id);
   if (uuid === null) {
     return null;
   }
-  return comEmpresa(empresaId, async (tx) => {
+  return comEmpresa(alvo, async (tx) => {
     const { rows } = await tx.query<LinhaAgendamento>(`${SELECT_AGENDAMENTO} WHERE a.id = $1`, [
       uuid,
     ]);
@@ -1003,22 +1022,31 @@ export async function lerAgendamento(
   });
 }
 
-/** Detalhe e histórico (da auditoria) de um agendamento. Id de outra empresa: null (RLS). */
+/**
+ * Detalhe e histórico (da auditoria) de um agendamento. Id de outra empresa (ou de outro
+ * profissional, com escopo): null (RLS). "Remarcado de" só aparece se a linha antiga também é
+ * visível pela RLS (um horário que o dono passou de outro profissional para este não vaza o antigo).
+ */
 export async function detalheAgendamento(
-  empresaId: EmpresaId,
+  alvo: AlvoEmpresa,
   id: string,
 ): Promise<DetalheAgendamento | null> {
   const uuid = lerUuid(id);
   if (uuid === null) {
     return null;
   }
-  return comEmpresa(empresaId, async (tx) => {
+  return comEmpresa(alvo, async (tx) => {
     const { rows } = await tx.query<LinhaAgendamento>(`${SELECT_AGENDAMENTO} WHERE a.id = $1`, [
       uuid,
     ]);
     const l = rows[0];
     if (l === undefined) {
       return null;
+    }
+    let antigoId = l.remarcado_de_id;
+    if (antigoId !== null) {
+      const visivel = await tx.query("SELECT 1 FROM public.agendamentos WHERE id = $1", [antigoId]);
+      antigoId = visivel.rowCount ? antigoId : null;
     }
     const proximo = await tx.query<{ id: string }>(
       "SELECT id FROM public.agendamentos WHERE remarcado_de_id = $1",
@@ -1039,8 +1067,8 @@ export async function detalheAgendamento(
       [uuid],
     );
     return {
-      agendamento: paraAgendamento(l),
-      remarcadoDeId: l.remarcado_de_id,
+      agendamento: { ...paraAgendamento(l), remarcadoDeId: antigoId },
+      remarcadoDeId: antigoId,
       remarcadoParaId: proximo.rows[0]?.id ?? null,
       historico: hist.rows.map((h) => ({
         acao: h.acao,
@@ -1078,15 +1106,19 @@ export type ResultadoBloqueio =
 
 /** Cria o compromisso pessoal. Recusado se cobrir um agendamento ativo do profissional. */
 export async function criarBloqueio(
-  empresaId: EmpresaId,
+  alvo: AlvoEmpresa,
   atorId: ContaId,
   dados: DadosBloqueio,
 ): Promise<ResultadoBloqueio> {
+  const empresaId = empresaDoAlvo(alvo);
   const profissionalId = lerUuid(dados.profissionalId);
   const titulo = lerTextoObrigatorio(dados.titulo, TITULO_BLOQUEIO_MAX);
   const descricao = lerTextoOpcional(dados.descricao, DESCRICAO_BLOQUEIO_MAX, true);
   if (profissionalId === null || titulo === null || descricao === undefined) {
     return { ok: false, motivo: "dados_invalidos" };
+  }
+  if (foraDoEscopo(alvo, profissionalId)) {
+    return { ok: false, motivo: "profissional_inexistente" };
   }
   const q = dados.quando;
   let periodoSql: string;
@@ -1114,7 +1146,7 @@ export async function criarBloqueio(
 
   try {
     return await comEmpresa(
-      empresaId,
+      alvo,
       async (tx): Promise<ResultadoBloqueio> => {
         const { rows } = await tx.query<{ id: string }>(
           `INSERT INTO public.bloqueios (empresa_id, profissional_id, periodo, titulo, descricao)
@@ -1133,7 +1165,8 @@ export async function criarBloqueio(
     if (e.code === "23P01" && e.message === "bloqueio_sobre_agendamento") {
       return { ok: false, motivo: "sobre_agendamento" };
     }
-    if (e.code === "23503") {
+    // 23503: profissional de outra empresa (FK composta); 42501: a RLS recusou (escopo de outro).
+    if (e.code === "23503" || e.code === "42501") {
       return { ok: false, motivo: "profissional_inexistente" };
     }
     if (e.code === "23514" || e.code === "22008" || e.code === "22007") {
@@ -1145,7 +1178,7 @@ export async function criarBloqueio(
 
 /** Remove o compromisso pessoal. `false` = não encontrado nesta empresa. */
 export async function removerBloqueio(
-  empresaId: EmpresaId,
+  alvo: AlvoEmpresa,
   atorId: ContaId,
   id: string,
 ): Promise<boolean> {
@@ -1155,7 +1188,7 @@ export async function removerBloqueio(
   }
   try {
     return await comEmpresa(
-      empresaId,
+      alvo,
       async (tx) => {
         const r = await tx.query("DELETE FROM public.bloqueios WHERE id = $1", [uuid]);
         return (r.rowCount ?? 0) > 0;
@@ -1185,9 +1218,10 @@ export interface FiltroAgendaDoDia {
  * e cliente; o link público nunca usa esta função (R12), só as funções de disponibilidade.
  */
 export async function agendaDoDia(
-  empresaId: EmpresaId,
+  alvo: AlvoEmpresa,
   filtro: FiltroAgendaDoDia,
 ): Promise<{ agendamentos: Agendamento[]; bloqueios: Bloqueio[] }> {
+  const empresaId = empresaDoAlvo(alvo);
   const dia = lerDia(filtro.dia);
   const profissional = filtro.profissionalId === undefined ? null : lerUuid(filtro.profissionalId);
   if (dia === null || (filtro.profissionalId !== undefined && profissional === null)) {
@@ -1196,7 +1230,7 @@ export async function agendaDoDia(
   const janela = `(SELECT tstzrange(($1::date)::timestamp AT TIME ZONE e.fuso_horario,
                                     (($1::date) + 1)::timestamp AT TIME ZONE e.fuso_horario, '[)')
                     FROM public.empresas e WHERE e.id = $2)`;
-  return comEmpresa(empresaId, async (tx) => {
+  return comEmpresa(alvo, async (tx) => {
     const ag = await tx.query<LinhaAgendamento>(
       `${SELECT_AGENDAMENTO}
         WHERE a.periodo && ${janela}

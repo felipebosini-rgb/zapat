@@ -14,7 +14,7 @@ import { paginaErro } from "./layout.ts";
 import { registrarProtecao } from "./protecao.ts";
 import { registrarAcesso } from "./rotas/acesso.ts";
 import { registrarAdmin } from "./rotas/admin.ts";
-import { registrarAgenda } from "./rotas/agenda.ts";
+import { MODO_PROFISSIONAL, registrarAgenda } from "./rotas/agenda.ts";
 import { registrarBloqueios } from "./rotas/bloqueios.ts";
 import { registrarConfiguracao } from "./rotas/configuracao.ts";
 import { registrarPainel } from "./rotas/painel.ts";
@@ -177,8 +177,10 @@ export async function criarServidor(opcoes: OpcoesServidor): Promise<FastifyInst
   registrarPainel(app);
   registrarConfiguracao(app);
   registrarAgenda(app);
+  registrarAgenda(app, MODO_PROFISSIONAL);
   registrarProfissionais(app);
   registrarBloqueios(app);
+  registrarBloqueios(app, MODO_PROFISSIONAL);
   registrarAdmin(app);
   await opcoes.registrarRotas?.(app);
 

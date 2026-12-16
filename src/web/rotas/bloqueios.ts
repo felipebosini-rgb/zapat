@@ -6,6 +6,7 @@ import {
   listarProfissionais,
   removerBloqueio,
 } from "../../db/agenda.ts";
+import { empresaDoAlvo, profissionalDoAlvo } from "../../db/com-empresa.ts";
 import { lerEmpresa } from "../../db/configuracao.ts";
 import { diaDeHoje, instanteLocal } from "../../db/disponibilidade.ts";
 import {
@@ -29,7 +30,7 @@ import {
   campoTexto,
   formulario,
 } from "../formularios.ts";
-import { empresaDaConfiguracao, exigirConfigurador, sessaoDaRequisicao } from "../guardas.ts";
+import { sessaoDaRequisicao } from "../guardas.ts";
 import { html } from "../html.ts";
 import {
   comQuery,
@@ -37,10 +38,15 @@ import {
   diaPorExtenso,
   entregarPagina,
   idDaUrl,
+  MODO_DONO,
+  MODO_PROFISSIONAL,
+  type ModoAgenda,
   paginaNaoEncontrada,
   parametro,
   somarDias,
 } from "./agenda.ts";
+
+export { MODO_DONO, MODO_PROFISSIONAL, type ModoAgenda };
 
 const SO_TEXTO = "Use só letras, números e pontuação.";
 
@@ -66,12 +72,16 @@ interface Valores {
 
 /**
  * Compromissos pessoais no painel (folga, dentista, almoço): listar o dia, criar (com hora ou o
- * dia inteiro) e remover. Dono ou administrador atuando; funcionário 403. O compromisso que cobre
- * um agendamento é recusado pelo banco.
+ * dia inteiro) e remover. No modo do dono (`/painel/bloqueios`): dono ou administrador atuando,
+ * de qualquer profissional; funcionário 403. No modo do profissional (`/painel/meus-compromissos`):
+ * só os dele, e o profissional do corpo é ignorado. O compromisso que cobre um agendamento é
+ * recusado pelo banco.
  */
-export function registrarBloqueios(app: FastifyInstance): void {
+export function registrarBloqueios(app: FastifyInstance, modo: ModoAgenda = MODO_DONO): void {
   const { config } = app.painel;
-  const guarda = { preHandler: exigirConfigurador };
+  const guarda = { preHandler: modo.guarda };
+  const C = modo.prefixoCompromissos;
+  const AGENDA = modo.prefixo;
   const entregar = (
     req: FastifyRequest,
     reply: FastifyReply,
@@ -82,9 +92,9 @@ export function registrarBloqueios(app: FastifyInstance): void {
   // Lista do dia
   // ---------------------------------------------------------------------------------------
 
-  app.get("/painel/bloqueios", guarda, async (req, reply) => {
-    const empresaId = empresaDaConfiguracao(req);
-    const [empresa, hoje] = await Promise.all([lerEmpresa(empresaId), diaDeHoje(empresaId)]);
+  app.get(C, guarda, async (req, reply) => {
+    const alvo = modo.alvo(req);
+    const [empresa, hoje] = await Promise.all([lerEmpresa(empresaDoAlvo(alvo)), diaDeHoje(alvo)]);
     if (empresa === null || hoje === null) {
       return paginaNaoEncontrada(
         reply,
@@ -93,7 +103,7 @@ export function registrarBloqueios(app: FastifyInstance): void {
       );
     }
     const dia = lerDia(parametro(req, "data")) ?? hoje;
-    const { bloqueios } = await agendaDoDia(empresaId, { dia });
+    const { bloqueios } = await agendaDoDia(alvo, { dia });
     const ok = parametro(req, "ok");
     return entregar(req, reply, {
       titulo: "Compromissos pessoais",
@@ -103,21 +113,21 @@ export function registrarBloqueios(app: FastifyInstance): void {
 <h2 class="ax-titulo-secao">${diaPorExtenso(dia)}</h2>
 <p class="ax-nota">Aqui ficam folgas, idas ao médico e outros compromissos. Os clientes não veem nada disso.</p>
 <p class="pn-links">
-<a href="${comQuery("/painel/bloqueios", { data: somarDias(dia, -1) })}">Dia anterior</a>
-<a href="${comQuery("/painel/bloqueios", { data: somarDias(dia, 1) })}">Próximo dia</a>
-<a class="ax-botao" href="${comQuery("/painel/bloqueios/novo", { data: dia })}">Novo compromisso</a>
+<a href="${comQuery(C, { data: somarDias(dia, -1) })}">Dia anterior</a>
+<a href="${comQuery(C, { data: somarDias(dia, 1) })}">Próximo dia</a>
+<a class="ax-botao" href="${comQuery(`${C}/novo`, { data: dia })}">Novo compromisso</a>
 </p>
 ${
   bloqueios.length === 0
     ? html`<p class="ax-nota">Nenhum compromisso pessoal neste dia.</p>`
     : html`<table class="ax-tabela">
-<thead><tr><th scope="col">Hora</th><th scope="col">Profissional</th><th scope="col">Compromisso</th><th scope="col"><span class="ax-oculto">Ações</span></th></tr></thead>
+<thead><tr><th scope="col">Hora</th>${modo.escolheProfissional ? html`<th scope="col">Profissional</th>` : ""}<th scope="col">Compromisso</th><th scope="col"><span class="ax-oculto">Ações</span></th></tr></thead>
 <tbody>
-${bloqueios.map((b) => html`<tr><td class="pn-hora">${descreverPeriodo(b.inicio, b.fim, empresa.fusoHorario, dia)}</td><td>${b.profissionalNome}</td><td>${b.titulo}${b.descricao ? html` <span class="ax-nota">${b.descricao}</span>` : ""}</td><td>${formulario({ acao: `/painel/bloqueios/${b.id}/remover`, csrf, filhos: html`<input type="hidden" name="data" value="${dia}">${botao("Remover", "linha")}` })}</td></tr>`)}
+${bloqueios.map((b) => html`<tr><td class="pn-hora">${descreverPeriodo(b.inicio, b.fim, empresa.fusoHorario, dia)}</td>${modo.escolheProfissional ? html`<td>${b.profissionalNome}</td>` : ""}<td>${b.titulo}${b.descricao ? html` <span class="ax-nota">${b.descricao}</span>` : ""}</td><td>${formulario({ acao: `${C}/${b.id}/remover`, csrf, filhos: html`<input type="hidden" name="data" value="${dia}">${botao("Remover", "linha")}` })}</td></tr>`)}
 </tbody></table>`
 }
 </section>
-<p class="pn-links"><a href="${comQuery("/painel/agenda", { data: dia })}">Voltar para a agenda</a></p>`,
+<p class="pn-links"><a href="${comQuery(AGENDA, { data: dia })}">Voltar para a agenda</a></p>`,
     });
   });
 
@@ -130,9 +140,7 @@ ${bloqueios.map((b) => html`<tr><td class="pn-hora">${descreverPeriodo(b.inicio,
     reply: FastifyReply,
     e: { status?: number; erroGeral?: string; erros?: Record<string, string>; valores: Valores },
   ): Promise<FastifyReply> {
-    const profissionais = (await listarProfissionais(empresaDaConfiguracao(req))).filter(
-      (p) => p.ativo,
-    );
+    const profissionais = (await listarProfissionais(modo.alvo(req))).filter((p) => p.ativo);
     const v = e.valores;
     const erros = e.erros ?? {};
     return entregar(req, reply, {
@@ -144,9 +152,9 @@ ${
   profissionais.length === 0
     ? html`<p class="ax-nota">Cadastre um profissional antes. <a href="/painel/profissionais/novo">Cadastrar profissional</a>.</p>`
     : formulario({
-        acao: "/painel/bloqueios/novo",
+        acao: `${C}/novo`,
         csrf,
-        filhos: html`${campoSelecao({ nome: "profissional", rotulo: "Profissional", opcoes: [{ valor: "", texto: "Escolha o profissional" }, ...profissionais.map((p) => ({ valor: p.id, texto: p.nome }))], selecionado: v.profissional, ...(erros.profissional ? { erro: erros.profissional } : {}) })}
+        filhos: html`${modo.escolheProfissional ? campoSelecao({ nome: "profissional", rotulo: "Profissional", opcoes: [{ valor: "", texto: "Escolha o profissional" }, ...profissionais.map((p) => ({ valor: p.id, texto: p.nome }))], selecionado: v.profissional, ...(erros.profissional ? { erro: erros.profissional } : {}) }) : ""}
 ${campoTexto({ nome: "data", rotulo: "Dia", tipo: "date", valor: v.data, ...(erros.data ? { erro: erros.data } : {}) })}
 ${caixaSimples({ nome: "dia_inteiro", valor: "1", texto: "O dia inteiro", marcada: v.dia_inteiro === "1" })}
 ${campoTexto({ nome: "inicio", rotulo: "Hora de início", tipo: "time", valor: v.inicio, obrigatorio: false, ...(erros.inicio ? { erro: erros.inicio } : {}), ajuda: "Deixe em branco se marcou o dia inteiro." })}
@@ -157,16 +165,18 @@ ${botao("Criar compromisso")}`,
       })
 }
 </div>
-<p class="pn-links"><a href="${comQuery("/painel/bloqueios", { data: lerDia(v.data) ?? undefined })}">Voltar para os compromissos</a></p>`,
+<p class="pn-links"><a href="${comQuery(C, { data: lerDia(v.data) ?? undefined })}">Voltar para os compromissos</a></p>`,
     });
   }
 
-  app.get("/painel/bloqueios/novo", guarda, async (req, reply) => {
-    const hoje = await diaDeHoje(empresaDaConfiguracao(req));
+  app.get(`${C}/novo`, guarda, async (req, reply) => {
+    const hoje = await diaDeHoje(modo.alvo(req));
     const data = lerDia(parametro(req, "data")) ?? hoje ?? "";
     return paginaNovo(req, reply, {
       valores: {
-        profissional: lerUuid(parametro(req, "profissional")) ?? "",
+        profissional: modo.escolheProfissional
+          ? (lerUuid(parametro(req, "profissional")) ?? "")
+          : "",
         data,
         dia_inteiro: "",
         inicio: "",
@@ -177,10 +187,13 @@ ${botao("Criar compromisso")}`,
     });
   });
 
-  app.post("/painel/bloqueios/novo", guarda, async (req, reply) => {
-    const empresaId = empresaDaConfiguracao(req);
+  app.post(`${C}/novo`, guarda, async (req, reply) => {
+    const alvo = modo.alvo(req);
     const valores: Valores = {
-      profissional: textoDoCorpo(req.body, "profissional"),
+      // O profissional do corpo só vale para o dono; o profissional usa sempre o da sessão.
+      profissional: modo.escolheProfissional
+        ? textoDoCorpo(req.body, "profissional")
+        : (profissionalDoAlvo(alvo) ?? ""),
       data: textoDoCorpo(req.body, "data"),
       dia_inteiro: textoDoCorpo(req.body, "dia_inteiro") === "1" ? "1" : "",
       inicio: textoDoCorpo(req.body, "inicio").trim(),
@@ -189,7 +202,7 @@ ${botao("Criar compromisso")}`,
       descricao: textoDoCorpo(req.body, "descricao"),
     };
     const pid = lerUuid(valores.profissional);
-    const profissional = pid === null ? null : await lerProfissional(empresaId, pid);
+    const profissional = pid === null ? null : await lerProfissional(alvo, pid);
     if (pid === null || profissional === null) {
       return paginaNaoEncontrada(
         reply,
@@ -236,8 +249,8 @@ ${botao("Criar compromisso")}`,
     if (diaInteiro) {
       quando = { tipo: "dia", dia };
     } else {
-      const inicio = await instanteLocal(empresaId, dia, valores.inicio);
-      const fim = await instanteLocal(empresaId, dia, valores.fim);
+      const inicio = await instanteLocal(alvo, dia, valores.inicio);
+      const fim = await instanteLocal(alvo, dia, valores.fim);
       if (inicio === null || fim === null || fim.getTime() <= inicio.getTime()) {
         return paginaNovo(req, reply, {
           status: 400,
@@ -248,14 +261,14 @@ ${botao("Criar compromisso")}`,
       quando = { tipo: "instantes", inicio, fim };
     }
 
-    const r = await criarBloqueio(empresaId, sessaoDaRequisicao(req).contaId, {
+    const r = await criarBloqueio(alvo, sessaoDaRequisicao(req).contaId, {
       profissionalId: pid,
       quando,
       titulo,
       descricao,
     });
     if (r.ok) {
-      return reply.redirect(`/painel/bloqueios?data=${dia}&ok=criado`, 303);
+      return reply.redirect(`${C}?data=${dia}&ok=criado`, 303);
     }
     switch (r.motivo) {
       case "sobre_agendamento":
@@ -288,12 +301,12 @@ ${botao("Criar compromisso")}`,
   // Remover
   // ---------------------------------------------------------------------------------------
 
-  app.post("/painel/bloqueios/:id/remover", guarda, async (req, reply) => {
+  app.post(`${C}/:id/remover`, guarda, async (req, reply) => {
     const id = idDaUrl(req);
     const achou =
       id === null
         ? false
-        : await removerBloqueio(empresaDaConfiguracao(req), sessaoDaRequisicao(req).contaId, id);
+        : await removerBloqueio(modo.alvo(req), sessaoDaRequisicao(req).contaId, id);
     if (!achou) {
       return paginaNaoEncontrada(
         reply,
@@ -302,9 +315,6 @@ ${botao("Criar compromisso")}`,
       );
     }
     const dia = lerDia(textoDoCorpo(req.body, "data"));
-    return reply.redirect(
-      comQuery("/painel/bloqueios", { data: dia ?? undefined, ok: "removido" }),
-      303,
-    );
+    return reply.redirect(comQuery(C, { data: dia ?? undefined, ok: "removido" }), 303);
   });
 }

@@ -1,8 +1,15 @@
 import type { FastifyInstance } from "fastify";
+import { lerProfissional } from "../../db/agenda.ts";
 import { comEmpresa } from "../../db/index.ts";
 import type { EmpresaId } from "../../dominio/empresa-id.ts";
+import { lerUuid } from "../../dominio/uuid.ts";
 import { botao, formulario } from "../formularios.ts";
-import { exigirSessao, sessaoDaRequisicao } from "../guardas.ts";
+import {
+  exigirSessao,
+  MENSAGEM_ACESSO_PAUSADO,
+  MENSAGEM_SEM_VINCULO,
+  sessaoDaRequisicao,
+} from "../guardas.ts";
 import { type HtmlSeguro, html } from "../html.ts";
 import { renderizarPagina } from "../layout.ts";
 import { navegacaoDoPainel } from "../navegacao.ts";
@@ -27,8 +34,10 @@ function linksDeConfiguracao(): HtmlSeguro {
 
 /**
  * Início do painel. A empresa vem SEMPRE da sessão (`empresaEfetiva`): nenhum parâmetro da URL ou
- * do formulário escolhe a empresa. Dono: início simples com o nome da empresa. Funcionário: agenda
- * (em breve). Administrador: só aqui se estiver atuando numa empresa; senão vai para /admin.
+ * do formulário escolhe a empresa. Dono: início simples com o nome da empresa. Funcionário ligado a
+ * um profissional ativo: 303 para a própria agenda; com o profissional desativado: aviso de acesso
+ * pausado; sem vínculo: agenda (em breve). Administrador: só aqui se estiver atuando numa empresa;
+ * senão vai para /admin.
  */
 export function registrarPainel(app: FastifyInstance): void {
   const { config } = app.painel;
@@ -42,14 +51,30 @@ export function registrarPainel(app: FastifyInstance): void {
       return reply.redirect("/admin", 303);
     }
 
+    // Funcionário ligado a um profissional: a agenda dele (se ele segue ativo) ou o aviso de pausa.
+    let acessoPausado = false;
+    if (sessao.papel === "funcionario" && empresaId !== null) {
+      const profissionalId = lerUuid(sessao.profissionalId);
+      if (profissionalId !== null) {
+        const profissional = await lerProfissional({ empresaId, profissionalId }, profissionalId);
+        if (profissional?.ativo) {
+          return reply.redirect("/painel/minha-agenda", 303);
+        }
+        acessoPausado = true;
+      }
+    }
+
     const nomeEmpresa = empresaId === null ? null : await nomeDaEmpresa(empresaId);
     const empresa = nomeEmpresa ?? "sua empresa";
 
     let titulo: string;
     let conteudo: HtmlSeguro;
-    if (sessao.papel === "funcionario") {
+    if (sessao.papel === "funcionario" && acessoPausado) {
+      titulo = "Acesso pausado";
+      conteudo = html`<div class="ax-cartao"><p class="ax-intro">Olá, ${sessao.nome}.</p><p class="ax-nota">${MENSAGEM_ACESSO_PAUSADO}</p></div>`;
+    } else if (sessao.papel === "funcionario") {
       titulo = "Sua agenda (em breve)";
-      conteudo = html`<div class="ax-cartao"><p class="ax-intro">Olá, ${sessao.nome}.</p><p class="ax-nota">Aqui você vai ver os seus horários. Esta parte ainda está sendo preparada.</p></div>`;
+      conteudo = html`<div class="ax-cartao"><p class="ax-intro">Olá, ${sessao.nome}.</p><p class="ax-nota">${MENSAGEM_SEM_VINCULO}</p></div>`;
     } else if (sessao.papel === "admin_axiordos") {
       titulo = empresa;
       conteudo = html`<div class="ax-cartao"><p class="ax-intro">Você está vendo o painel de ${empresa} como administrador da Axiordos.</p>
@@ -67,7 +92,7 @@ ${linksDeConfiguracao()}</div>`;
         titulo,
         sobretitulo: sessao.papel === "admin_axiordos" ? "Empresa em atuação" : "Painel",
         area: sessao.papel === "admin_axiordos" ? "Administração" : "Painel",
-        nav: navegacaoDoPainel(sessao),
+        nav: acessoPausado ? [] : navegacaoDoPainel(sessao),
         sair: { csrf },
         conteudo,
       }),

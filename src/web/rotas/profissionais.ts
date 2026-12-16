@@ -10,9 +10,20 @@ import {
   reativarProfissional,
 } from "../../db/agenda.ts";
 import { listarServicos, type Servico } from "../../db/configuracao.ts";
+import {
+  ErroEmailJaCadastrado,
+  ErroLimiteConvites,
+  ErroProfissionalInativo,
+  ErroProfissionalInexistente,
+  ErroProfissionalJaTemConta,
+  ErroSemPermissao,
+} from "../../db/plataforma.ts";
 import { NOME_PROFISSIONAL_MAX } from "../../dominio/agenda.ts";
+import { parseEmail } from "../../dominio/email.ts";
 import { temCaractereDeControle } from "../../dominio/texto.ts";
 import { lerUuid } from "../../dominio/uuid.ts";
+import { modeloConvite } from "../../email/modelos.ts";
+import { gerarToken, hashToken } from "../../seguranca/token.ts";
 import { textoDoCorpo } from "../corpo.ts";
 import {
   avisoErro,
@@ -24,6 +35,7 @@ import {
 } from "../formularios.ts";
 import { empresaDaConfiguracao, exigirConfigurador, sessaoDaRequisicao } from "../guardas.ts";
 import { type HtmlSeguro, html } from "../html.ts";
+import { paginaErro } from "../layout.ts";
 import { entregarPagina, idDaUrl, paginaNaoEncontrada, parametro } from "./agenda.ts";
 
 const SO_TEXTO = "Use só letras, números e pontuação.";
@@ -33,6 +45,12 @@ const SUCESSOS = {
   salvo: "Profissional salvo.",
   desativado: "Profissional desativado. Ele não aparece mais para marcar horários.",
   reativado: "Profissional reativado.",
+  convite: "Convite enviado. O link vale 30 minutos.",
+  convite_sem_envio:
+    "O convite foi criado, mas o e-mail não pôde ser enviado. Peça para a pessoa usar 'Esqueci minha senha' na tela de entrada.",
+  ligada: "Esta pessoa já tinha conta. O acesso dela à agenda foi ligado a este profissional.",
+  acesso_tirado: "Acesso tirado.",
+  acesso_devolvido: "Acesso devolvido.",
 } as const;
 type ChaveSucesso = keyof typeof SUCESSOS;
 const ehChaveSucesso = (v: unknown): v is ChaveSucesso =>
@@ -56,7 +74,7 @@ function textoDeServico(s: Servico): string {
  * Dono ou administrador atuando; funcionário 403. Nunca se apaga: só desativa.
  */
 export function registrarProfissionais(app: FastifyInstance): void {
-  const { config } = app.painel;
+  const { config, plataforma: plat, enviador } = app.painel;
   const guarda = { preHandler: exigirConfigurador };
   const entregar = (
     req: FastifyRequest,
@@ -238,6 +256,35 @@ ${profissionais.map(
   // Editar, desativar, reativar
   // ---------------------------------------------------------------------------------------
 
+  function acessoAoPainel(o: {
+    csrf: string;
+    p: Profissional;
+    ehDono: boolean;
+    acesso: { email: string; situacao: "suspenso" | "convite_pendente" | "ativo" } | null;
+  }): HtmlSeguro {
+    const { csrf, p, acesso } = o;
+    if (!o.ehDono) {
+      return html`<p class="ax-nota">O dono do negócio convida os profissionais.</p>`;
+    }
+    const base = `/painel/profissionais/${p.id}`;
+    if (acesso === null) {
+      return p.ativo
+        ? html`<p class="ax-nota">Convide por e-mail para este profissional ver só a agenda dele.</p>
+${formulario({ acao: `${base}/convite`, csrf, filhos: html`${campoTexto({ nome: "email", rotulo: "E-mail do profissional", tipo: "email", valor: "" })}${botao("Enviar convite")}` })}`
+        : html`<p class="ax-nota">Reative o profissional para convidar.</p>`;
+    }
+    if (acesso.situacao === "suspenso") {
+      return html`<p>O acesso de ${acesso.email} está pausado.</p>
+${formulario({ acao: `${base}/acesso/devolver`, csrf, filhos: botao("Devolver o acesso") })}`;
+    }
+    const nota =
+      acesso.situacao === "convite_pendente"
+        ? html`<p class="ax-nota">Convite enviado para ${acesso.email}. Falta definir a senha: o link vale 30 minutos. Se o link vencer, a pessoa usa "Esqueci minha senha" na tela de entrada.</p>`
+        : html`<p>${acesso.email} tem acesso ao painel.</p>`;
+    return html`${nota}
+${formulario({ acao: `${base}/acesso/tirar`, csrf, filhos: botao("Tirar o acesso", "linha") })}`;
+  }
+
   async function paginaEdicao(
     req: FastifyRequest,
     reply: FastifyReply,
@@ -252,6 +299,13 @@ ${profissionais.map(
     },
   ): Promise<FastifyReply> {
     const servicos = await listarServicos(empresaDaConfiguracao(req));
+    const sessao = sessaoDaRequisicao(req);
+    const ehDono = sessao.papel === "dono";
+    const acesso = ehDono
+      ? ((await plat.acessoDosProfissionais(sessao.tokenHash)).find(
+          (a) => a.profissionalId === p.id,
+        ) ?? null)
+      : null;
     return entregar(req, reply, {
       ...(e.status ? { status: e.status } : {}),
       titulo: "Editar profissional",
@@ -261,6 +315,10 @@ ${profissionais.map(
 <div class="ax-cartao">
 <p class="pn-links">${p.ativo ? html`<span class="ax-selo ok">Ativo</span>` : html`<span class="ax-selo vazado">Desativado</span>`}</p>
 ${formularioProfissional({ csrf, acao: `/painel/profissionais/${p.id}`, servicos, nome: e.nome ?? p.nome, marcados: e.marcados ?? new Set(p.servicoIds), erros: e.erros ?? {}, textoBotao: "Salvar" })}
+</div>
+<div class="ax-cartao">
+<h2>Acesso ao painel</h2>
+${acessoAoPainel({ csrf, p, ehDono, acesso })}
 </div>
 <div class="ax-cartao">
 ${
@@ -387,4 +445,123 @@ ${formulario({ acao: `/painel/profissionais/${p.id}/reativar`, csrf, filhos: bot
     }
     return reply.redirect(`/painel/profissionais/${id}?ok=reativado`, 303);
   });
+
+  // ---------------------------------------------------------------------------------------
+  // Acesso do profissional ao painel (só o dono)
+  // ---------------------------------------------------------------------------------------
+
+  const semPermissao = (reply: FastifyReply) =>
+    reply
+      .code(403)
+      .type("text/html; charset=utf-8")
+      .send(
+        paginaErro(
+          403,
+          "Sem permissão",
+          "Só o dono do negócio pode mudar o acesso dos profissionais.",
+        ),
+      );
+
+  app.post("/painel/profissionais/:id/convite", guarda, async (req, reply) => {
+    const sessao = sessaoDaRequisicao(req);
+    if (sessao.papel !== "dono") {
+      return semPermissao(reply);
+    }
+    const id = idDaUrl(req);
+    const p = id === null ? null : await lerProfissional(empresaDaConfiguracao(req), id);
+    if (id === null || p === null) {
+      return semProfissional(reply);
+    }
+    const email = parseEmail(textoDoCorpo(req.body, "email"));
+    if (email === null) {
+      return paginaEdicao(req, reply, p, {
+        status: 400,
+        erroGeral: "Este e-mail não parece certo.",
+      });
+    }
+    const token = gerarToken();
+    let r: Awaited<ReturnType<typeof plat.convidarProfissional>>;
+    try {
+      r = await plat.convidarProfissional(sessao.tokenHash, {
+        profissionalId: id,
+        email,
+        conviteTokenHash: hashToken(token),
+      });
+    } catch (erro) {
+      const falha = (status: number, texto: string) =>
+        paginaEdicao(req, reply, p, { status, erroGeral: texto });
+      if (erro instanceof ErroEmailJaCadastrado) {
+        return falha(409, "Não foi possível usar este e-mail. Use outro e-mail.");
+      }
+      if (erro instanceof ErroLimiteConvites) {
+        return falha(429, "Você já enviou muitos convites. Tente de novo mais tarde.");
+      }
+      if (erro instanceof ErroProfissionalInativo) {
+        return falha(409, "Este profissional está desativado. Reative antes de convidar.");
+      }
+      if (erro instanceof ErroProfissionalJaTemConta) {
+        return falha(409, "Este profissional já tem acesso ao painel.");
+      }
+      if (erro instanceof ErroProfissionalInexistente) {
+        return semProfissional(reply);
+      }
+      if (erro instanceof ErroSemPermissao) {
+        return semPermissao(reply);
+      }
+      throw erro;
+    }
+    if (r.situacao === "ligada") {
+      return reply.redirect(`/painel/profissionais/${id}?ok=ligada`, 303);
+    }
+    let enviado = false;
+    try {
+      await enviador.enviar(
+        modeloConvite({ para: email, nome: p.nome, token, painelUrlBase: config.painelUrlBase }),
+      );
+      enviado = true;
+    } catch (erroEnvio) {
+      req.log.error({ err: erroEnvio }, "convite de profissional não enviado");
+    }
+    return reply.redirect(
+      `/painel/profissionais/${id}?ok=${enviado ? "convite" : "convite_sem_envio"}`,
+      303,
+    );
+  });
+
+  async function mudarAcesso(
+    req: FastifyRequest,
+    reply: FastifyReply,
+    ativo: boolean,
+  ): Promise<FastifyReply> {
+    const sessao = sessaoDaRequisicao(req);
+    if (sessao.papel !== "dono") {
+      return semPermissao(reply);
+    }
+    const id = idDaUrl(req);
+    let achou = false;
+    if (id !== null) {
+      try {
+        achou = await plat.alterarAcessoProfissional(sessao.tokenHash, id, ativo);
+      } catch (erro) {
+        if (erro instanceof ErroSemPermissao) {
+          return semPermissao(reply);
+        }
+        throw erro;
+      }
+    }
+    if (id === null || !achou) {
+      return semProfissional(reply);
+    }
+    return reply.redirect(
+      `/painel/profissionais/${id}?ok=${ativo ? "acesso_devolvido" : "acesso_tirado"}`,
+      303,
+    );
+  }
+
+  app.post("/painel/profissionais/:id/acesso/tirar", guarda, (req, reply) =>
+    mudarAcesso(req, reply, false),
+  );
+  app.post("/painel/profissionais/:id/acesso/devolver", guarda, (req, reply) =>
+    mudarAcesso(req, reply, true),
+  );
 }

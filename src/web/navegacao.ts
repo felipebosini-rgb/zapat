@@ -4,11 +4,17 @@ import type { SessaoAtual } from "./sessao.ts";
 /**
  * Links do cabeçalho do painel da empresa. Dono: Início, Empresa, Serviços, Horários, Agenda, Profissionais.
  * Administrador atuando numa empresa: o mesmo, mais "Empresas" para voltar à administração.
- * Funcionário: sem configuração, sem links.
+ * Funcionário ligado a um profissional: só a própria agenda e os compromissos pessoais.
+ * Funcionário sem vínculo: sem links.
  */
 export function navegacaoDoPainel(sessao: SessaoAtual): readonly LinkNav[] {
   if (sessao.papel === "funcionario") {
-    return [];
+    return sessao.profissionalId
+      ? [
+          { texto: "Minha agenda", href: "/painel/minha-agenda" },
+          { texto: "Meus compromissos", href: "/painel/meus-compromissos" },
+        ]
+      : [];
   }
   const configuracao: readonly LinkNav[] = [
     { texto: "Início", href: "/painel" },

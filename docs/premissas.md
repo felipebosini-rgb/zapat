@@ -280,3 +280,11 @@ Todas as perguntas do briefing foram respondidas pelo Felipe.
 | Texto com caractere de controle | Cliente, observação, motivo, título, descrição e nome do profissional recusam caractere de controle (NUL e afins) com 400 e mensagem no campo; só observação, motivo e descrição aceitam quebra de linha. A checagem mora em `src/dominio/texto.ts` e vale também na camada db | NUL derrubava a requisição com erro 500 |
 | Horário de verão: pendências | Hora ambígua (repetida na saída do verão) aparece duas vezes com o mesmo rótulo "HH:MM", sem aviso; hora inexistente (pulada na entrada) vira o instante que o PostgreSQL escolher, sem aviso na tela. Fica pendente: rótulo que diferencie as duas e aviso ao criar compromisso com hora inexistente ou ambígua | Só afeta empresas em fuso com horário de verão; o piloto usa São Paulo (sem verão) |
 | Pendências | Telas de busca por cliente, calendário da semana e do mês, bloquear vários dias de uma vez, nome de quem fez cada ação no histórico, link público (1.3b) | Fora do pedido desta fatia |
+
+## 14. Decisões do módulo de funcionários (login do profissional)
+
+- O funcionário passa a poder ter conta ligada a UM profissional (uma conta por profissional). Ele vê e mexe só na agenda e nos compromissos dele, sem preço e sem regras. O escopo vem só do guarda (nunca do corpo ou da URL) e é aplicado também pelo banco (RLS por profissional, mais o gatilho "só o dono" nas tabelas de configuração).
+- Só o dono convida, tira e devolve o acesso. O administrador Axiordos atuando não convida. Tirar o acesso desativa a conta, revoga sessões e invalida links. Se o profissional é desativado, o painel dele mostra "Acesso pausado".
+- Se o e-mail já é de um funcionário ativo da mesma empresa sem vínculo, a conta só é ligada (sem e-mail). Outro e-mail já cadastrado dá a mesma resposta genérica de sempre.
+- Riscos aceitos: o convite revela, a quem é dono, se um e-mail já existe (limitado pela sessão do dono); convites recusados não contam no limite; o preço continua legível no banco (só a tela esconde); quem atende em duas casas precisa de dois e-mails; desfazer o vínculo e trocar o e-mail ficam fora deste módulo.
+

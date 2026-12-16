@@ -1,4 +1,9 @@
-import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import type {
+  FastifyInstance,
+  FastifyReply,
+  FastifyRequest,
+  preHandlerAsyncHookHandler,
+} from "fastify";
 import type { ConfigPainel } from "../../config.ts";
 import {
   type Agendamento,
@@ -13,6 +18,7 @@ import {
   type Profissional,
   remarcar,
 } from "../../db/agenda.ts";
+import { type AlvoEmpresa, empresaDoAlvo, profissionalDoAlvo } from "../../db/com-empresa.ts";
 import {
   lerAntecedencia,
   lerEmpresa,
@@ -46,7 +52,13 @@ import {
   campoTexto,
   formulario,
 } from "../formularios.ts";
-import { empresaDaConfiguracao, exigirConfigurador, sessaoDaRequisicao } from "../guardas.ts";
+import {
+  empresaDaConfiguracao,
+  escopoDaRequisicao,
+  exigirConfigurador,
+  exigirProfissional,
+  sessaoDaRequisicao,
+} from "../guardas.ts";
 import { type HtmlSeguro, html } from "../html.ts";
 import { paginaErro, renderizarPagina } from "../layout.ts";
 import { navegacaoDoPainel } from "../navegacao.ts";
@@ -284,17 +296,66 @@ function lerInstante(texto: string): Date | null {
 }
 
 // ---------------------------------------------------------------------------------------------
+// Modos: a mesma agenda para o dono e para o profissional
+// ---------------------------------------------------------------------------------------------
+
+/**
+ * Como as telas da agenda (e dos compromissos) se comportam: para o dono (a empresa inteira) ou
+ * para o profissional (só a agenda dele). O alvo (empresa, ou empresa e profissional) vem SEMPRE
+ * da guarda, nunca do corpo nem da URL.
+ */
+export interface ModoAgenda {
+  /** Caminho da agenda: "/painel/agenda" (dono) ou "/painel/minha-agenda" (profissional). */
+  readonly prefixo: string;
+  /** Caminho dos compromissos pessoais: "/painel/bloqueios" ou "/painel/meus-compromissos". */
+  readonly prefixoCompromissos: string;
+  /** Guarda das rotas (preHandler). */
+  readonly guarda: preHandlerAsyncHookHandler;
+  /** Alvo do banco da requisição (só vale depois da guarda). */
+  alvo(req: FastifyRequest): AlvoEmpresa;
+  /** O dono escolhe o profissional; o profissional é sempre o da sessão (o campo do corpo é ignorado). */
+  readonly escolheProfissional: boolean;
+  /** Mostra preço (R$). O profissional nunca vê preço. */
+  readonly mostraPreco: boolean;
+  /** Mostra e registra as regras da agenda (antecedência): só o dono. */
+  readonly mostraRegras: boolean;
+}
+
+export const MODO_DONO: ModoAgenda = {
+  prefixo: "/painel/agenda",
+  prefixoCompromissos: "/painel/bloqueios",
+  guarda: exigirConfigurador,
+  alvo: (req) => empresaDaConfiguracao(req),
+  escolheProfissional: true,
+  mostraPreco: true,
+  mostraRegras: true,
+};
+
+export const MODO_PROFISSIONAL: ModoAgenda = {
+  prefixo: "/painel/minha-agenda",
+  prefixoCompromissos: "/painel/meus-compromissos",
+  guarda: exigirProfissional,
+  alvo: (req) => escopoDaRequisicao(req),
+  escolheProfissional: false,
+  mostraPreco: false,
+  mostraRegras: false,
+};
+
+// ---------------------------------------------------------------------------------------------
 // Rotas
 // ---------------------------------------------------------------------------------------------
 
 /**
- * Agenda no painel: dia, marcar, detalhe, cancelar, remarcar e regras. Todas passam por
- * `exigirConfigurador` (dono ou administrador atuando; funcionário 403). A empresa vem SEMPRE da
- * sessão e o ator da auditoria é a conta da sessão. Nenhuma rota passa `{ agora }` para o banco.
+ * Agenda no painel: dia, marcar, detalhe, cancelar, remarcar e regras. No modo do dono, todas
+ * passam por `exigirConfigurador` (dono ou administrador atuando; funcionário 403); no modo do
+ * profissional, por `exigirProfissional` (só a agenda dele, sem preço e sem regras). A empresa (e o
+ * profissional) vêm SEMPRE da sessão e o ator da auditoria é a conta da sessão. Nenhuma rota passa
+ * o relógio para o banco.
  */
-export function registrarAgenda(app: FastifyInstance): void {
+export function registrarAgenda(app: FastifyInstance, modo: ModoAgenda = MODO_DONO): void {
   const { config } = app.painel;
-  const guarda = { preHandler: exigirConfigurador };
+  const guarda = { preHandler: modo.guarda };
+  const P = modo.prefixo;
   const entregar = (req: FastifyRequest, reply: FastifyReply, p: PaginaDoPainel) =>
     entregarPagina(config, req, reply, p);
 
@@ -302,17 +363,20 @@ export function registrarAgenda(app: FastifyInstance): void {
     paginaNaoEncontrada(
       reply,
       "Horário não encontrado",
-      "Este horário não foi encontrado na sua empresa.",
+      modo.escolheProfissional
+        ? "Este horário não foi encontrado na sua empresa."
+        : "Não encontramos este horário na sua agenda.",
     );
 
   // -------------------------------------------------------------------------------------------
   // Agenda do dia
   // -------------------------------------------------------------------------------------------
 
-  app.get("/painel/agenda", guarda, async (req, reply) => {
-    const empresaId = empresaDaConfiguracao(req);
+  app.get(P, guarda, async (req, reply) => {
+    const alvo = modo.alvo(req);
+    const empresaId = empresaDoAlvo(alvo);
     const empresa = await lerEmpresa(empresaId);
-    const hoje = await diaDeHoje(empresaId);
+    const hoje = await diaDeHoje(alvo);
     if (empresa === null || hoje === null) {
       return paginaNaoEncontrada(
         reply,
@@ -322,10 +386,11 @@ export function registrarAgenda(app: FastifyInstance): void {
     }
     const fuso = empresa.fusoHorario;
     const dia = lerDia(parametro(req, "data")) ?? hoje;
-    const filtroTexto = parametro(req, "profissional");
+    // O profissional não escolhe profissional: o filtro da URL é ignorado (a RLS também o limita).
+    const filtroTexto = modo.escolheProfissional ? parametro(req, "profissional") : "";
     const filtro = filtroTexto === "" ? null : lerUuid(filtroTexto);
     const encerrados = parametro(req, "cancelados") === "1";
-    const profissionais = await listarProfissionais(empresaId);
+    const profissionais = await listarProfissionais(alvo);
     if (filtroTexto !== "" && !profissionais.some((p) => p.id === filtro)) {
       return paginaNaoEncontrada(
         reply,
@@ -333,7 +398,7 @@ export function registrarAgenda(app: FastifyInstance): void {
         "Este profissional não foi encontrado na sua empresa.",
       );
     }
-    const { agendamentos, bloqueios } = await agendaDoDia(empresaId, {
+    const { agendamentos, bloqueios } = await agendaDoDia(alvo, {
       dia,
       ...(filtro === null ? {} : { profissionalId: filtro }),
       incluirEncerrados: encerrados,
@@ -366,20 +431,20 @@ export function registrarAgenda(app: FastifyInstance): void {
 <section class="ax-cartao">
 <h2 class="ax-titulo-secao">${diaPorExtenso(dia)}</h2>
 <p class="pn-links">
-<a href="${comQuery("/painel/agenda", { ...base, data: somarDias(dia, -1) })}">Dia anterior</a>
-<a href="${comQuery("/painel/agenda", { ...base, data: somarDias(dia, 1) })}">Próximo dia</a>
-<a href="${comQuery("/painel/agenda", { ...base, data: hoje })}">Hoje</a>
+<a href="${comQuery(P, { ...base, data: somarDias(dia, -1) })}">Dia anterior</a>
+<a href="${comQuery(P, { ...base, data: somarDias(dia, 1) })}">Próximo dia</a>
+<a href="${comQuery(P, { ...base, data: hoje })}">Hoje</a>
 </p>
-<form method="get" action="/painel/agenda">
+<form method="get" action="${P}">
 ${campoTexto({ nome: "data", rotulo: "Dia", tipo: "date", valor: dia })}
-${campoSelecao({ nome: "profissional", rotulo: "Profissional", obrigatorio: false, opcoes: [{ valor: "", texto: "Todos" }, ...profissionais.map((p) => ({ valor: p.id, texto: p.ativo ? p.nome : `${p.nome} (desativado)` }))], selecionado: filtro ?? "" })}
+${modo.escolheProfissional ? campoSelecao({ nome: "profissional", rotulo: "Profissional", obrigatorio: false, opcoes: [{ valor: "", texto: "Todos" }, ...profissionais.map((p) => ({ valor: p.id, texto: p.ativo ? p.nome : `${p.nome} (desativado)` }))], selecionado: filtro ?? "" }) : ""}
 ${caixaSimples({ nome: "cancelados", valor: "1", texto: "Mostrar também os cancelados e remarcados", marcada: encerrados })}
 ${botao("Ver este dia", "linha")}
 </form>
-<p class="pn-links"><a class="ax-botao" href="${comQuery("/painel/agenda/novo", { data: dia, profissional: filtro ?? undefined })}">Marcar horário</a><a href="${comQuery("/painel/bloqueios", { data: dia })}">Compromissos pessoais</a><a href="/painel/agenda/regras">Regras da agenda</a></p>
+<p class="pn-links"><a class="ax-botao" href="${comQuery(`${P}/novo`, { data: dia, profissional: filtro ?? undefined })}">Marcar horário</a><a href="${comQuery(modo.prefixoCompromissos, { data: dia })}">${modo.escolheProfissional ? "Compromissos pessoais" : "Meus compromissos"}</a>${modo.mostraRegras ? html`<a href="${P}/regras">Regras da agenda</a>` : ""}</p>
 </section>
 ${
-  profissionais.filter((p) => p.ativo).length === 0
+  modo.escolheProfissional && profissionais.filter((p) => p.ativo).length === 0
     ? html`<section class="ax-cartao"><p class="ax-nota">Você ainda não cadastrou nenhum profissional. <a href="/painel/profissionais/novo">Cadastrar o primeiro</a>.</p></section>`
     : ""
 }
@@ -408,9 +473,9 @@ ${
 <tbody>
 ${itens.map((i) =>
   i.a
-    ? html`<tr><td class="pn-hora">${descreverPeriodo(i.a.inicio, i.a.fim, fuso, dia)}</td><td>${i.a.clienteNome} <span class="ax-nota">${i.a.servicoNome}</span></td><td>${selo(i.a.status)}</td><td><a href="/painel/agenda/${i.a.id}">Ver</a></td></tr>`
+    ? html`<tr><td class="pn-hora">${descreverPeriodo(i.a.inicio, i.a.fim, fuso, dia)}</td><td>${i.a.clienteNome} <span class="ax-nota">${i.a.servicoNome}</span></td><td>${selo(i.a.status)}</td><td><a href="${P}/${i.a.id}">Ver</a></td></tr>`
     : i.b
-      ? html`<tr><td class="pn-hora">${descreverPeriodo(i.b.inicio, i.b.fim, fuso, dia)}</td><td>Compromisso: ${i.b.titulo}</td><td><span class="ax-selo vazado">Compromisso</span></td><td><a href="${comQuery("/painel/bloqueios", { data: dia })}">Ver</a></td></tr>`
+      ? html`<tr><td class="pn-hora">${descreverPeriodo(i.b.inicio, i.b.fim, fuso, dia)}</td><td>Compromisso: ${i.b.titulo}</td><td><span class="ax-selo vazado">Compromisso</span></td><td><a href="${comQuery(modo.prefixoCompromissos, { data: dia })}">Ver</a></td></tr>`
       : "",
 )}
 </tbody></table>`
@@ -465,18 +530,25 @@ ${botao(o.textoBotao)}`,
       valores: ValoresNovo;
     },
   ): Promise<FastifyReply> {
-    const empresaId = empresaDaConfiguracao(req);
+    const alvo = modo.alvo(req);
+    const empresaId = empresaDoAlvo(alvo);
     const [profissionais, servicos] = await Promise.all([
-      listarProfissionais(empresaId),
+      listarProfissionais(alvo),
       listarServicos(empresaId),
     ]);
     const ativosP = profissionais.filter((p) => p.ativo);
-    const ativosS = servicos.filter((s) => s.ativo);
     const v = e.valores;
     const pid = lerUuid(v.profissional);
     const sid = lerUuid(v.servico);
     const dia = lerDia(v.data);
-    const profissional = ativosP.find((p) => p.id === pid) ?? null;
+    // O dono escolhe o profissional; o profissional é sempre o da sessão (a única linha que ele vê).
+    const profissional = modo.escolheProfissional
+      ? (ativosP.find((p) => p.id === pid) ?? null)
+      : (ativosP[0] ?? null);
+    // O profissional só vê os serviços que ele faz.
+    const ativosS = servicos.filter(
+      (s) => s.ativo && (modo.escolheProfissional || profissional?.servicoIds.includes(s.id)),
+    );
     const servico = ativosS.find((s) => s.id === sid) ?? null;
 
     let aviso: HtmlSeguro | string = "";
@@ -487,7 +559,7 @@ ${botao(o.textoBotao)}`,
           "Esse profissional não faz esse serviço. Escolha outro profissional ou outro serviço.",
         );
       } else {
-        horarios = await horariosLivres(empresaId, {
+        horarios = await horariosLivres(alvo, {
           profissionalId: profissional.id,
           servicoId: servico.id,
           dia,
@@ -501,8 +573,8 @@ ${botao(o.textoBotao)}`,
       conteudo: (csrf) => html`${e.erroGeral ? avisoErro(e.erroGeral) : ""}
 <div class="ax-cartao">
 <p class="ax-intro">Passo 1: escolha quem atende, o serviço e o dia.</p>
-<form method="get" action="/painel/agenda/novo">
-${campoSelecao({ nome: "profissional", rotulo: "Profissional", opcoes: [{ valor: "", texto: "Escolha o profissional" }, ...ativosP.map((p) => ({ valor: p.id, texto: p.nome }))], selecionado: profissional?.id ?? "" })}
+<form method="get" action="${P}/novo">
+${modo.escolheProfissional ? campoSelecao({ nome: "profissional", rotulo: "Profissional", opcoes: [{ valor: "", texto: "Escolha o profissional" }, ...ativosP.map((p) => ({ valor: p.id, texto: p.nome }))], selecionado: profissional?.id ?? "" }) : ""}
 ${campoSelecao({ nome: "servico", rotulo: "Serviço", opcoes: [{ valor: "", texto: "Escolha o serviço" }, ...ativosS.map((s) => ({ valor: s.id, texto: `${s.nome} (${s.duracaoMin} min)` }))], selecionado: servico?.id ?? "" })}
 ${campoTexto({ nome: "data", rotulo: "Dia", tipo: "date", valor: dia ?? "" })}
 ${botao("Ver horários livres", "linha")}
@@ -511,15 +583,17 @@ ${botao("Ver horários livres", "linha")}
 ${
   profissional !== null && servico !== null && dia !== null
     ? html`<div class="ax-cartao">
-<p class="ax-intro">Passo 2: ${servico.nome} com ${profissional.nome}, em ${diaPorExtenso(dia)}.</p>
+<p class="ax-intro">Passo 2: ${servico.nome}${modo.escolheProfissional ? html` com ${profissional.nome}` : ""}, em ${diaPorExtenso(dia)}.</p>
 ${aviso}
 ${
   horarios === null
     ? ""
     : horariosEmFormulario({
         csrf,
-        acao: "/painel/agenda/novo",
-        escondidos: { profissional: profissional.id, servico: servico.id, data: dia },
+        acao: `${P}/novo`,
+        escondidos: modo.escolheProfissional
+          ? { profissional: profissional.id, servico: servico.id, data: dia }
+          : { servico: servico.id, data: dia },
         horarios,
         escolhido: v.inicio ?? "",
         ...(erros.inicio ? { erro: erros.inicio } : {}),
@@ -531,28 +605,31 @@ ${campoAreaTexto({ nome: "observacao", rotulo: "Observação (se quiser)", valor
 </div>`
     : ""
 }
-<p class="pn-links"><a href="${comQuery("/painel/agenda", { data: dia ?? undefined })}">Voltar para a agenda</a></p>`,
+<p class="pn-links"><a href="${comQuery(P, { data: dia ?? undefined })}">Voltar para a agenda</a></p>`,
     });
   }
 
-  app.get("/painel/agenda/novo", guarda, async (req, reply) => {
-    const empresaId = empresaDaConfiguracao(req);
-    const hoje = await diaDeHoje(empresaId);
+  app.get(`${P}/novo`, guarda, async (req, reply) => {
+    const hoje = await diaDeHoje(modo.alvo(req));
     const data = parametro(req, "data");
     return paginaNovo(req, reply, {
       valores: {
-        profissional: parametro(req, "profissional"),
+        profissional: modo.escolheProfissional ? parametro(req, "profissional") : "",
         servico: parametro(req, "servico"),
         data: data === "" ? (hoje ?? "") : data,
       },
     });
   });
 
-  app.post("/painel/agenda/novo", guarda, async (req, reply) => {
-    const empresaId = empresaDaConfiguracao(req);
+  app.post(`${P}/novo`, guarda, async (req, reply) => {
+    const alvo = modo.alvo(req);
+    const empresaId = empresaDoAlvo(alvo);
     const ator = sessaoDaRequisicao(req).contaId;
     const valores: ValoresNovo = {
-      profissional: textoDoCorpo(req.body, "profissional"),
+      // O profissional do corpo só vale para o dono; o profissional usa sempre o da sessão.
+      profissional: modo.escolheProfissional
+        ? textoDoCorpo(req.body, "profissional")
+        : (profissionalDoAlvo(alvo) ?? ""),
       servico: textoDoCorpo(req.body, "servico"),
       data: textoDoCorpo(req.body, "data"),
       inicio: textoDoCorpo(req.body, "inicio"),
@@ -561,13 +638,15 @@ ${campoAreaTexto({ nome: "observacao", rotulo: "Observação (se quiser)", valor
     };
     const pid = lerUuid(valores.profissional);
     const sid = lerUuid(valores.servico);
-    const profissional = pid === null ? null : await lerProfissional(empresaId, pid);
+    const profissional = pid === null ? null : await lerProfissional(alvo, pid);
     const servico = sid === null ? null : await lerServico(empresaId, sid);
     if (profissional === null || servico === null || pid === null || sid === null) {
       return paginaNaoEncontrada(
         reply,
         "Não encontrado",
-        "Não encontramos este profissional ou este serviço na sua empresa.",
+        modo.escolheProfissional
+          ? "Não encontramos este profissional ou este serviço na sua empresa."
+          : "Não encontramos este serviço.",
       );
     }
     const erros: Record<string, string> = {};
@@ -590,7 +669,7 @@ ${campoAreaTexto({ nome: "observacao", rotulo: "Observação (se quiser)", valor
     if (inicio === null || cliente === null || observacao === undefined) {
       return paginaNovo(req, reply, { status: 400, valores, erros });
     }
-    const r = await marcar(empresaId, ator, {
+    const r = await marcar(alvo, ator, {
       profissionalId: pid,
       servicoId: sid,
       inicio,
@@ -598,7 +677,7 @@ ${campoAreaTexto({ nome: "observacao", rotulo: "Observação (se quiser)", valor
       observacao,
     });
     if (r.ok) {
-      return reply.redirect(`/painel/agenda/${r.id}?ok=marcado`, 303);
+      return reply.redirect(`${P}/${r.id}?ok=marcado`, 303);
     }
     const recusa = RECUSAS[r.motivo];
     return paginaNovo(req, reply, {
@@ -612,73 +691,82 @@ ${campoAreaTexto({ nome: "observacao", rotulo: "Observação (se quiser)", valor
   // Regras (antes de /:id; rotas fixas têm prioridade, mas fica mais claro assim)
   // -------------------------------------------------------------------------------------------
 
-  async function paginaRegras(
-    req: FastifyRequest,
-    reply: FastifyReply,
-    e: { status?: number; sucesso?: ChaveSucesso; erro?: string; atual: number },
-  ): Promise<FastifyReply> {
-    const opcoes = ANTECEDENCIAS.some((a) => a.valor === e.atual)
-      ? ANTECEDENCIAS
-      : [...ANTECEDENCIAS, { valor: e.atual, texto: `${e.atual} minutos (valor de hoje)` }];
-    return entregar(req, reply, {
-      ...(e.status ? { status: e.status } : {}),
-      titulo: "Regras da agenda",
-      conteudo: (csrf) => html`${e.sucesso ? avisoOk(SUCESSOS[e.sucesso]) : ""}
+  function registrarRegras(): void {
+    async function paginaRegras(
+      req: FastifyRequest,
+      reply: FastifyReply,
+      e: { status?: number; sucesso?: ChaveSucesso; erro?: string; atual: number },
+    ): Promise<FastifyReply> {
+      const opcoes = ANTECEDENCIAS.some((a) => a.valor === e.atual)
+        ? ANTECEDENCIAS
+        : [...ANTECEDENCIAS, { valor: e.atual, texto: `${e.atual} minutos (valor de hoje)` }];
+      return entregar(req, reply, {
+        ...(e.status ? { status: e.status } : {}),
+        titulo: "Regras da agenda",
+        conteudo: (csrf) => html`${e.sucesso ? avisoOk(SUCESSOS[e.sucesso]) : ""}
 <div class="ax-cartao">
 ${formulario({
-  acao: "/painel/agenda/regras",
+  acao: `${P}/regras`,
   csrf,
   filhos: html`${campoSelecao({ nome: "antecedencia", rotulo: "Antecedência mínima", opcoes: opcoes.map((a) => ({ valor: String(a.valor), texto: a.texto })), selecionado: String(e.atual), ...(e.erro ? { erro: e.erro } : {}), ajuda: "Quanto tempo antes do horário ainda dá para marcar. Exemplo: com 2 horas, quem pede às 10:00 só consegue horário a partir das 12:00." })}
 ${botao("Salvar")}`,
 })}
 </div>
-<p class="pn-links"><a href="/painel/agenda">Voltar para a agenda</a></p>`,
-    });
-  }
-
-  app.get("/painel/agenda/regras", guarda, async (req, reply) => {
-    const atual = await lerAntecedencia(empresaDaConfiguracao(req));
-    if (atual === null) {
-      return paginaNaoEncontrada(
-        reply,
-        "Empresa não encontrada",
-        "Esta empresa não foi encontrada.",
-      );
-    }
-    const ok = parametro(req, "ok");
-    return paginaRegras(req, reply, { ...(ehChaveSucesso(ok) ? { sucesso: ok } : {}), atual });
-  });
-
-  app.post("/painel/agenda/regras", guarda, async (req, reply) => {
-    const empresaId = empresaDaConfiguracao(req);
-    const atual = await lerAntecedencia(empresaId);
-    if (atual === null) {
-      return paginaNaoEncontrada(
-        reply,
-        "Empresa não encontrada",
-        "Esta empresa não foi encontrada.",
-      );
-    }
-    const escolhida = ANTECEDENCIAS.find(
-      (a) => String(a.valor) === textoDoCorpo(req.body, "antecedencia"),
-    );
-    if (escolhida === undefined) {
-      return paginaRegras(req, reply, {
-        status: 400,
-        erro: "Escolha uma das opções da lista.",
-        atual,
+<p class="pn-links"><a href="${P}">Voltar para a agenda</a></p>`,
       });
     }
-    const r = await salvarAntecedencia(empresaId, sessaoDaRequisicao(req).contaId, escolhida.valor);
-    if (r !== "ok") {
-      return paginaNaoEncontrada(
-        reply,
-        "Empresa não encontrada",
-        "Esta empresa não foi encontrada.",
+
+    app.get(`${P}/regras`, guarda, async (req, reply) => {
+      const atual = await lerAntecedencia(empresaDoAlvo(modo.alvo(req)));
+      if (atual === null) {
+        return paginaNaoEncontrada(
+          reply,
+          "Empresa não encontrada",
+          "Esta empresa não foi encontrada.",
+        );
+      }
+      const ok = parametro(req, "ok");
+      return paginaRegras(req, reply, { ...(ehChaveSucesso(ok) ? { sucesso: ok } : {}), atual });
+    });
+
+    app.post(`${P}/regras`, guarda, async (req, reply) => {
+      const empresaId = empresaDoAlvo(modo.alvo(req));
+      const atual = await lerAntecedencia(empresaId);
+      if (atual === null) {
+        return paginaNaoEncontrada(
+          reply,
+          "Empresa não encontrada",
+          "Esta empresa não foi encontrada.",
+        );
+      }
+      const escolhida = ANTECEDENCIAS.find(
+        (a) => String(a.valor) === textoDoCorpo(req.body, "antecedencia"),
       );
-    }
-    return reply.redirect("/painel/agenda/regras?ok=regras", 303);
-  });
+      if (escolhida === undefined) {
+        return paginaRegras(req, reply, {
+          status: 400,
+          erro: "Escolha uma das opções da lista.",
+          atual,
+        });
+      }
+      const r = await salvarAntecedencia(
+        empresaId,
+        sessaoDaRequisicao(req).contaId,
+        escolhida.valor,
+      );
+      if (r !== "ok") {
+        return paginaNaoEncontrada(
+          reply,
+          "Empresa não encontrada",
+          "Esta empresa não foi encontrada.",
+        );
+      }
+      return reply.redirect(`${P}/regras?ok=regras`, 303);
+    });
+  }
+  if (modo.mostraRegras) {
+    registrarRegras();
+  }
 
   // -------------------------------------------------------------------------------------------
   // Detalhe e histórico
@@ -697,11 +785,12 @@ ${botao("Salvar")}`,
     return "Horário alterado";
   }
 
-  app.get("/painel/agenda/:id", guarda, async (req, reply) => {
-    const empresaId = empresaDaConfiguracao(req);
+  app.get(`${P}/:id`, guarda, async (req, reply) => {
+    const alvo = modo.alvo(req);
+    const empresaId = empresaDoAlvo(alvo);
     const id = idDaUrl(req);
     const [detalhe, empresa] = await Promise.all([
-      id === null ? null : detalheAgendamento(empresaId, id),
+      id === null ? null : detalheAgendamento(alvo, id),
       lerEmpresa(empresaId),
     ]);
     if (detalhe === null || empresa === null) {
@@ -713,7 +802,7 @@ ${botao("Salvar")}`,
     const ok = parametro(req, "ok");
     // Relógio do PostgreSQL (o mesmo que o POST usa), não o do processo.
     const podeAlterar =
-      a.status === "confirmado" && a.inicio.getTime() > (await agoraDoBanco(empresaId)).getTime();
+      a.status === "confirmado" && a.inicio.getTime() > (await agoraDoBanco(alvo)).getTime();
     return entregar(req, reply, {
       titulo: "Horário marcado",
       conteudo: () => html`${ehChaveSucesso(ok) ? avisoOk(SUCESSOS[ok]) : ""}
@@ -722,18 +811,18 @@ ${botao("Salvar")}`,
 <dl class="pn-dados">
 <dt>Cliente</dt><dd>${a.clienteNome}</dd>
 <dt>Serviço</dt><dd>${a.servicoNome}</dd>
-<dt>Profissional</dt><dd>${a.profissionalNome}</dd>
+${modo.escolheProfissional ? html`<dt>Profissional</dt><dd>${a.profissionalNome}</dd>` : ""}
 <dt>Dia</dt><dd>${diaPorExtenso(diaLocal(a.inicio, fuso))}</dd>
 <dt>Hora</dt><dd class="pn-hora">${formatarHora(a.inicio, fuso)} às ${formatarHora(a.fim, fuso)}</dd>
-<dt>Preço combinado</dt><dd class="pn-hora">${formatarReais(a.precoCentavos)}</dd>
+${modo.mostraPreco ? html`<dt>Preço combinado</dt><dd class="pn-hora">${formatarReais(a.precoCentavos)}</dd>` : ""}
 ${a.observacao ? html`<dt>Observação</dt><dd>${a.observacao}</dd>` : ""}
 ${a.status === "cancelado" ? html`<dt>Motivo do cancelamento</dt><dd>${a.motivoCancelamento ?? "Não informado"}</dd>` : ""}
-${detalhe.remarcadoDeId ? html`<dt>Remarcado de</dt><dd><a href="/painel/agenda/${detalhe.remarcadoDeId}">ver o horário antigo</a></dd>` : ""}
-${detalhe.remarcadoParaId ? html`<dt>Remarcado para</dt><dd><a href="/painel/agenda/${detalhe.remarcadoParaId}">ver o horário novo</a></dd>` : ""}
+${detalhe.remarcadoDeId ? html`<dt>Remarcado de</dt><dd><a href="${P}/${detalhe.remarcadoDeId}">ver o horário antigo</a></dd>` : ""}
+${detalhe.remarcadoParaId ? html`<dt>Remarcado para</dt><dd><a href="${P}/${detalhe.remarcadoParaId}">ver o horário novo</a></dd>` : ""}
 </dl>
 ${
   podeAlterar
-    ? html`<p class="pn-links"><a class="ax-botao" href="/painel/agenda/${a.id}/remarcar">Remarcar</a><a class="ax-botao linha" href="/painel/agenda/${a.id}/cancelar">Cancelar horário</a></p>`
+    ? html`<p class="pn-links"><a class="ax-botao" href="${P}/${a.id}/remarcar">Remarcar</a><a class="ax-botao linha" href="${P}/${a.id}/cancelar">Cancelar horário</a></p>`
     : ""
 }
 </div>
@@ -743,7 +832,7 @@ ${
 ${detalhe.historico.map((h) => html`<li>${descreverEvento(h)} em ${formatarDiaHora(h.criadoEm, fuso)}, por ${h.atorId === sessao.contaId ? "você" : "outra pessoa da equipe"}.</li>`)}
 </ul>
 </div>
-<p class="pn-links"><a href="${comQuery("/painel/agenda", { data: diaLocal(a.inicio, fuso) })}">Voltar para a agenda</a></p>`,
+<p class="pn-links"><a href="${comQuery(P, { data: diaLocal(a.inicio, fuso) })}">Voltar para a agenda</a></p>`,
     });
   });
 
@@ -757,29 +846,29 @@ ${detalhe.historico.map((h) => html`<li>${descreverEvento(h)} em ${formatarDiaHo
     a: Agendamento,
     e: { status?: number; erroGeral?: string; erro?: string; motivo?: string },
   ): Promise<FastifyReply> {
-    const empresa = await lerEmpresa(empresaDaConfiguracao(req));
+    const empresa = await lerEmpresa(empresaDoAlvo(modo.alvo(req)));
     const fuso = empresa?.fusoHorario ?? "America/Sao_Paulo";
     return entregar(req, reply, {
       ...(e.status ? { status: e.status } : {}),
       titulo: "Cancelar horário",
       conteudo: (csrf) => html`${e.erroGeral ? avisoErro(e.erroGeral) : ""}
 <div class="ax-cartao">
-<p class="ax-intro">Cancelar o horário de ${a.clienteNome}, ${a.servicoNome}, em ${formatarDiaHora(a.inicio, fuso)}, com ${a.profissionalNome}?</p>
+<p class="ax-intro">Cancelar o horário de ${a.clienteNome}, ${a.servicoNome}, em ${formatarDiaHora(a.inicio, fuso)}${modo.escolheProfissional ? html`, com ${a.profissionalNome}` : ""}?</p>
 <p class="ax-nota">O horário fica guardado no histórico como cancelado.</p>
 ${formulario({
-  acao: `/painel/agenda/${a.id}/cancelar`,
+  acao: `${P}/${a.id}/cancelar`,
   csrf,
   filhos: html`${campoAreaTexto({ nome: "motivo", rotulo: "Motivo (se quiser)", valor: e.motivo ?? "", ...(e.erro ? { erro: e.erro } : {}), maximo: MOTIVO_CANCELAMENTO_MAX })}
 ${botao("Sim, cancelar o horário")}`,
 })}
-<p class="pn-links"><a href="/painel/agenda/${a.id}">Não, voltar</a></p>
+<p class="pn-links"><a href="${P}/${a.id}">Não, voltar</a></p>
 </div>`,
     });
   }
 
-  app.get("/painel/agenda/:id/cancelar", guarda, async (req, reply) => {
+  app.get(`${P}/:id/cancelar`, guarda, async (req, reply) => {
     const id = idDaUrl(req);
-    const a = id === null ? null : await lerAgendamento(empresaDaConfiguracao(req), id);
+    const a = id === null ? null : await lerAgendamento(modo.alvo(req), id);
     if (a === null) {
       return semAgendamento(reply);
     }
@@ -792,18 +881,18 @@ ${botao("Sim, cancelar o horário")}`,
     return paginaCancelar(req, reply, a, {});
   });
 
-  app.post("/painel/agenda/:id/cancelar", guarda, async (req, reply) => {
-    const empresaId = empresaDaConfiguracao(req);
+  app.post(`${P}/:id/cancelar`, guarda, async (req, reply) => {
+    const alvo = modo.alvo(req);
     const id = idDaUrl(req);
-    const a = id === null ? null : await lerAgendamento(empresaId, id);
+    const a = id === null ? null : await lerAgendamento(alvo, id);
     if (id === null || a === null) {
       return semAgendamento(reply);
     }
     const motivo = textoDoCorpo(req.body, "motivo");
-    const r = await cancelar(empresaId, sessaoDaRequisicao(req).contaId, id, motivo);
+    const r = await cancelar(alvo, sessaoDaRequisicao(req).contaId, id, motivo);
     switch (r) {
       case "ok":
-        return reply.redirect(`/painel/agenda/${id}?ok=cancelado`, 303);
+        return reply.redirect(`${P}/${id}?ok=cancelado`, 303);
       case "nao_encontrado":
         return semAgendamento(reply);
       case "ja_alterado":
@@ -846,19 +935,22 @@ ${botao("Sim, cancelar o horário")}`,
       inicio?: string;
     },
   ): Promise<FastifyReply> {
-    const empresaId = empresaDaConfiguracao(req);
+    const alvo = modo.alvo(req);
     const [empresa, profissionais] = await Promise.all([
-      lerEmpresa(empresaId),
-      listarProfissionais(empresaId),
+      lerEmpresa(empresaDoAlvo(alvo)),
+      listarProfissionais(alvo),
     ]);
     const fuso = empresa?.fusoHorario ?? "America/Sao_Paulo";
     const ativos = profissionais.filter((p) => p.ativo || p.id === a.profissionalId);
-    const destino = ativos.find((p) => p.id === lerUuid(e.profissional)) ?? null;
+    // O profissional só remarca para si mesmo: o destino é sempre o dono do horário (o dele).
+    const destino = modo.escolheProfissional
+      ? (ativos.find((p) => p.id === lerUuid(e.profissional)) ?? null)
+      : (ativos.find((p) => p.id === a.profissionalId) ?? null);
     const dia = lerDia(e.data);
     const duracaoMin = Math.round((a.fim.getTime() - a.inicio.getTime()) / 60_000);
     let horarios: { inicio: Date; rotulo: string }[] | null = null;
     if (destino !== null && dia !== null) {
-      horarios = await horariosLivres(empresaId, {
+      horarios = await horariosLivres(alvo, {
         profissionalId: destino.id,
         duracaoMin,
         ignorarAgendamentoId: a.id,
@@ -871,10 +963,10 @@ ${botao("Sim, cancelar o horário")}`,
       titulo: "Remarcar horário",
       conteudo: (csrf) => html`${e.erroGeral ? avisoErro(e.erroGeral) : ""}
 <div class="ax-cartao">
-<p class="ax-intro">${a.clienteNome}, ${a.servicoNome}, hoje marcado para ${formatarDiaHora(a.inicio, fuso)}, com ${a.profissionalNome}.</p>
-<p class="ax-nota">O preço combinado (${formatarReais(a.precoCentavos)}) continua o mesmo.</p>
-<form method="get" action="/painel/agenda/${a.id}/remarcar">
-${campoSelecao({ nome: "profissional", rotulo: "Profissional", opcoes: ativos.map((p) => ({ valor: p.id, texto: p.nome })), selecionado: destino?.id ?? a.profissionalId })}
+<p class="ax-intro">${a.clienteNome}, ${a.servicoNome}, hoje marcado para ${formatarDiaHora(a.inicio, fuso)}${modo.escolheProfissional ? html`, com ${a.profissionalNome}` : ""}.</p>
+<p class="ax-nota">${modo.mostraPreco ? html`O preço combinado (${formatarReais(a.precoCentavos)}) continua o mesmo.` : "O serviço e o tempo do atendimento continuam os mesmos."}</p>
+<form method="get" action="${P}/${a.id}/remarcar">
+${modo.escolheProfissional ? campoSelecao({ nome: "profissional", rotulo: "Profissional", opcoes: ativos.map((p) => ({ valor: p.id, texto: p.nome })), selecionado: destino?.id ?? a.profissionalId }) : ""}
 ${campoTexto({ nome: "data", rotulo: "Novo dia", tipo: "date", valor: dia ?? "" })}
 ${botao("Ver horários livres", "linha")}
 </form>
@@ -882,11 +974,11 @@ ${botao("Ver horários livres", "linha")}
 ${
   destino !== null && dia !== null && horarios !== null
     ? html`<div class="ax-cartao">
-<p class="ax-intro">Novo horário em ${diaPorExtenso(dia)}, com ${destino.nome}.</p>
+<p class="ax-intro">Novo horário em ${diaPorExtenso(dia)}${modo.escolheProfissional ? html`, com ${destino.nome}` : ""}.</p>
 ${horariosEmFormulario({
   csrf,
-  acao: `/painel/agenda/${a.id}/remarcar`,
-  escondidos: { profissional: destino.id, data: dia },
+  acao: `${P}/${a.id}/remarcar`,
+  escondidos: modo.escolheProfissional ? { profissional: destino.id, data: dia } : { data: dia },
   horarios,
   escolhido: e.inicio ?? "",
   ...(e.erros?.inicio ? { erro: e.erros.inicio } : {}),
@@ -896,18 +988,18 @@ ${horariosEmFormulario({
 </div>`
     : ""
 }
-<p class="pn-links"><a href="/painel/agenda/${a.id}">Voltar sem remarcar</a></p>`,
+<p class="pn-links"><a href="${P}/${a.id}">Voltar sem remarcar</a></p>`,
     });
   }
 
-  app.get("/painel/agenda/:id/remarcar", guarda, async (req, reply) => {
-    const empresaId = empresaDaConfiguracao(req);
+  app.get(`${P}/:id/remarcar`, guarda, async (req, reply) => {
+    const alvo = modo.alvo(req);
     const id = idDaUrl(req);
-    const a = id === null ? null : await lerAgendamento(empresaId, id);
+    const a = id === null ? null : await lerAgendamento(alvo, id);
     if (a === null) {
       return semAgendamento(reply);
     }
-    const empresa = await lerEmpresa(empresaId);
+    const empresa = await lerEmpresa(empresaDoAlvo(alvo));
     const fuso = empresa?.fusoHorario ?? "America/Sao_Paulo";
     if (a.status !== "confirmado") {
       return paginaRemarcar(req, reply, a, {
@@ -918,23 +1010,25 @@ ${horariosEmFormulario({
       });
     }
     const data = parametro(req, "data");
-    const profissional = parametro(req, "profissional");
+    const profissional = modo.escolheProfissional ? parametro(req, "profissional") : "";
     return paginaRemarcar(req, reply, a, {
       profissional: profissional === "" ? a.profissionalId : profissional,
       data: data === "" ? diaLocal(a.inicio, fuso) : data,
     });
   });
 
-  app.post("/painel/agenda/:id/remarcar", guarda, async (req, reply) => {
-    const empresaId = empresaDaConfiguracao(req);
+  app.post(`${P}/:id/remarcar`, guarda, async (req, reply) => {
+    const alvo = modo.alvo(req);
     const id = idDaUrl(req);
-    const a = id === null ? null : await lerAgendamento(empresaId, id);
+    const a = id === null ? null : await lerAgendamento(alvo, id);
     if (id === null || a === null) {
       return semAgendamento(reply);
     }
-    const profissionalTexto = textoDoCorpo(req.body, "profissional");
-    const pid = lerUuid(profissionalTexto);
-    const destino = pid === null ? null : await lerProfissional(empresaId, pid);
+    // O profissional do corpo só vale para o dono; o profissional remarca só o próprio horário.
+    const pid = modo.escolheProfissional
+      ? lerUuid(textoDoCorpo(req.body, "profissional"))
+      : a.profissionalId;
+    const destino = pid === null ? null : await lerProfissional(alvo, pid);
     if (pid === null || destino === null) {
       return paginaNaoEncontrada(
         reply,
@@ -953,13 +1047,13 @@ ${horariosEmFormulario({
         data,
       });
     }
-    const r = await remarcar(empresaId, sessaoDaRequisicao(req).contaId, {
+    const r = await remarcar(alvo, sessaoDaRequisicao(req).contaId, {
       agendamentoId: id,
       novoInicio: inicio,
-      profissionalId: pid,
+      ...(modo.escolheProfissional ? { profissionalId: pid } : {}),
     });
     if (r.ok) {
-      return reply.redirect(`/painel/agenda/${r.id}?ok=remarcado`, 303);
+      return reply.redirect(`${P}/${r.id}?ok=remarcado`, 303);
     }
     const base = { profissional: pid, data };
     switch (r.motivo) {

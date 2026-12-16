@@ -1,6 +1,9 @@
 import type { FastifyRequest, preHandlerAsyncHookHandler } from "fastify";
+import { lerProfissional } from "../db/agenda.ts";
+import type { EscopoProfissional } from "../db/com-empresa.ts";
 import type { EmpresaId } from "../dominio/empresa-id.ts";
 import type { Papel } from "../dominio/papel.ts";
+import { lerUuid } from "../dominio/uuid.ts";
 import { paginaErro } from "./layout.ts";
 import {
   carregarSessao,
@@ -98,4 +101,69 @@ export function empresaDaConfiguracao(req: FastifyRequest): EmpresaId {
     throw new Error("empresaDaConfiguracao chamado sem exigirConfigurador na rota");
   }
   return empresaId;
+}
+
+const escopos = new WeakMap<FastifyRequest, EscopoProfissional>();
+
+/** Texto da página quando o acesso do profissional à agenda está pausado (profissional desativado). */
+export const MENSAGEM_ACESSO_PAUSADO =
+  "Seu acesso à agenda está pausado. Fale com o dono do negócio.";
+/** Texto para a conta de funcionário que ainda não está ligada a um profissional. */
+export const MENSAGEM_SEM_VINCULO =
+  "Sua conta ainda não está ligada a um profissional da agenda. Peça ao dono do negócio.";
+
+function responder403(
+  reply: Parameters<preHandlerAsyncHookHandler>[1],
+  titulo: string,
+  texto: string,
+) {
+  return reply
+    .code(403)
+    .type("text/html; charset=utf-8")
+    .send(paginaErro(403, titulo, texto));
+}
+
+/**
+ * Guarda das rotas do profissional (`/painel/minha-agenda`, `/painel/meus-compromissos`): exige
+ * sessão, papel funcionário, conta ligada a um profissional e esse profissional ATIVO. A atividade
+ * é relida do banco a cada requisição (desativar corta o acesso na hora; reativar o devolve sem
+ * novo login). Sem sessão: 303 para /entrar. Dono, administrador, funcionário sem vínculo e
+ * profissional desativado: 403. Depois dela, `escopoDaRequisicao(req)` dá empresa e profissional,
+ * SEMPRE os da sessão: nada vem do corpo, da URL nem da query.
+ */
+export const exigirProfissional: preHandlerAsyncHookHandler = async function guardaProfissional(
+  req,
+  reply,
+) {
+  const resposta = await exigirSessao.call(this, req, reply);
+  if (resposta !== undefined || reply.sent) {
+    return resposta;
+  }
+  const sessao = sessaoDaRequisicao(req);
+  if (sessao.papel !== "funcionario" || sessao.empresaId === null) {
+    return responder403(reply, "Acesso negado", "Você não tem permissão para ver esta página.");
+  }
+  const profissionalId = lerUuid(sessao.profissionalId);
+  if (profissionalId === null) {
+    return responder403(reply, "Acesso negado", MENSAGEM_SEM_VINCULO);
+  }
+  const escopo: EscopoProfissional = { empresaId: sessao.empresaId, profissionalId };
+  const profissional = await lerProfissional(escopo, profissionalId);
+  if (profissional === null || !profissional.ativo) {
+    return responder403(reply, "Acesso pausado", MENSAGEM_ACESSO_PAUSADO);
+  }
+  escopos.set(req, escopo);
+};
+
+/**
+ * Escopo do profissional da requisição: empresa e profissional da SESSÃO. Só vale depois de
+ * `exigirProfissional`; lança se a rota esqueceu a guarda (falha fechada: erro 500, nunca uma
+ * página sem escopo).
+ */
+export function escopoDaRequisicao(req: FastifyRequest): EscopoProfissional {
+  const escopo = escopos.get(req);
+  if (!escopo) {
+    throw new Error("escopoDaRequisicao chamado sem exigirProfissional na rota");
+  }
+  return escopo;
 }

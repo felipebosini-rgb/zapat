@@ -44,6 +44,14 @@ export class ErroEmpresaInexistente extends ErroPlataforma {}
 export class ErroEmailJaCadastrado extends ErroPlataforma {}
 /** Entrada recusada pelo banco (papel, nome, fuso, e-mail ou hash inválidos; 22023 e 23514). */
 export class ErroDadosInvalidos extends ErroPlataforma {}
+/** Convites demais da empresa (10 por hora ou 30 por dia; SQLSTATE 54000). */
+export class ErroLimiteConvites extends ErroPlataforma {}
+/** O profissional não existe nesta empresa (P0002 profissional_inexistente). */
+export class ErroProfissionalInexistente extends ErroPlataforma {}
+/** O profissional está desativado (55000 profissional_inativo). */
+export class ErroProfissionalInativo extends ErroPlataforma {}
+/** O profissional já tem conta de acesso (23505 em contas_profissional_key). */
+export class ErroProfissionalJaTemConta extends ErroPlataforma {}
 
 /** O que `credencialParaLogin` devolve: só o necessário para conferir a senha. */
 export interface Credencial {
@@ -95,6 +103,33 @@ export interface SessaoAtiva {
   empresaAtuacaoId: EmpresaId | null;
   criadaEm: Date;
   expiraEm: Date;
+  /** Profissional da agenda a que a conta de funcionário está ligada; `null` se não há vínculo. */
+  profissionalId: string | null;
+}
+
+/** Situação do acesso de um profissional ao painel (só quem tem conta ligada aparece). */
+export type SituacaoAcesso = "suspenso" | "convite_pendente" | "ativo";
+
+export interface AcessoProfissional {
+  profissionalId: string;
+  email: string;
+  situacao: SituacaoAcesso;
+}
+
+export interface ConvidarProfissionalEntrada {
+  profissionalId: string;
+  email: string;
+  /**
+   * SHA-256 (32 bytes) do token do link de "definir senha". Nasce na mesma transação da conta
+   * (30 minutos, uso único). Não é usado no ramo "ligada".
+   */
+  conviteTokenHash: Buffer;
+}
+
+export interface ConviteProfissional {
+  contaId: string;
+  /** `convidada`: conta nova, o e-mail com o link precisa ser enviado. `ligada`: só ligou, sem e-mail. */
+  situacao: "convidada" | "ligada";
 }
 
 export interface PedirRedefinicaoEntrada {
@@ -183,6 +218,27 @@ export interface Plataforma {
   criarConta(sessaoHash: Buffer, entrada: CriarContaEntrada): Promise<string>;
   /** Admin: passa a atuar em `empresaId` (ou, com `null`, deixa de atuar). Empresa inexistente → erro. */
   atuarEmEmpresa(sessaoHash: Buffer, empresaId: EmpresaId | null): Promise<void>;
+  /**
+   * Dono: convida um profissional ativo da empresa dele para o painel (conta de funcionário ligada
+   * ao profissional) ou, se o e-mail já é de um funcionário ativo da empresa sem vínculo, só liga.
+   * Até 10 convites por hora e 30 por dia por empresa (`ErroLimiteConvites`). Outro papel ou sessão
+   * inválida → `ErroSemPermissao`. E-mail de outra conta → `ErroEmailJaCadastrado`.
+   */
+  convidarProfissional(
+    sessaoHash: Buffer,
+    entrada: ConvidarProfissionalEntrada,
+  ): Promise<ConviteProfissional>;
+  /** Dono: situação do acesso dos profissionais que têm conta ligada. */
+  acessoDosProfissionais(sessaoHash: Buffer): Promise<AcessoProfissional[]>;
+  /**
+   * Dono: tira (`ativo = false`: conta inativa, sessões revogadas, links invalidados) ou devolve
+   * (`true`) o acesso. `false` = o profissional não tem conta nesta empresa.
+   */
+  alterarAcessoProfissional(
+    sessaoHash: Buffer,
+    profissionalId: string,
+    ativo: boolean,
+  ): Promise<boolean>;
 }
 
 function exigirHash32(valor: unknown, nome: string): Buffer {
@@ -203,10 +259,21 @@ function traduzir(erro: unknown): never {
     throw new ErroSemPermissao(mensagem);
   }
   if (code === "P0002") {
-    throw new ErroEmpresaInexistente(mensagem);
+    throw mensagem === "profissional_inexistente"
+      ? new ErroProfissionalInexistente(mensagem)
+      : new ErroEmpresaInexistente(mensagem);
+  }
+  if (code === "55000" && mensagem === "profissional_inativo") {
+    throw new ErroProfissionalInativo(mensagem);
+  }
+  if (code === "54000") {
+    throw new ErroLimiteConvites(mensagem);
   }
   if (code === "23505" && constraint === "contas_email_key") {
     throw new ErroEmailJaCadastrado(mensagem);
+  }
+  if (code === "23505" && constraint === "contas_profissional_key") {
+    throw new ErroProfissionalJaTemConta(mensagem);
   }
   if (code === "22023" || code === "23514") {
     throw new ErroDadosInvalidos(mensagem);
@@ -305,6 +372,7 @@ export function criarPlataforma(executor: Executor): Plataforma {
         empresa_atuacao_id: string | null;
         criada_em: Date;
         expira_em: Date;
+        profissional_id: string | null;
       }>("SELECT * FROM plataforma.sessao_por_token($1)", [exigirHash32(tokenHash, "tokenHash")]);
       const r = rows[0];
       if (!r) {
@@ -320,6 +388,7 @@ export function criarPlataforma(executor: Executor): Plataforma {
         empresaAtuacaoId: empresaOuNula(r.empresa_atuacao_id),
         criadaEm: comoData(r.criada_em),
         expiraEm: comoData(r.expira_em),
+        profissionalId: r.profissional_id,
       };
     },
 
@@ -399,6 +468,46 @@ export function criarPlataforma(executor: Executor): Plataforma {
         exigirHash32(sessaoHash, "sessaoHash"),
         empresaId === null ? null : parseEmpresaId(empresaId),
       ]);
+    },
+
+    async convidarProfissional(sessaoHash, e) {
+      const { rows } = await consultar<{ conta_id: string; situacao: "convidada" | "ligada" }>(
+        "SELECT * FROM plataforma.convidar_profissional($1, $2, $3, $4)",
+        [
+          exigirHash32(sessaoHash, "sessaoHash"),
+          e.profissionalId,
+          e.email,
+          exigirHash32(e.conviteTokenHash, "conviteTokenHash"),
+        ],
+      );
+      const r = rows[0];
+      if (!r) {
+        throw new ErroPlataforma("convidar_profissional não devolveu a conta");
+      }
+      return { contaId: r.conta_id, situacao: r.situacao };
+    },
+
+    async acessoDosProfissionais(sessaoHash) {
+      const { rows } = await consultar<{
+        profissional_id: string;
+        email: string;
+        situacao: SituacaoAcesso;
+      }>("SELECT * FROM plataforma.acesso_dos_profissionais($1)", [
+        exigirHash32(sessaoHash, "sessaoHash"),
+      ]);
+      return rows.map((r) => ({
+        profissionalId: r.profissional_id,
+        email: r.email,
+        situacao: r.situacao,
+      }));
+    },
+
+    async alterarAcessoProfissional(sessaoHash, profissionalId, ativo) {
+      const { rows } = await consultar<{ ok: boolean }>(
+        "SELECT plataforma.alterar_acesso_profissional($1, $2, $3) AS ok",
+        [exigirHash32(sessaoHash, "sessaoHash"), profissionalId, ativo],
+      );
+      return rows[0]?.ok === true;
     },
   };
 }

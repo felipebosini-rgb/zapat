@@ -1,7 +1,17 @@
-export type { ComEmpresa, OpcoesComEmpresa, Resultado, Transacao } from "./com-empresa.ts";
+export type {
+  AlvoEmpresa,
+  ComEmpresa,
+  EscopoProfissional,
+  OpcoesComEmpresa,
+  Resultado,
+  Transacao,
+} from "./com-empresa.ts";
 export { comEmpresa } from "./com-empresa.ts";
 export type {
   AbrirSessaoEntrada,
+  AcessoProfissional,
+  ConvidarProfissionalEntrada,
+  ConviteProfissional,
   Credencial,
   CriarContaEntrada,
   CriarEmpresaEntrada,
@@ -14,13 +24,18 @@ export type {
   RedefinicaoPedida,
   SessaoAberta,
   SessaoAtiva,
+  SituacaoAcesso,
 } from "./plataforma.ts";
 export {
   criarPlataforma,
   ErroDadosInvalidos,
   ErroEmailJaCadastrado,
   ErroEmpresaInexistente,
+  ErroLimiteConvites,
   ErroPlataforma,
+  ErroProfissionalInativo,
+  ErroProfissionalInexistente,
+  ErroProfissionalJaTemConta,
   ErroSemPermissao,
   plataforma,
 } from "./plataforma.ts";
