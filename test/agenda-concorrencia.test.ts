@@ -581,3 +581,88 @@ describe("C9: desativar profissional contra marcar", () => {
     expect(rows[0]?.n).toBe(0);
   });
 });
+
+describe("R3/R9: concorrência determinística só pelo trigger (SQL direto, sem a pré-conferência do TS)", () => {
+  const base = () => ({ empresa: c.empresa, profissional: c.profissional, servico: c.servico });
+
+  /** Abre c2, dispara o INSERT sobreposto e prova (pg_blocking_pids) que ele esperou c1. */
+  async function inserirEsperando(pid1: number, inicio: Date, fim: Date) {
+    const c2 = await abrirTransacaoApp(c.empresa, a.ator);
+    const pid2 = await pidDe(c2);
+    const resultado = erroDe(
+      c2.query(SQL_INSERIR_AGENDAMENTO, valoresAgendamento({ ...base(), inicio, fim })),
+    );
+    expect(await esperarBloqueioPor(a.dono, pid1)).toBe(pid2);
+    return { c2, resultado };
+  }
+
+  it("compromisso criado e ainda sem COMMIT: o INSERT espera e depois leva 23P01 sobre_bloqueio", async () => {
+    const c1 = await abrirTransacaoApp(c.empresa, a.ator);
+    let c2: pg.Client | undefined;
+    try {
+      const pid1 = await pidDe(c1);
+      await c1.query(
+        `INSERT INTO public.bloqueios (empresa_id, profissional_id, periodo, titulo)
+         VALUES ($1, $2, tstzrange($3::timestamptz, $4::timestamptz, '[)'), 'Dentista')`,
+        [c.empresa, c.profissional, sp(D, "10:00"), sp(D, "11:00")],
+      );
+      const e = await inserirEsperando(pid1, sp(D, "10:15"), sp(D, "10:45"));
+      c2 = e.c2;
+      await c1.query("COMMIT");
+      const erro = await e.resultado;
+      expect(erro.code).toBe("23P01");
+      expect(erro.message).toBe("sobre_bloqueio");
+    } finally {
+      await c1.end();
+      await c2?.query("ROLLBACK");
+      await c2?.end();
+    }
+    expect(await contarAgendamentos(a, c.empresa)).toBe(0);
+  });
+
+  it("horário do dia removido e ainda sem COMMIT: o INSERT espera e depois leva 23514 fora_do_funcionamento", async () => {
+    const c1 = await abrirTransacaoApp(c.empresa, a.ator);
+    let c2: pg.Client | undefined;
+    try {
+      const pid1 = await pidDe(c1);
+      await c1.query("SELECT 1 FROM public.empresas WHERE id = $1 FOR UPDATE", [c.empresa]);
+      await c1.query(
+        "DELETE FROM public.horarios_funcionamento WHERE empresa_id = $1 AND dia_semana = 2",
+        [c.empresa],
+      );
+      const e = await inserirEsperando(pid1, sp(D, "10:00"), sp(D, "10:30"));
+      c2 = e.c2;
+      await c1.query("COMMIT");
+      const erro = await e.resultado;
+      expect(erro.code).toBe("23514");
+      expect(erro.message).toBe("fora_do_funcionamento");
+    } finally {
+      await c1.end();
+      await c2?.query("ROLLBACK");
+      await c2?.end();
+    }
+    expect(await contarAgendamentos(a, c.empresa)).toBe(0);
+  });
+
+  it("profissional desativado e ainda sem COMMIT: o INSERT espera e depois leva 23514 profissional_inativo", async () => {
+    const c1 = await abrirTransacaoApp(c.empresa, a.ator);
+    let c2: pg.Client | undefined;
+    try {
+      const pid1 = await pidDe(c1);
+      await c1.query("UPDATE public.profissionais SET ativo = false WHERE id = $1", [
+        c.profissional,
+      ]);
+      const e = await inserirEsperando(pid1, sp(D, "10:00"), sp(D, "10:30"));
+      c2 = e.c2;
+      await c1.query("COMMIT");
+      const erro = await e.resultado;
+      expect(erro.code).toBe("23514");
+      expect(erro.message).toBe("profissional_inativo");
+    } finally {
+      await c1.end();
+      await c2?.query("ROLLBACK");
+      await c2?.end();
+    }
+    expect(await contarAgendamentos(a, c.empresa)).toBe(0);
+  });
+});

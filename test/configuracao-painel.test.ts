@@ -918,3 +918,51 @@ describe("navegação e telas", () => {
     expect(form.body).toContain('<label class="ax-campo num">');
   });
 });
+
+describe("empresa: trocar o fuso com agendamento pela frente", () => {
+  it("responde 409 com a mensagem no campo fuso e não salva nada (nome inalterado)", async () => {
+    for (let dia = 0; dia < 7; dia++) {
+      await semearHorario(empA, dia, "06:00", "20:00");
+    }
+    const servico = await semearServico(empA, "Corte");
+    const futuro = new Date();
+    futuro.setUTCDate(futuro.getUTCDate() + 3);
+    futuro.setUTCHours(15, 0, 0, 0); // 12:00 em São Paulo
+    const fim = new Date(futuro.getTime() + 30 * 60_000);
+    await a.dono.query("BEGIN");
+    try {
+      await a.dono.query(
+        "SELECT set_config('app.empresa_id', $1, true), set_config('app.ator_id', $2, true)",
+        [empA, contaDonoA],
+      );
+      const prof = await a.dono.query<{ id: string }>(
+        "INSERT INTO public.profissionais (empresa_id, nome) VALUES ($1, 'Ju') RETURNING id",
+        [empA],
+      );
+      await a.dono.query(
+        `INSERT INTO public.agendamentos
+           (empresa_id, profissional_id, servico_id, periodo, cliente_nome, preco_centavos)
+         VALUES ($1, $2, $3, tstzrange($4::timestamptz, $5::timestamptz, '[)'), 'Maria', 5000)`,
+        [empA, prof.rows[0]?.id, servico, futuro, fim],
+      );
+      await a.dono.query("COMMIT");
+    } catch (erro) {
+      await a.dono.query("ROLLBACK");
+      throw erro;
+    }
+    const antes = await empresaNoBanco(empA);
+    const s = await comoDonoA();
+    const r = await postarLogado(s, "/painel/empresa", {
+      nome: "Nome que não deve ser salvo",
+      endereco: "",
+      fuso: "America/Manaus",
+    });
+    expect(r.statusCode).toBe(409);
+    expect(r.body).toContain(
+      "Há agendamentos marcados para frente. Remarque ou cancele antes de trocar o fuso horário.",
+    );
+    expect(r.headers.location).toBeUndefined();
+    expect(await empresaNoBanco(empA)).toEqual(antes);
+    expect((await empresaNoBanco(empA))?.nome).toBe("Salão da Ju");
+  });
+});

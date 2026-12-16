@@ -22,7 +22,10 @@ CREATE TABLE public.profissionais (
 CREATE UNIQUE INDEX profissionais_empresa_nome_idx ON public.profissionais (empresa_id, lower(nome));
 
 SELECT app.aplicar_rls_empresa('public.profissionais');
-GRANT SELECT, INSERT, UPDATE ON public.profissionais TO zapat_app;
+-- O UPDATE so alcanca o que o codigo muda (nome e ativo): empresa_id e criado_em nunca mudam.
+GRANT SELECT, INSERT ON public.profissionais TO zapat_app;
+REVOKE UPDATE ON public.profissionais FROM zapat_app;
+GRANT UPDATE (nome, ativo) ON public.profissionais TO zapat_app;
 
 CREATE TRIGGER profissionais_0_exigir_ator BEFORE INSERT OR UPDATE OR DELETE ON public.profissionais
   FOR EACH ROW EXECUTE FUNCTION app.exigir_ator();

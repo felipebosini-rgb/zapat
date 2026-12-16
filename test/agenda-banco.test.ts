@@ -110,7 +110,8 @@ describe("catálogo da agenda", () => {
       DELETE: d,
       TRUNCATE: false,
     });
-    expect(await privilegios("public.profissionais")).toEqual(esperado(true, true, true, false));
+    // UPDATE de profissionais só por coluna (nome e ativo): a tabela inteira não tem o privilégio.
+    expect(await privilegios("public.profissionais")).toEqual(esperado(true, true, false, false));
     expect(await privilegios("public.profissionais_servicos")).toEqual(
       esperado(true, true, false, true),
     );
@@ -871,5 +872,45 @@ describe("ator obrigatório, fuso válido e antecedência", () => {
     );
     expect(e.code).toBe("42501");
     await comoDonoAtor(a.dono, c.empresa, a.ator, async () => undefined);
+  });
+});
+
+describe("profissionais: UPDATE só por coluna", () => {
+  it("zapat_app altera só nome e ativo; empresa_id e criado_em dão permission denied", async () => {
+    const { rows } = await a.dono.query<{ attname: string }>(
+      `SELECT a.attname FROM pg_attribute a
+        WHERE a.attrelid = 'public.profissionais'::regclass AND a.attnum > 0 AND NOT a.attisdropped
+          AND has_column_privilege('zapat_app', a.attrelid, a.attnum, 'UPDATE')
+        ORDER BY 1`,
+    );
+    expect(rows.map((r) => r.attname)).toEqual(["ativo", "nome"]);
+    const outra = await semearEmpresa(a, { nome: "Outra" });
+    for (const [coluna, valor] of [
+      ["empresa_id", outra],
+      ["criado_em", "2020-01-01T00:00:00Z"],
+    ] as const) {
+      const e = await erroDe(
+        a.comEmpresa(
+          c.empresa,
+          (tx) => tx.query(`UPDATE public.profissionais SET ${coluna} = $1`, [valor]),
+          { atorId: a.ator },
+        ),
+      );
+      expect(e.code, coluna).toBe("42501");
+      expect(e.message, coluna).toContain("permission denied");
+    }
+    await a.comEmpresa(
+      c.empresa,
+      (tx) => tx.query("UPDATE public.profissionais SET nome = 'Ju Nova', ativo = false"),
+      { atorId: a.ator },
+    );
+  });
+
+  it("agendamentos.preco_centavos é integer no catálogo", async () => {
+    const { rows } = await a.dono.query<{ data_type: string }>(
+      `SELECT data_type FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'agendamentos' AND column_name = 'preco_centavos'`,
+    );
+    expect(rows[0]?.data_type).toBe("integer");
   });
 });

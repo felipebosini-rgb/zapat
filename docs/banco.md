@@ -91,7 +91,7 @@ Premissas, seção 13. Migrações `20261219000001_agenda_preparo` e `2026121900
 
 | Tabela | Privilégios de `zapat_app` | Observações |
 | --- | --- | --- |
-| `profissionais` | `SELECT`, `INSERT`, `UPDATE` | Nunca se apaga: `ativo = false`. Nome único por empresa sem diferenciar maiúsculas. |
+| `profissionais` | `SELECT`, `INSERT`, `UPDATE (nome, ativo)` | Nunca se apaga: `ativo = false`. Nome único por empresa sem diferenciar maiúsculas. |
 | `profissionais_servicos` | `SELECT`, `INSERT`, `DELETE` | Quem faz o quê. A lista é substituída por `DELETE` + `INSERT`. FKs compostas. |
 | `agendamentos` | `SELECT`, `INSERT`; `UPDATE` só de `(status, motivo_cancelamento)` | Sem `DELETE`. `periodo tstzrange [)`, minuto inteiro, finito, de 5 min a 12 h. `status` confirmado, cancelado ou remarcado (`proposto` fica para a 1.5). `preco_centavos integer` (cópia do preço do serviço). `origem = 'painel'`. |
 | `bloqueios` | `SELECT`, `INSERT`, `DELETE` | Compromisso pessoal. `periodo` de 5 min a 62 dias. `titulo` e `descricao` são privados (R12). |
@@ -136,6 +136,21 @@ Toda conversão entre hora local e instante acontece **só no PostgreSQL**, com 
 ### O que o banco não garante (fica no backend, `src/db/agenda.ts`)
 
 Antecedência mínima, passado e horizonte de 180 dias dependem de "agora"; "o profissional faz o serviço" e "serviço ativo" também. `marcar` e `remarcar` conferem tudo isso **na mesma transação, depois das travas**, e devolvem resultado tipado (`ocupado`, `antecedencia`, `ja_alterado`...). Trocar o fuso da empresa com agendamento ativo que ainda não terminou é recusado (`salvarEmpresa`, `fuso_com_agendamentos`).
+
+### Limites conhecidos e regras para a 1.3b
+
+- **TRUNCATE continua possível para o dono do banco** (`zapat_owner`): o trigger de DELETE não pega `TRUNCATE`. O app (`zapat_app`) não tem esse privilégio (testado). Quem opera com o papel dono em produção é o único risco; fica só em migração e manutenção.
+- **A garantia depende de `READ COMMITTED`** (o padrão). Em `REPEATABLE READ` a conferência não enxergaria o que a transação concorrente acabou de gravar; nesse caso a falha é **fechada**: a restrição de exclusão (R1) e as travas recusam com erro (`40001` ou `23P01`) em vez de gravar sobreposição (análise do desenho, ainda sem teste automatizado). Não mude o nível de isolamento da conexão do app.
+- **VOLATILE é "cinto e suspensório":** o plpgsql já tira retrato novo a cada comando, mas a marcação explícita impede que alguém, no futuro, a troque por STABLE ou a transforme em `LANGUAGE sql` inline com retrato antigo.
+- **Colunas novas em `agendamentos` nascem protegidas:** a conferência do trigger compara `to_jsonb(NEW)` com `to_jsonb(OLD)` menos as 4 colunas livres, e o app só tem `UPDATE` por coluna. Um teste (`test/agenda-historico.test.ts`) adiciona uma coluna dentro de `BEGIN ... ROLLBACK` e prova o `agendamento_imutavel`. Os arquivos de teste rodam um por vez (`fileParallelism: false`), então o DDL não atrapalha outros testes.
+- **`profissionais`:** `UPDATE` só nas colunas `nome` e `ativo` (`empresa_id` e `criado_em` dão `permission denied`). Diferente de `empresas`, `id` não precisou entrar: o `WITH CHECK` da RLS de `profissionais` olha só `empresa_id`.
+- **Relógio injetável (`{ agora }`)** existe só para teste: com `AMBIENTE=producao`, `marcar`, `remarcar` e `cancelar` lançam `ErroAgenda("relogio_injetado_em_producao")`.
+- **Regras para a 1.3b (link público):**
+  1. nunca expor `p_ignorar` vindo do usuário (`horarios_livres`, `ocupacao`, `motivo_fora_da_agenda`): ele serve só para a remarcação interna, e do lado de fora revelaria quem ocupa o horário;
+  2. nunca expor `motivo_fora_da_agenda` (separa "compromisso pessoal" de "ocupado", o que vaza R12);
+  3. nunca importar `src/db/agenda.ts` no código do link público: lá só entram as funções de `src/db/disponibilidade.ts`.
+- **Remarcar com o mesmo profissional que deixou de fazer o serviço é permitido** (só trocar de profissional exige que o novo faça o serviço). Revisar com o Felipe.
+- **Compromisso de dia inteiro não se move quando o fuso muda:** o período é guardado em instantes; ao trocar o fuso da empresa (só possível sem agendamento futuro ativo) um compromisso "o dia todo" continua cobrindo os mesmos instantes, que passam a ser outras horas locais.
 
 ### Para testes
 

@@ -361,16 +361,20 @@ export async function reativarProfissional(
   if (uuid === null) {
     return false;
   }
-  return comEmpresa(
-    empresaId,
-    async (tx) => {
-      const r = await tx.query("UPDATE public.profissionais SET ativo = true WHERE id = $1", [
-        uuid,
-      ]);
-      return (r.rowCount ?? 0) > 0;
-    },
-    { atorId },
-  );
+  try {
+    return await comEmpresa(
+      empresaId,
+      async (tx) => {
+        const r = await tx.query("UPDATE public.profissionais SET ativo = true WHERE id = $1", [
+          uuid,
+        ]);
+        return (r.rowCount ?? 0) > 0;
+      },
+      { atorId },
+    );
+  } catch (erro) {
+    throw new ErroAgenda("erro_interno", { cause: erro });
+  }
 }
 
 /**
@@ -391,33 +395,38 @@ export async function definirServicosDoProfissional(
   if (lista === null) {
     return "servico_inexistente";
   }
-  return comEmpresa(
-    empresaId,
-    async (tx) => {
-      const trava = await tx.query("SELECT 1 FROM public.profissionais WHERE id = $1 FOR UPDATE", [
-        uuid,
-      ]);
-      if (!trava.rowCount) {
-        return "nao_encontrado" as const;
-      }
-      if (!(await servicosExistem(tx, lista))) {
-        return "servico_inexistente" as const;
-      }
-      await tx.query(
-        `DELETE FROM public.profissionais_servicos
+  try {
+    return await comEmpresa(
+      empresaId,
+      async (tx) => {
+        const trava = await tx.query(
+          "SELECT 1 FROM public.profissionais WHERE id = $1 FOR UPDATE",
+          [uuid],
+        );
+        if (!trava.rowCount) {
+          return "nao_encontrado" as const;
+        }
+        if (!(await servicosExistem(tx, lista))) {
+          return "servico_inexistente" as const;
+        }
+        await tx.query(
+          `DELETE FROM public.profissionais_servicos
           WHERE profissional_id = $1 AND NOT (servico_id = ANY($2::uuid[]))`,
-        [uuid, lista],
-      );
-      await tx.query(
-        `INSERT INTO public.profissionais_servicos (empresa_id, profissional_id, servico_id)
+          [uuid, lista],
+        );
+        await tx.query(
+          `INSERT INTO public.profissionais_servicos (empresa_id, profissional_id, servico_id)
          SELECT $1, $2, s FROM unnest($3::uuid[]) AS s
          ON CONFLICT (empresa_id, profissional_id, servico_id) DO NOTHING`,
-        [empresaId, uuid, lista],
-      );
-      return "ok" as const;
-    },
-    { atorId },
-  );
+          [empresaId, uuid, lista],
+        );
+        return "ok" as const;
+      },
+      { atorId },
+    );
+  } catch (erro) {
+    throw new ErroAgenda("erro_interno", { cause: erro });
+  }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -434,7 +443,10 @@ export interface DadosMarcacao {
 }
 
 export interface OpcoesAgenda {
-  /** Relógio de teste. Padrão: relógio do banco (clock_timestamp()). */
+  /**
+   * Relógio de teste. Padrão: relógio do banco (clock_timestamp()). Com AMBIENTE=producao, passar
+   * este valor lança ErroAgenda("relogio_injetado_em_producao").
+   */
   readonly agora?: Date;
 }
 
@@ -450,6 +462,10 @@ function recusa(motivo: MotivoRecusa): Recusa {
 
 async function agoraDoBanco(tx: Transacao, opcoes: OpcoesAgenda): Promise<Date> {
   if (opcoes.agora !== undefined) {
+    // O relógio injetado existe só para teste: em produção seria burlar antecedência e passado.
+    if (process.env.AMBIENTE?.trim() === "producao") {
+      throw new ErroAgenda("relogio_injetado_em_producao");
+    }
     return opcoes.agora;
   }
   const { rows } = await tx.query<{ agora: Date }>("SELECT clock_timestamp() AS agora");
@@ -896,6 +912,9 @@ export async function cancelar(
       { atorId },
     );
   } catch (erro) {
+    if (erro instanceof ErroAgenda) {
+      throw erro;
+    }
     throw new ErroAgenda("erro_interno", { cause: erro });
   }
 }
@@ -1067,14 +1086,18 @@ export async function removerBloqueio(
   if (uuid === null) {
     return false;
   }
-  return comEmpresa(
-    empresaId,
-    async (tx) => {
-      const r = await tx.query("DELETE FROM public.bloqueios WHERE id = $1", [uuid]);
-      return (r.rowCount ?? 0) > 0;
-    },
-    { atorId },
-  );
+  try {
+    return await comEmpresa(
+      empresaId,
+      async (tx) => {
+        const r = await tx.query("DELETE FROM public.bloqueios WHERE id = $1", [uuid]);
+        return (r.rowCount ?? 0) > 0;
+      },
+      { atorId },
+    );
+  } catch (erro) {
+    throw new ErroAgenda("erro_interno", { cause: erro });
+  }
 }
 
 // ---------------------------------------------------------------------------------------------

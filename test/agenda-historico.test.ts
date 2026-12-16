@@ -4,6 +4,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import {
   cancelar,
   detalheAgendamento,
+  ErroAgenda,
   lerAgendamento,
   marcar,
   remarcar,
@@ -565,5 +566,56 @@ describe("R10: sem ator, nada grava", () => {
     for (const linha of await auditoriaDeAgendamentos()) {
       expect(linha.ator_id).toBe(a.ator);
     }
+  });
+});
+
+describe("garantias que não dependem do código atual", () => {
+  it("uma coluna nova em agendamentos já nasce protegida (agendamento_imutavel, até para o dono)", async () => {
+    const id = await marcarId("10:00");
+    // Transação manual (nunca COMMIT): o ALTER TABLE é desfeito sempre, mesmo se o teste falhar.
+    await a.dono.query("BEGIN");
+    try {
+      await a.dono.query(
+        "SELECT set_config('app.empresa_id', $1, true), set_config('app.ator_id', $2, true)",
+        [c.empresa, a.ator],
+      );
+      await a.dono.query("ALTER TABLE public.agendamentos ADD COLUMN x int");
+      const e = await erroDe(
+        a.dono.query("UPDATE public.agendamentos SET x = 1 WHERE id = $1", [id]),
+      );
+      expect(e.code).toBe("23514");
+      expect(e.message).toBe("agendamento_imutavel");
+    } finally {
+      await a.dono.query("ROLLBACK");
+    }
+    const { rows } = await a.dono.query(
+      `SELECT 1 FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'agendamentos' AND column_name = 'x'`,
+    );
+    expect(rows).toHaveLength(0);
+  });
+
+  it("relógio injetado ({ agora }) é recusado com AMBIENTE=producao e aceito fora dela", async () => {
+    const dados = {
+      profissionalId: c.profissional,
+      servicoId: c.servico,
+      inicio: sp(D, "10:00"),
+      clienteNome: "Maria",
+    };
+    const anterior = process.env.AMBIENTE;
+    process.env.AMBIENTE = "producao";
+    try {
+      const e = await marcar(c.empresa, a.ator, dados, opcoes).catch((x: unknown) => x);
+      expect(e).toBeInstanceOf(ErroAgenda);
+      expect((e as ErroAgenda).codigo).toBe("relogio_injetado_em_producao");
+      expect(await contarAgendamentos(a, c.empresa)).toBe(0);
+    } finally {
+      if (anterior === undefined) {
+        delete process.env.AMBIENTE;
+      } else {
+        process.env.AMBIENTE = anterior;
+      }
+    }
+    expect((await marcar(c.empresa, a.ator, dados, opcoes)).ok).toBe(true);
   });
 });
