@@ -1,0 +1,191 @@
+# Premissas — Atendente 2 em 1
+
+Dec 16, 2026 @Felipe Baptista
+
+Este documento é a fonte das premissas do sistema. Todo contrato de tarefa o cita como leitura obrigatória; o que não estiver aqui é decidido pelo Felipe, não pelo agente. Base: [plano de arquitetura](https://claude.ai/artifact/SbYKCUQAYVkbAaffmtpGwF) e decisões de 15 e 16/12/2026.
+
+## 1. Escopo
+
+**Problema em uma frase:** pequenos negócios perdem clientes e tempo porque ninguém responde o WhatsApp com rapidez; a secretária virtual atende, agenda e orça como uma pessoa, 24 horas.
+
+**Usuários e papéis**
+
+| Papel | Quem é | Como usa |
+| --- | --- | --- |
+| Cliente final | Quem escreve para o negócio | Só WhatsApp, sem cadastro |
+| Dono do negócio | Contratante do plano | WhatsApp (Modo Dono, texto e áudio) e painel web |
+| Funcionário | Profissional que atende (ex.: a Ju do salão) | Painel web, só a própria agenda |
+| Administrador Axiordos | Equipe da Axiordos | Painel web: implanta e configura negócios |
+
+**Fluxos principais**
+
+1. Cliente tira dúvida de serviço, preço ou horário e recebe resposta humanizada.
+2. Cliente marca, remarca ou cancela; recebe lembrete 24 h e 2 h antes.
+3. Cliente pede orçamento (com foto, se for o caso); sai dentro das regras do dono ou vai ao dono.
+4. Dono gerencia a agenda e recebe resumos pelo WhatsApp (Modo Dono).
+5. Axiordos implanta um negócio novo pelo painel e ele entra em produção.
+
+**Como saber que deu certo:** um negócio piloto atende clientes reais por uma semana sem o dono precisar corrigir a agenda; em teste com pessoas reais, a maioria não percebe que é automático.
+
+**Fora da primeira versão:** Google Agenda, pagamentos e cobrança automática, emissão de nota fiscal, outros canais (Instagram, site), aplicativo de celular próprio.
+
+## 2. Requisitos não funcionais
+
+| Requisito | Valor | Situação |
+| --- | --- | --- |
+| Volume | Até 500 empresas no mesmo sistema; pior caso \~400 mil conversas/mês, \~1,5 mensagem/s em média e picos de 10× | Decidido |
+| Tempo de resposta ao cliente | Resposta em segundos, com espera proposital de "digitação" para parecer humano | Decidido |
+| Disponibilidade | 99,5 % ao mês (até \~3,6 h fora do ar) | Decidido |
+| Perda de dados aceitável (RPO) | Até 24 h com backup diário; mensagens recebidas nunca se perdem porque ficam na fila | Decidido |
+| Offline | Não se aplica: tudo depende de internet (WhatsApp e LLM) | Decidido |
+| Dispositivos | Cliente e dono: WhatsApp. Painel web responsivo (computador e celular) | Proposta |
+| Fuso horário | America/Sao\_Paulo por padrão, configurável por empresa | Decidido |
+| Custo | Custo variável (LLM + transcrição + templates) cabe em R$ 1,50 por conversa no Essencial, com folga; medir no piloto | Decidido: teto de R$ 0,50 por conversa |
+
+## 3. Modelo de dados e regras invioláveis
+
+**Entidades principais:** empresa, usuário (com papel), funcionário, agenda, serviço, cliente final, conversa, mensagem, agendamento, bloqueio de agenda, orçamento, configuração da secretária, registro de auditoria. Toda tabela de dado de negócio tem `empresa_id`.
+
+**Regras invioláveis (confirmadas em 16/12/2026; cada uma vira restrição no banco ou teste automático)**
+
+| # | Regra | Como é garantida |
+| --- | --- | --- |
+| R1 | Dois agendamentos ativos da mesma agenda nunca se sobrepõem | Restrição de exclusão no PostgreSQL + teste de concorrência |
+| R2 | Uma empresa nunca vê nem altera dado de outra | Row-level security + teste de isolamento |
+| R3 | Agendamento só cabe dentro do funcionamento, da antecedência mínima e fora de bloqueios | Validação no backend + teste |
+| R4 | Preço e desconto ditos ao cliente vêm das regras do dono; desconto nunca passa do máximo configurado | Ferramenta recusa + teste |
+| R5 | Nada é gravado na agenda sem confirmação explícita do cliente na conversa | Estado "proposto" antes de "confirmado" + teste |
+| R6 | Mensagem recebida pelo webhook nunca se perde nem é respondida duas vezes | Fila com id único da mensagem da Meta + teste |
+| R7 | A secretária nunca nega ser automática quando perguntada a sério | Regra no prompt + teste de conversa |
+| R8 | Quando o dono assume uma conversa, a secretária fica calada até ele liberar | Estado da conversa + teste |
+| R9 | Senha nunca é guardada, só o hash Argon2 | Teste |
+| R10 | Agendamento e orçamento não são apagados; cancelamento muda o estado e fica no histórico | Sem DELETE para o usuário do app + auditoria |
+| R11 | Conversas contam para o limite do plano pelo recorte de 24 h; aviso ao dono em 80 % | Teste |
+
+R1 a R11 confirmadas pelo Felipe.
+
+## 4. Arquitetura e decisões
+
+O desenho completo está no [plano de arquitetura](https://claude.ai/artifact/SbYKCUQAYVkbAaffmtpGwF): webhook da Meta → fila → trabalhador que chama o Claude com ferramentas → PostgreSQL → resposta no WhatsApp; agendador para lembretes e resumos.
+
+| Tema | Decisão | Motivo |
+| --- | --- | --- |
+| Linguagem | TypeScript (Node) | Um idioma só no backend e no painel |
+| Canal | WhatsApp Cloud API oficial | O plano promete WhatsApp oficial; a API não oficial arrisca banimento |
+| Acesso à Meta | Direto, com a Axiordos como Tech Provider; parceiro oficial só se o cadastro atrasar o piloto | Necessário para conectar números no painel; sem taxa de parceiro em 500 empresas |
+| LLM | API da Anthropic, chave da Axiordos; modelo maior para conversa, menor para resumos | Nuance onde importa, custo baixo no resto |
+| Banco | Um PostgreSQL compartilhado, separado por `empresa_id` com row-level security | Mais simples que um banco por cliente para 500 empresas |
+| Agenda | Própria primeiro, Google Agenda depois | Regras sob nosso controle |
+| Hospedagem | OCI do Felipe (4 núcleos ARM, 12 GB, 100 GB), Docker; mídia e backups no Object Storage | Servidor já disponível |
+| Segredos | OCI Vault | Nada de chave no código |
+| Público | Generalista, por modelos de segmento configuráveis | Sem código específico por segmento |
+| "É robô?" | Não se anuncia, mas não mente; oferece o dono; interruptor de aviso pronto para lei futura | CDC e PL 2338/2023 |
+
+**WhatsApp dentro do painel (decidido em 16/12/2026).** O painel terá uma página de WhatsApp com duas funções:
+
+- **Conectar o número** da empresa pelo [Embedded Signup](https://developers.facebook.com/documentation/business-messaging/whatsapp/embedded-signup/overview/) da Meta, sem a Axiordos tocar em senha ou código do dono.
+- **Caixa de conversas** no estilo WhatsApp: o dono e os funcionários veem o que a secretária conversa, assumem uma conversa e respondem pelo painel (R8).
+
+Com o modo [coexistência](https://developers.facebook.com/documentation/business-messaging/whatsapp/embedded-signup/onboarding-business-app-users), o dono continua usando o app WhatsApp Business no celular no mesmo número. O que ele responde pelo celular chega ao sistema como eco, então a secretária sabe que ele assumiu. Limites da coexistência: sem grupos, chamadas e listas de transmissão pela API; histórico importado só dos últimos 180 dias. Uma cópia completa do WhatsApp Web, com grupos e chamadas, não é possível pela API oficial.
+
+Embedded Signup e coexistência exigem que a Axiordos seja Tech Provider na Meta, ou que use um parceiro oficial (BSP).
+
+**Visual do painel web (decidido em 16/12/2026).** O painel segue o [design system da Axiordos](https://claude.ai/artifact/HG6CmcEQ7jxBysdBgPiXzC): tokens de `tokens.json` e `tokens.css`, classes `ax-` de `components/moldura.css` e logos de `assets/marca`. Em resumo: petróleo #15434d sobre creme #f7f2e9; Archivo e IBM Plex, com Plex Mono em todo número; fios de 1 px em vez de caixas; cartões sem sombra; sem emoji; sempre tema claro. O latão #82601c é exclusivo do SGPC e não entra aqui.
+
+## 5. Negativas
+
+**Regras de negócio (o sistema nunca faz)**
+
+- Inventar horário, preço, serviço ou política que não esteja na configuração do dono.
+- Dar desconto acima do limite ou fechar orçamento acima do valor que exige aprovação do dono.
+- Falar de assuntos fora do negócio (exigência da Meta desde 15/01/2026).
+- Enviar mensagem ativa fora da janela de 24 h sem template aprovado.
+- Mostrar dado de um cliente final a outro, ou de uma empresa a outra.
+
+**Proibições técnicas (padrão FABLE, confirmadas em 16/12/2026)**
+
+- Não apagar nem editar registro de agendamento, orçamento ou cobrança: só cancelamento ou estorno.
+- Não confiar em validação feita na tela nem no LLM: o backend valida tudo.
+- Não guardar segredo no código nem no repositório.
+- Não alterar produção manualmente: só por migração versionada e implantação.
+- Não usar API não oficial do WhatsApp.
+
+**Para todo agente de desenvolvimento**
+
+- Não alterar nem apagar teste para fazê-lo passar.
+- Não mexer fora da fatia combinada.
+- Não inventar dado, API ou comportamento: quando não sabe, reporta bloqueio.
+
+## 6. Segurança e LGPD
+
+- **Login** por e-mail e senha com papéis (administrador Axiordos, dono, funcionário); verificação em duas etapas opcional. Senha só como hash Argon2.
+- **Redefinição de senha** por link de uso único, válido por 30 minutos.
+- **Criptografia** em trânsito (HTTPS), em repouso (disco) e por campo em telefones, conversas e orçamentos, com chave no OCI Vault.
+- **Isolamento** por row-level security no PostgreSQL, além do filtro no código.
+- **Webhook** só aceita chamadas com assinatura válida da Meta.
+- **Auditoria** de toda ação que muda agenda, orçamento ou configuração: quem, quando, o quê.
+- **LGPD:** o dono é controlador dos dados dos clientes dele, a Axiordos é operadora. Exige contrato de tratamento de dados, exclusão a pedido e aviso de transferência internacional (o LLM roda fora do Brasil). Conversas guardadas por 12 meses e depois anonimizadas.
+- **Dado de saúde** é sensível: se o piloto for clínica, as regras endurecem (consentimento específico, menos dado guardado). O piloto não envolve dado de saúde.
+
+## 7. Plano de entrega em fatias
+
+A etapa 1 do MVP (atende e agenda) foi quebrada em fatias de uma sessão cada. As etapas 2 a 4 serão fatiadas quando a etapa 1 terminar.
+
+| Fatia | Entrega | Pronto quando |
+| --- | --- | --- |
+| 1.1 Base | Repositório, Docker, PostgreSQL, migrações, empresas e row-level security, testes rodando no CI | Teste prova que uma empresa não lê dado de outra (R2) |
+| 1.2 Login e painel | Login, papéis, redefinição de senha, painel mínimo de configuração da empresa | Dono entra, configura serviços e horários; testes de R9 passam |
+| 1.3 Agenda | Agenda, serviços, bloqueios, horários livres, marcar, remarcar, cancelar (sem WhatsApp) | Testes de R1, R3 e R10 passam, inclusive concorrência |
+| 1.4 WhatsApp | Webhook assinado, fila, envio de mensagens, número de teste da Meta | Mensagem de teste chega, é respondida uma vez só (R6) |
+| 1.5 Secretária | Claude com ferramentas, persona, confirmação antes de gravar, chamar o dono, dono assume conversa | Conversas simuladas marcam certo; testes de R4, R5, R7, R8 passam |
+| 1.6 Lembretes e piloto | Lembretes 24 h e 2 h por template, contagem de conversas, implantação no OCI | Piloto real por uma semana sem o dono corrigir a agenda |
+
+Dependência externa: a fatia 1.4 precisa do Meta Business da Axiordos verificado.
+
+## 8. Testes, implantação e desenvolvimento com IA
+
+**Testes**
+
+- Unitários e de integração com PostgreSQL real (em container), não simulado: as regras R1, R2 e R10 vivem no banco.
+- Teste de concorrência para marcação dupla.
+- Banco de conversas simuladas por segmento, rodado a cada mudança de prompt.
+- Teste de "parece gente" com pessoas reais antes do piloto.
+
+**Implantação**
+
+- Ambientes separados de teste e produção, cada um com número de WhatsApp próprio.
+- Implantação por script versionado; migrações sempre para frente, compatíveis com a versão anterior.
+- Backup diário do banco no Object Storage, com teste de restauração mensal.
+
+**Checklist de produção**
+
+- [ ] Meta Business verificado e número aprovado
+- [ ] Templates de lembrete aprovados pela Meta
+- [ ] HTTPS com certificado válido
+- [ ] Segredos no OCI Vault
+- [ ] Backup e restauração testados
+- [ ] Monitoramento e alerta de fila parada
+- [ ] Contrato de tratamento de dados com o piloto
+
+**Desenvolvimento com IA (FABLE)**
+
+- Todo contrato de tarefa cita este documento como leitura obrigatória.
+- Uma fatia por sessão, com "pronto quando" definido antes de programar.
+- Regra inviolável sem teste é "deve corrigir" na revisão.
+- Ao fim de cada fatia, decisões novas e seus motivos entram neste documento.
+
+## 9. Decisões do briefing
+
+Todas as perguntas do briefing foram respondidas pelo Felipe.
+
+| # | Tema | Decisão de 16/12/2026 |
+| --- | --- | --- |
+| 1 | Regras invioláveis R1 a R11 | Confirmadas |
+| 2 | Proibições técnicas | Confirmadas |
+| 3 | Segmento do piloto e dado de saúde | Sem dado de saúde (salão, oficina ou similar) |
+| 4 | Disponibilidade e perda de dados | 99,5 % ao mês, até 24 h |
+| 5 | Acesso à Meta | Direto, Axiordos como Tech Provider |
+| 6 | Retenção das conversas | 12 meses, depois anonimizar |
+| 7 | Teto de custo variável | R$ 0,50 por conversa |
+| 8 | Onde fica o código | Repositório privado novo no GitHub |
+| 9 | Página de WhatsApp no painel | Conectar número e ver conversas, com coexistência |
