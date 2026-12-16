@@ -15,6 +15,20 @@
 .ax-tabela td .pn-erro-campo{display:block;margin-top:4px}
 .ax-cartao form{display:grid;gap:16px}
 .ax-cartao .pn-acoes form,.ax-tabela form{display:block}
+.pn-grupo{margin:0;padding:0;border:0;min-width:0;display:grid;gap:8px}
+.pn-grupo legend{padding:0;margin-bottom:4px;font:400 13px/1.3 var(--ax-f-texto);color:var(--ax-mut2)}
+.pn-opcoes{display:flex;flex-wrap:wrap;gap:6px 18px}
+.pn-opcoes .ax-caixa{margin-top:0}
+.pn-coluna{flex-direction:column;gap:2px}
+.pn-bloco{display:grid;gap:8px}
+.pn-bloco h2{margin:0;font:650 20px/1.2 var(--ax-f-titulo);color:var(--ax-petroleo)}
+.pn-hora{font:500 14px var(--ax-f-mono);white-space:nowrap}
+.pn-filtro{display:flex;flex-wrap:wrap;gap:12px;align-items:flex-end}
+.pn-filtro .ax-campo{flex:1 1 160px}
+.pn-historico{margin:0;padding-left:18px;font-size:14px;display:grid;gap:4px}
+.pn-dados{display:grid;grid-template-columns:max-content 1fr;gap:6px 18px;margin:0;font-size:15px}
+.pn-dados dt{color:var(--ax-mut2)}
+.pn-dados dd{margin:0}
 @media (max-width:720px){
   .pn-estreito,.pn-corpo{padding-left:20px;padding-right:20px}
 }

@@ -1170,3 +1170,72 @@ export async function agendaDoDia(
     };
   });
 }
+
+// ---------------------------------------------------------------------------------------------
+// Apoio das telas do painel (só leitura; a conta de hora local acontece no PostgreSQL)
+// ---------------------------------------------------------------------------------------------
+
+/** Dia de hoje "AAAA-MM-DD" no fuso da empresa (relógio do banco). null = empresa inexistente. */
+export async function diaDeHoje(empresaId: EmpresaId): Promise<string | null> {
+  return comEmpresa(empresaId, async (tx) => {
+    const { rows } = await tx.query<{ dia: string }>(
+      `SELECT to_char((clock_timestamp() AT TIME ZONE fuso_horario)::date, 'YYYY-MM-DD') AS dia
+         FROM public.empresas WHERE id = $1`,
+      [empresaId],
+    );
+    return rows[0]?.dia ?? null;
+  });
+}
+
+const FORMATO_HORA = /^([01]\d|2[0-3]):[0-5]\d$/;
+
+/** Hora "HH:MM" válida? */
+export function ehHoraLocal(hora: unknown): hora is string {
+  return typeof hora === "string" && FORMATO_HORA.test(hora);
+}
+
+/**
+ * Instante de uma hora local ("AAAA-MM-DD" e "HH:MM") no fuso da empresa, calculado no PostgreSQL.
+ * null = dia ou hora inválidos, ou empresa inexistente.
+ */
+export async function instanteLocal(
+  empresaId: EmpresaId,
+  dia: string,
+  hora: string,
+): Promise<Date | null> {
+  const d = lerDia(dia);
+  if (d === null || !ehHoraLocal(hora)) {
+    return null;
+  }
+  return comEmpresa(empresaId, async (tx) => {
+    const { rows } = await tx.query<{ instante: Date }>(
+      `SELECT (($1::date + $2::time) AT TIME ZONE fuso_horario) AS instante
+         FROM public.empresas WHERE id = $3`,
+      [d, hora, empresaId],
+    );
+    return rows[0]?.instante ?? null;
+  });
+}
+
+/**
+ * Quantos agendamentos ativos que ainda não terminaram o profissional tem (os mesmos que impedem
+ * desativá-lo).
+ */
+export async function contarAgendamentosFuturos(
+  empresaId: EmpresaId,
+  profissionalId: string,
+): Promise<number> {
+  const uuid = lerUuid(profissionalId);
+  if (uuid === null) {
+    return 0;
+  }
+  return comEmpresa(empresaId, async (tx) => {
+    const { rows } = await tx.query<{ n: number }>(
+      `SELECT count(*)::int AS n FROM public.agendamentos
+        WHERE profissional_id = $1 AND status IN ('proposto', 'confirmado')
+          AND upper(periodo) > clock_timestamp()`,
+      [uuid],
+    );
+    return rows[0]?.n ?? 0;
+  });
+}

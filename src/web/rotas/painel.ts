@@ -22,7 +22,7 @@ async function nomeDaEmpresa(empresaId: EmpresaId): Promise<string | null> {
 
 /** Atalhos para as telas de configuração (dono, ou administrador atuando na empresa). */
 function linksDeConfiguracao(): HtmlSeguro {
-  return html`<p class="pn-links"><a href="/painel/empresa">Dados da empresa</a><a href="/painel/servicos">Serviços</a><a href="/painel/horarios">Horários de funcionamento</a></p>`;
+  return html`<p class="pn-links"><a href="/painel/agenda">Agenda</a><a href="/painel/empresa">Dados da empresa</a><a href="/painel/servicos">Serviços</a><a href="/painel/horarios">Horários de funcionamento</a></p>`;
 }
 
 /**

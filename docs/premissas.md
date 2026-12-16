@@ -259,3 +259,20 @@ Todas as perguntas do briefing foram respondidas pelo Felipe.
 | Regras para a 1.3b | Nunca expor `p_ignorar` vindo do usuário, nunca expor `motivo_fora_da_agenda`, nunca importar `agenda.ts` no link público | Não vazar a agenda (R12) |
 | Casos limite | Remarcar com o mesmo profissional que deixou de fazer o serviço é permitido. Compromisso de dia inteiro não se move quando o fuso muda (fica nos mesmos instantes) | Decididos na implementação; revisar com o Felipe |
 | Pendências | Telas (PR 1.3a-painel). Origem de sistema para a secretária gravar sem conta (1.5). Remarcar com serviço já desativado é permitido; trocar de profissional exige que o novo faça o serviço | Decididas na implementação; revisar com o Felipe |
+
+### Telas da 1.3a (PR 1.3a-painel)
+
+| Tema | Decisão | Motivo |
+| --- | --- | --- |
+| Quem usa | Dono, ou administrador atuando na empresa. Funcionário recebe 403 nas telas novas e continua vendo "Sua agenda (em breve)" | Funcionário só vê a própria agenda, e isso fica para uma fatia futura |
+| Empresa e ator | Sempre da sessão. O ator da auditoria é a conta de quem está logado (o administrador, quando ele atua). Id de outra empresa na URL ou no corpo dá 404 | R2 além da RLS |
+| Relógio | As telas nunca passam `{ agora }` para o banco. "Hoje" da empresa e a conta de hora local para instante vêm do PostgreSQL (`diaDeHoje`, `instanteLocal`). A tela só formata instantes para mostrar (dd/mm/aaaa e HH:MM no fuso da empresa) | Um só lugar faz a conta; o relógio injetável é só de teste |
+| Marcar | Passo 1 por GET (profissional, serviço e dia), passo 2 com os horários livres em botões de opção cujo valor é o instante ISO em UTC. O POST chama `marcar` e revalida tudo. Horário ocupado no meio tempo (ocupado ou sobre compromisso) responde 409 com a lista nova e "Esse horário acabou de ser ocupado. Escolha outro." | Não confiar na tela; o cliente recebe a lista certa sem refazer o passo 1 |
+| Cancelar | Página de confirmação por GET, depois POST com motivo opcional (até 500 letras). Sem JavaScript | Evita cancelar sem querer |
+| Remarcar | Mesma busca de horários, ignorando o próprio horário (a duração original é mantida). Pode trocar de profissional. "Já foi alterado" e "já começou" dão 409 | Duas pessoas no painel ao mesmo tempo |
+| Histórico | Mostra quem (você ou outra pessoa da equipe), quando e o quê, lido da auditoria. Não mostra nome de outra conta, porque as contas ficam no schema `plataforma`, fora do alcance do app | Resumo suficiente para o dono; nome da pessoa fica para quando houver tela de equipe |
+| Antecedência | Lista fixa: 0, 15, 30 min, 1, 2, 4, 12, 24 e 48 h. Um valor antigo fora da lista aparece como "valor de hoje" e só muda se o dono escolher outra opção | Linguagem simples; sem campo livre para errar |
+| Profissionais | Criar, editar nome e serviços, desativar e reativar. Na criação os serviços ativos vêm marcados. Desativar com horário futuro é recusado e a mensagem diz quantos | Decisão da 1.3a (banco) e pedido do contrato |
+| Compromisso pessoal | Hora de início e fim no dia escolhido, ou "o dia inteiro" (meia-noite a meia-noite no fuso da empresa). O texto da tela diz que não aparece para clientes. Cobrir um agendamento é recusado com a mensagem de cancelar ou remarcar antes. Não atravessa a meia-noite (decisão da 1.2b mantida) | Sem 24:00 e sem virada de dia nesta fatia |
+| Marcação sem profissional que faça o serviço | A tela de passo 2 avisa e não oferece horários | Evita marcar o que o banco recusaria |
+| Pendências | Telas de busca por cliente, calendário da semana e do mês, bloquear vários dias de uma vez, nome de quem fez cada ação no histórico, link público (1.3b) | Fora do pedido desta fatia |
