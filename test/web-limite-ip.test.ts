@@ -224,3 +224,48 @@ describe("L1. limite por IP na rota do link", () => {
     }
   });
 });
+
+// ---------------------------------------------------------------------------------------------
+// L2 (fatia 1.3d): chave composta em `consumir(ip, extra)`
+// ---------------------------------------------------------------------------------------------
+
+describe("L2. consumir(ip, extra)", () => {
+  it("o `extra` separa a conta dentro do mesmo IP; IP e extra iguais dividem a conta", () => {
+    const limite = criarLimiteIp({ maximo: 2 });
+    expect(limite.consumir("203.0.113.7", "link-a").permitido).toBe(true);
+    expect(limite.consumir("203.0.113.7", "link-a").permitido).toBe(true);
+    expect(limite.consumir("203.0.113.7", "link-a").permitido).toBe(false);
+    // Outro `extra` no mesmo IP: conta nova.
+    expect(limite.consumir("203.0.113.7", "link-b").permitido).toBe(true);
+    // Outro IP com o mesmo `extra`: conta nova.
+    expect(limite.consumir("203.0.113.8", "link-a").permitido).toBe(true);
+    // IPv6: o mesmo /64 com o mesmo `extra` divide a conta.
+    expect(limite.consumir("2001:db8:1:2::1", "link-a").permitido).toBe(true);
+    expect(limite.consumir("2001:db8:1:2:ffff::9", "link-a").permitido).toBe(true);
+    expect(limite.consumir("2001:db8:1:2:aaaa::7", "link-a").permitido).toBe(false);
+  });
+
+  it("sem `extra`, a chave é só a do IP, como no L1 (e não se mistura com a conta de um `extra`)", () => {
+    const limite = criarLimiteIp({ maximo: 1 });
+    expect(limite.consumir("203.0.113.7").permitido).toBe(true);
+    expect(limite.consumir("203.0.113.7").permitido).toBe(false);
+    // A conta com `extra` é outra: a do IP sozinho não a gasta.
+    expect(limite.consumir("203.0.113.7", "link-a").permitido).toBe(true);
+    expect(limite.tamanho()).toBe(2);
+    // `chaveDoIp` não mudou.
+    expect(chaveDoIp("203.0.113.7")).toBe("203.0.113.7");
+  });
+
+  it("a janela e o Retry-After são os da conta composta", () => {
+    let agora = 1_000;
+    const limite = criarLimiteIp({ maximo: 1, janelaMs: 3_600_000, agora: () => agora });
+    limite.consumir("203.0.113.7", "x");
+    agora += 600_000;
+    expect(limite.consumir("203.0.113.7", "x")).toEqual({
+      permitido: false,
+      esperarSegundos: 3000,
+    });
+    agora += 3_000_000;
+    expect(limite.consumir("203.0.113.7", "x").permitido).toBe(true);
+  });
+});

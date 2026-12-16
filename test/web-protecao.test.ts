@@ -252,3 +252,60 @@ describe("R9.4 (parcial): logs sem senha, token, cookie, _csrf nem query", () =>
     }
   });
 });
+
+// ---------------------------------------------------------------------------------------------
+// PX1 (fatia 1.3d): `semTokenCsrf` pula só o `_csrf` e mantém a checagem de origem
+// ---------------------------------------------------------------------------------------------
+
+describe("PX1. semTokenCsrf", () => {
+  let sx: ServidorDeTeste;
+  let chamadas = 0;
+
+  beforeAll(async () => {
+    sx = await criarServidorDeTeste({
+      registrarRotas: (app) => {
+        app.post("/teste/sem-token", { config: { semTokenCsrf: true } }, async (_req, reply) => {
+          chamadas++;
+          return reply.send("feito");
+        });
+        app.post("/teste/com-token", async (_req, reply) => {
+          chamadas++;
+          return reply.send("feito");
+        });
+      },
+    });
+  });
+  afterAll(async () => {
+    await sx.fechar();
+  });
+
+  it("com a flag, a mesma origem passa sem _csrf e sem cookie", async () => {
+    const antes = chamadas;
+    const r = await postarForm(sx, "/teste/sem-token", { campo: "x" });
+    expect(r.statusCode).toBe(200);
+    expect(r.headers["set-cookie"]).toBeUndefined();
+    expect(chamadas).toBe(antes + 1);
+  });
+
+  it("com a flag, a checagem de origem continua: outra origem, same-site, cross-site e sem cabeçalhos dão 403", async () => {
+    const antes = chamadas;
+    for (const op of [
+      { origin: "https://outro-site.example" },
+      { secFetchSite: "same-site" },
+      { secFetchSite: "cross-site" },
+      { origin: null, secFetchSite: null },
+      { origin: "null", secFetchSite: "cross-site" },
+    ]) {
+      const r = await postarForm(sx, "/teste/sem-token", { campo: "x" }, op);
+      expect(r.statusCode, JSON.stringify(op)).toBe(403);
+    }
+    expect(chamadas).toBe(antes);
+  });
+
+  it("sem a flag, a rota continua exigindo o _csrf (mesma origem sem _csrf dá 403)", async () => {
+    const antes = chamadas;
+    const r = await postarForm(sx, "/teste/com-token", { campo: "x" });
+    expect(r.statusCode).toBe(403);
+    expect(chamadas).toBe(antes);
+  });
+});

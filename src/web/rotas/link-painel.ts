@@ -1,7 +1,8 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import { contarMarcacoesDoLinkHoje } from "../../db/link-resumo.ts";
 import { ErroSemPermissao, type LinkDaEmpresa } from "../../db/plataforma.ts";
 import { avisoOk, botao, caixaSimples, formulario } from "../formularios.ts";
-import { exigirConfigurador, sessaoDaRequisicao } from "../guardas.ts";
+import { empresaDaConfiguracao, exigirConfigurador, sessaoDaRequisicao } from "../guardas.ts";
 import { type HtmlSeguro, html } from "../html.ts";
 import { paginaErro, renderizarPagina } from "../layout.ts";
 import { navegacaoDoPainel } from "../navegacao.ts";
@@ -18,6 +19,10 @@ import { csrfParaFormulario } from "../protecao.ts";
  * aqui, para o dono copiar (D1); nunca vai a log nem à auditoria.
  */
 
+/** Aviso ao dono (D3): o que acontece com os links que os clientes guardaram. */
+const AVISO_GESTAO =
+  "Clientes poderão marcar, cancelar e remarcar sozinhos. Se você desligar esta opção, gerar um endereço novo ou desligar o link, os links que eles guardaram param de funcionar.";
+
 const SUCESSOS = {
   criado: "O link foi criado e está ligado. Copie o endereço e envie aos seus clientes.",
   ligado: "O link está ligado.",
@@ -25,10 +30,20 @@ const SUCESSOS = {
   novo: "Pronto: este é o novo endereço. O endereço antigo deixou de funcionar.",
   precos_sim: "O link passa a mostrar os preços dos serviços.",
   precos_nao: "O link não mostra mais os preços dos serviços.",
+  marcar_sim: "Os clientes agora podem marcar, cancelar e remarcar pelo link.",
+  marcar_nao:
+    "O link voltou a só mostrar horários. Os links de cancelar e remarcar que os clientes guardaram pararam de funcionar.",
 } as const;
 type ChaveSucesso = keyof typeof SUCESSOS;
 const ehChaveSucesso = (v: unknown): v is ChaveSucesso =>
   typeof v === "string" && Object.hasOwn(SUCESSOS, v);
+
+/** "Hoje: 1 agendamento feito pelo link" / "Hoje: 3 agendamentos feitos pelo link". */
+export function textoDaContagem(n: number): string {
+  return n === 1
+    ? "Hoje: 1 agendamento feito pelo link."
+    : `Hoje: ${n} agendamentos feitos pelo link.`;
+}
 
 function semPermissao(reply: FastifyReply): FastifyReply {
   return reply
@@ -62,10 +77,19 @@ export function registrarLinkPainel(app: FastifyInstance): void {
 
   const enderecoPublico = (codigo: string): string => `${config.painelUrlBase}/agendar/${codigo}`;
 
-  function conteudoDoLink(csrf: string, link: LinkDaEmpresa | null, ok: ChaveSucesso | null) {
+  function conteudoDoLink(
+    csrf: string,
+    link: LinkDaEmpresa | null,
+    ok: ChaveSucesso | null,
+    marcar: { readonly permite: boolean; readonly hoje: number },
+  ) {
     const aviso = ok ? avisoOk(SUCESSOS[ok]) : "";
     const intro = html`<p class="ax-intro">Um endereço que você manda aos clientes. Quem abrir vê os horários livres do seu negócio, sem precisar entrar em nada.</p>
-<p class="ax-nota">Por ali o cliente só consulta: para marcar, ele fala com o seu estabelecimento. Compromissos pessoais e horários já marcados aparecem só como "indisponível".</p>`;
+${
+  marcar.permite
+    ? html`<p class="ax-nota">Por ali o cliente escolhe um horário livre e marca sozinho. Compromissos pessoais e horários já marcados aparecem só como "indisponível".</p>`
+    : html`<p class="ax-nota">Por ali o cliente só consulta: para marcar, ele fala com o seu estabelecimento. Compromissos pessoais e horários já marcados aparecem só como "indisponível".</p>`
+}`;
     if (link === null) {
       return html`<div class="ax-cartao">
 ${aviso}
@@ -78,7 +102,11 @@ ${formulario({ acao: "/painel/link/criar", csrf, filhos: botao("Ligar o link") }
       ? html`<span class="ax-selo ok">Ligado</span>`
       : html`<span class="ax-selo vazado">Desligado</span>`;
     const explicacao = link.ativo
-      ? html`<p class="ax-nota">Quem abrir este endereço vê os horários.</p>`
+      ? html`<p class="ax-nota">Quem abrir este endereço vê os horários.</p>${
+          marcar.permite
+            ? html`<p class="ax-nota">Ao desligar o link, os links de cancelar e remarcar que os clientes guardaram param de funcionar.</p>`
+            : ""
+        }`
       : html`<p class="ax-nota">Enquanto estiver desligado, este endereço mostra "página não encontrada". Ao religar, volta o mesmo endereço.</p>`;
     return html`<div class="ax-cartao">
 ${aviso}
@@ -98,6 +126,21 @@ ${
 <input type="text" class="pn-endereco" readonly value="${enderecoPublico(link.codigo)}" spellcheck="false" autocomplete="off" aria-label="Endereço do link de horários">
 </label>
 <p class="pn-links"><a href="/painel/link/novo">Gerar novo endereço</a></p>
+</div>
+<div class="pn-bloco">
+<h2>Marcar pelo link</h2>
+${formulario({
+  acao: "/painel/link/marcar",
+  csrf,
+  filhos: html`${caixaSimples({ nome: "permitir_marcar", valor: "1", texto: "Permitir marcar pelo link", marcada: marcar.permite })}
+<p class="pn-ajuda">${AVISO_GESTAO}</p>
+${botao("Salvar", "linha")}`,
+})}
+${
+  marcar.permite || marcar.hoje > 0
+    ? html`<p class="ax-nota"><strong>${textoDaContagem(marcar.hoje)}</strong> <a href="/painel/agenda">Ver a agenda</a></p>`
+    : ""
+}
 </div>
 <div class="pn-bloco">
 <h2>Preços</h2>
@@ -124,9 +167,18 @@ ${botao("Salvar", "linha")}`,
       throw erro;
     }
     const ok = ehChaveSucesso(req.query.ok) ? req.query.ok : null;
+    // A opção e a contagem do dia só existem com link criado.
+    let marcar = { permite: false, hoje: 0 };
+    if (link !== null) {
+      const [permite, hoje] = await Promise.all([
+        app.painel.plataforma.permiteMarcarLink(sessao.tokenHash),
+        contarMarcacoesDoLinkHoje(empresaDaConfiguracao(req)),
+      ]);
+      marcar = { permite: permite === true, hoje };
+    }
     return entregar(req, reply, {
       titulo: "Link de horários",
-      conteudo: (csrf) => conteudoDoLink(csrf, link, ok),
+      conteudo: (csrf) => conteudoDoLink(csrf, link, ok, marcar),
     });
   });
 
@@ -190,6 +242,17 @@ ${botao("Salvar", "linha")}`,
     );
   });
 
+  app.post("/painel/link/marcar", guarda, (req, reply) => {
+    const corpo = req.body as Record<string, unknown> | null | undefined;
+    const permitir = corpo?.permitir_marcar === "1";
+    return executar(
+      req,
+      reply,
+      (h) => plataforma().definirMarcarLink(h, permitir),
+      permitir ? "marcar_sim" : "marcar_nao",
+    );
+  });
+
   // Gerar novo endereço: confirmação por GET, depois POST. O endereço antigo deixa de valer.
   app.get("/painel/link/novo", guarda, async (req, reply) => {
     let link: LinkDaEmpresa | null;
@@ -204,11 +267,18 @@ ${botao("Salvar", "linha")}`,
     if (link === null) {
       return reply.redirect("/painel/link", 303);
     }
+    const permite =
+      (await plataforma().permiteMarcarLink(sessaoDaRequisicao(req).tokenHash)) === true;
     return entregar(req, reply, {
       titulo: "Gerar novo endereço",
       conteudo: (csrf) => html`<div class="ax-cartao">
 <p class="ax-intro">O endereço atual vai parar de funcionar.</p>
 <p class="ax-nota">Quem tiver o endereço antigo (mensagens, redes sociais, cartões) vai ver "página não encontrada". Depois de gerar, envie o novo endereço aos seus clientes. Se o link estiver desligado, ele continua desligado.</p>
+${
+  permite
+    ? html`<p class="ax-nota"><strong>Atenção:</strong> os links de cancelar e remarcar que os seus clientes guardaram também vão parar de funcionar. ${AVISO_GESTAO}</p>`
+    : ""
+}
 ${formulario({ acao: "/painel/link/novo", csrf, filhos: botao("Gerar novo endereço") })}
 <p class="pn-links"><a href="/painel/link">Voltar sem mudar nada</a></p>
 </div>`,

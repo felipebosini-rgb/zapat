@@ -22,25 +22,12 @@ export type PapelConta = "admin_axiordos" | "dono" | "funcionario";
 /** Papéis que o admin pode criar por `criarConta`. */
 export type PapelCriavel = "dono" | "funcionario";
 
-/** Subconjunto de pg.Pool/pg.Client usado aqui. */
-export interface Executor {
-  query<L extends pg.QueryResultRow = pg.QueryResultRow>(
-    texto: string,
-    valores?: unknown[],
-  ): Promise<pg.QueryResult<L>>;
-}
+// Executor, ErroPlataforma e ErroEmpresaInexistente moram em erros-plataforma.ts (veja lá o motivo).
+import { ErroEmpresaInexistente, ErroPlataforma, type Executor } from "./erros-plataforma.ts";
 
-/** Base dos erros mapeados a partir do banco. */
-export class ErroPlataforma extends Error {
-  constructor(mensagem: string) {
-    super(mensagem);
-    this.name = new.target.name;
-  }
-}
+export { ErroEmpresaInexistente, ErroPlataforma, type Executor };
 /** A sessão não é de administrador válido (SQLSTATE 42501). */
 export class ErroSemPermissao extends ErroPlataforma {}
-/** A empresa informada não existe (SQLSTATE P0002). */
-export class ErroEmpresaInexistente extends ErroPlataforma {}
 /** O e-mail já tem conta (violação de contas_email_key). */
 export class ErroEmailJaCadastrado extends ErroPlataforma {}
 /** Entrada recusada pelo banco (papel, nome, fuso, e-mail ou hash inválidos; 22023 e 23514). */

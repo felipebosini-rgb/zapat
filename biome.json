@@ -51,6 +51,7 @@
         "src/web/rotas/link-publico.ts",
         "src/web/rotas/link-painel.ts",
         "src/web/rotas/link-marcacao.ts",
+        "src/web/link-pagina.ts",
         "src/web/limite-ip.ts"
       ],
       "linter": {

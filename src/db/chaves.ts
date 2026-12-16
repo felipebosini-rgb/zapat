@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import { type EmpresaId, parseEmpresaId } from "../dominio/empresa-id.ts";
 import { type ProvedorChaveMestra, provedorDoAmbiente } from "../seguranca/chave-mestra.ts";
 import { type ChaveDaEmpresa, type CifradorEmpresa, criarCifrador } from "../seguranca/cifra.ts";
-import { ErroEmpresaInexistente, type Executor } from "./plataforma.ts";
+import { ErroEmpresaInexistente, type Executor } from "./erros-plataforma.ts";
 import { obterPool } from "./pool.ts";
 
 export type { CampoCifrado, CifradorEmpresa } from "../seguranca/cifra.ts";

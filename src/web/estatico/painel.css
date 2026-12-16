@@ -56,10 +56,23 @@
 .pn-pub-h.livre .pn-pub-estado{font-weight:600}
 .pn-pub-h.indisponivel{background:transparent;color:var(--ax-mut)}
 .pn-pub-h.indisponivel .pn-hora{text-decoration:line-through}
+/* marcar pelo link (fatia 1.3d): horário livre como link, formulário, campo isca e gestão */
+.ax-pagina a.pn-pub-h{text-decoration:none;color:var(--ax-petroleo)}
+.ax-pagina a.pn-pub-h.livre:hover{background:var(--ax-claro);color:var(--ax-petroleo)}
+.ax-pagina a.pn-pub-h.livre:focus-visible{outline:2px solid var(--ax-petroleo);outline-offset:1px}
+.pn-pub .ax-cartao{display:grid;gap:14px}
+.pn-pub .ax-cartao>p,.pn-pub .ax-cartao>dl{margin:0}
+.pn-pub .pn-dados dd{min-width:0;overflow-wrap:anywhere}
+.pn-pub .ax-aviso{margin:0 0 12px}
+.pn-guarde{margin:0 0 20px}
+.pn-endereco-texto{margin:10px 0 0;padding:12px 14px;border:1px solid var(--ax-linha);border-radius:6px;background:var(--ax-campo);font:500 14px/1.45 var(--ax-f-mono);overflow-wrap:anywhere;user-select:all}
+.pn-pub .pn-dados+.pn-links{margin-top:14px}
+.pn-isca{position:absolute;left:-10000px;top:auto;width:1px;height:1px;overflow:hidden}
 @media (max-width:720px){
   .pn-estreito,.pn-corpo{padding-left:20px;padding-right:20px}
   .pn-pub{padding-left:20px;padding-right:20px}
   .pn-pub-capa,.pn-pub-rodape{padding-left:20px;padding-right:20px}
   .pn-pub-horas{grid-template-columns:repeat(2,minmax(0,1fr))}
   .pn-pub-meta{flex-direction:column;align-items:flex-end;gap:0}
+  .pn-pub .ax-cartao form .ax-botao,.pn-pub .ax-cartao .pn-links .ax-botao{width:100%}
 }
