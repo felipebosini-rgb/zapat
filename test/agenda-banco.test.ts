@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { cancelar, marcar } from "../src/db/agenda.ts";
+import { cancelar, lerAgendamento, marcar } from "../src/db/agenda.ts";
 import { horariosLivres } from "../src/db/disponibilidade.ts";
 import {
   type Ambiente,
@@ -654,10 +654,12 @@ describe("restrições de formato (CHECK)", () => {
         motivo: "dados_invalidos",
       });
     }
-    expect(await tentar({ clienteNome: "Ana", observacao: "y".repeat(1001) })).toEqual({
-      ok: false,
-      motivo: "dados_invalidos",
-    });
+    for (const observacao of ["y".repeat(1001), "a\u0000b"]) {
+      expect(await tentar({ clienteNome: "Ana", observacao }), JSON.stringify(observacao)).toEqual({
+        ok: false,
+        motivo: "dados_invalidos",
+      });
+    }
     expect(await contarAgendamentos(a, aberta.empresa)).toBe(0);
     // Observação vazia ou só com espaços não é erro: vira "sem observação" (NULL no banco).
     const ok = await tentar({ clienteNome: "x".repeat(200), observacao: "   " });
@@ -669,6 +671,24 @@ describe("restrições de formato (CHECK)", () => {
       return r.rows;
     });
     expect(gravado).toEqual([{ observacao: null, tamanho: 233 }]);
+    // Espaço nas pontas (antes barrado pelo btrim do banco) é tirado pelo backend antes de cifrar.
+    // Outro profissional: o serviço dura 12 h e o primeiro já ocupa o dia.
+    const outroProf = await semearProfissional(a, aberta.empresa, {
+      nome: "Segundo",
+      servicos: [aberta.servico],
+    });
+    const aparado = await marcar(
+      aberta.empresa,
+      a.ator,
+      { ...base, profissionalId: outroProf, clienteNome: "  Ana  ", observacao: "  obs  " },
+      { agora: sp(D, "00:00") },
+    );
+    if (!aparado.ok) {
+      throw new Error(`marcar com espaços nas pontas falhou: ${aparado.motivo}`);
+    }
+    const lido = await lerAgendamento(aberta.empresa, aparado.id);
+    expect(lido?.clienteNome).toBe("Ana");
+    expect(lido?.observacao).toBe("obs");
   });
 
   it("motivo de cancelamento: formato cifrado no banco; conteúdo no backend", async () => {
@@ -716,6 +736,23 @@ describe("restrições de formato (CHECK)", () => {
     // Motivo vazio ou só espaços vira "sem motivo"; cancela normalmente.
     expect(await cancelar(aberta.empresa, a.ator, marcado.id, "   ")).toBe("ok");
     expect(await contarAgendamentos(a, aberta.empresa, "motivo_cancelamento IS NULL")).toBe(1);
+    // Espaço nas pontas do motivo é tirado pelo backend antes de cifrar.
+    const outro = await marcar(
+      aberta.empresa,
+      a.ator,
+      {
+        profissionalId: aberta.profissional,
+        servicoId: aberta.servico,
+        inicio: sp(D, "11:00"), // o anterior foi cancelado: o horário está livre
+        clienteNome: "Bia",
+      },
+      { agora: sp(D, "00:00") },
+    );
+    if (!outro.ok) {
+      throw new Error(`marcar falhou: ${outro.motivo}`);
+    }
+    expect(await cancelar(aberta.empresa, a.ator, outro.id, "  desistiu  ")).toBe("ok");
+    expect((await lerAgendamento(aberta.empresa, outro.id))?.motivoCancelamento).toBe("desistiu");
   });
 
   it("compromisso pessoal: de 5 min a 62 dias; título obrigatório", async () => {
@@ -778,6 +815,8 @@ describe("isolamento entre empresas (R2) e FK composta", () => {
       expect(minha.rowCount, tabela).toBeGreaterThan(0);
       expect(new Set(minha.rows.map((r) => r.empresa_id)), tabela).toEqual(new Set([c.empresa]));
     }
+    const { rows } = await a.dono.query("SELECT 1");
+    expect(rows).toHaveLength(1);
     const semContexto = await a.pool.query("SELECT count(*)::int AS n FROM public.agendamentos");
     expect(semContexto.rows[0]?.n).toBe(0);
   });

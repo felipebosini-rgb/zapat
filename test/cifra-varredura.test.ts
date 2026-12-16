@@ -253,7 +253,7 @@ describe("K16: varredura total do banco", () => {
       const { rows: tabelas } = await dono.query<{ esquema: string; tabela: string }>(
         `SELECT n.nspname AS esquema, c.relname AS tabela
            FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-          WHERE c.relkind IN ('r', 'p') AND n.nspname IN ('public', 'app', 'plataforma', 'teste')
+          WHERE c.relkind IN ('r', 'p') AND n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname NOT LIKE 'pg_%'
           ORDER BY 1, 2`,
       );
       expect(tabelas.length).toBeGreaterThan(15);
