@@ -5,9 +5,14 @@ import fastifyFormbody from "@fastify/formbody";
 import fastifyHelmet from "@fastify/helmet";
 import fastifyStatic from "@fastify/static";
 import Fastify, { type FastifyInstance } from "fastify";
-import type { ConfigPainel } from "../config.ts";
+import {
+  type ConfigAmbienteSecretaria,
+  type ConfigPainel,
+  lerConfigSecretaria,
+} from "../config.ts";
 import type { Plataforma } from "../db/plataforma.ts";
 import type { EnviadorEmail } from "../email/enviador.ts";
+import type { Secretaria } from "../secretaria/canal.ts";
 import { aquecerHashFicticio } from "../seguranca/senha-hash.ts";
 import "./contexto.ts";
 import { paginaErro } from "./layout.ts";
@@ -23,6 +28,8 @@ import { registrarLinkPainel } from "./rotas/link-painel.ts";
 import { registrarLinkPublico } from "./rotas/link-publico.ts";
 import { registrarPainel } from "./rotas/painel.ts";
 import { registrarProfissionais } from "./rotas/profissionais.ts";
+import { registrarSecretaria } from "./rotas/secretaria.ts";
+import { registrarSecretariaSimulador } from "./rotas/secretaria-simulador.ts";
 import { type BuscarSessao, buscarSessaoNoBanco } from "./sessao.ts";
 
 export interface OpcoesServidor {
@@ -44,6 +51,13 @@ export interface OpcoesServidor {
    * de marcar e de remarcar, além do limite de visitas. Testes injetam o relógio.
    */
   readonly limiteMarcacaoLink?: LimiteIp;
+  /**
+   * A secretária (porta de canal). `null` ou ausente = desligada neste ambiente (sem chave da API).
+   * Testes injetam uma montada com o modelo falso; `main.ts` usa `criarSecretariaDoAmbiente`.
+   */
+  readonly secretaria?: Secretaria | null;
+  /** Configuração da secretária, para as telas lerem. Padrão: os valores padrão do código. */
+  readonly configSecretaria?: ConfigAmbienteSecretaria;
   /** Registra rotas adicionais depois da proteção global (CSRF/Origin) e antes do 404. */
   readonly registrarRotas?: (app: FastifyInstance) => void | Promise<void>;
 }
@@ -74,7 +88,19 @@ const REDACT = [
   "*.nome",
   "pedido",
   "*.pedido",
+  // Secretária (1.5a): texto digitado no simulador, resumo do aviso e informações do negócio
+  // (o corpo nunca é registrado; defesa a mais).
+  "texto",
+  "*.texto",
+  "mensagem",
+  "*.mensagem",
+  "informacoes_negocio",
+  "*.informacoes_negocio",
+  "resumo",
+  "*.resumo",
 ];
+
+const SEGMENTO_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /**
  * URL do log: só o caminho, sem query string (o token do link de redefinição vai na query), e com o
@@ -88,9 +114,15 @@ function urlSemQuery(url: string | undefined): string {
   const caminho = i === -1 ? url : url.slice(0, i);
   // Além do prefixo, qualquer sequência de 22 caracteres base64url some do caminho registrado:
   // cobre `/%61gendar/<codigo>` e `/agendar%2F<codigo>`, que o prefixo literal não pega.
+  // Um segmento no formato de UUID é só um id (conversa, aviso, agendamento): fica como está, para
+  // o log servir de rastro. O resto passa pela troca das sequências de 22 caracteres.
   return caminho
     .replace(/\/agendar\/.*$/i, "/agendar/[codigo]")
-    .replace(/[A-Za-z0-9_-]{22}/g, "[codigo]");
+    .split("/")
+    .map((segmento) =>
+      SEGMENTO_UUID.test(segmento) ? segmento : segmento.replace(/[A-Za-z0-9_-]{22}/g, "[codigo]"),
+    )
+    .join("/");
 }
 
 /** Plataforma de reserva (servidor montado sem banco): qualquer uso falha de forma ruidosa. */
@@ -147,6 +179,8 @@ export async function criarServidor(opcoes: OpcoesServidor): Promise<FastifyInst
     config,
     enviador,
     plataforma: opcoes.plataforma ?? SEM_PLATAFORMA,
+    secretaria: opcoes.secretaria ?? null,
+    configSecretaria: opcoes.configSecretaria ?? lerConfigSecretaria({}),
     buscarSessao:
       opcoes.buscarSessao ??
       (opcoes.plataforma ? buscarSessaoNoBanco(opcoes.plataforma) : async () => null),
@@ -211,6 +245,8 @@ export async function criarServidor(opcoes: OpcoesServidor): Promise<FastifyInst
   registrarProfissionais(app);
   registrarBloqueios(app);
   registrarLinkPainel(app);
+  registrarSecretaria(app);
+  registrarSecretariaSimulador(app);
   // O MESMO limite de visitas vale para a grade e para as rotas de marcar (60 a cada 5 minutos).
   const limiteVisitas = opcoes.limiteLink ?? criarLimiteIp();
   registrarLinkPublico(app, limiteVisitas);

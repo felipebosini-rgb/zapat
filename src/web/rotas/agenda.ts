@@ -21,6 +21,7 @@ import {
   salvarAntecedencia,
 } from "../../db/configuracao.ts";
 import { agoraDoBanco, diaDeHoje, horariosLivres } from "../../db/disponibilidade.ts";
+import { agendamentosDeTeste } from "../../db/secretaria-painel.ts";
 import {
   CLIENTE_NOME_MAX,
   HORIZONTE_DIAS,
@@ -31,7 +32,7 @@ import {
   type MotivoRecusa,
   OBSERVACAO_MAX,
 } from "../../dominio/agenda.ts";
-import { ATOR_LINK_PUBLICO } from "../../dominio/atores.ts";
+import { ATOR_LINK_PUBLICO, ATOR_SECRETARIA } from "../../dominio/atores.ts";
 import { formatarReais } from "../../dominio/dinheiro.ts";
 import { temCaractereDeControle } from "../../dominio/texto.ts";
 import { lerUuid } from "../../dominio/uuid.ts";
@@ -262,9 +263,18 @@ function selo(status: Agendamento["status"]): HtmlSeguro {
   return html`<span class="${s.classe}">${s.texto}</span>`;
 }
 
-/** Selo de quem marcou pelo link público (nada para o agendamento do painel). */
-function seloDaOrigem(origem: Agendamento["origem"]): HtmlSeguro | "" {
-  return origem === "link" ? html`<span class="ax-selo">pelo link</span>` : "";
+/**
+ * Selo de quem marcou: "pelo link" (cliente no link público) ou "pela secretária" (e "teste" quando
+ * veio do simulador). Nada para o agendamento do painel.
+ */
+function seloDaOrigem(origem: Agendamento["origem"], doTeste = false): HtmlSeguro | "" {
+  if (origem === "link") {
+    return html`<span class="ax-selo">pelo link</span>`;
+  }
+  if (origem === "secretaria") {
+    return html`<span class="ax-selo">pela secretária</span>${doTeste ? html` <span class="ax-selo alerta">teste</span>` : ""}`;
+  }
+  return "";
 }
 
 /** "+5511999998888" vira "+55 11 99999-8888"; outro formato fica como está. */
@@ -351,6 +361,11 @@ export function registrarAgenda(app: FastifyInstance): void {
       incluirEncerrados: encerrados,
     });
 
+    // Dos marcados pela secretária, os que nasceram no simulador ganham o selo "teste".
+    const doTeste = await agendamentosDeTeste(
+      empresaId,
+      agendamentos.filter((a) => a.origem === "secretaria").map((a) => a.id),
+    );
     const base = { profissional: filtro ?? undefined, cancelados: encerrados ? "1" : undefined };
     const blocos = profissionais
       .filter((p) => filtro === null || p.id === filtro)
@@ -395,7 +410,7 @@ ${
     ? html`<section class="ax-cartao"><p class="ax-nota">Você ainda não cadastrou nenhum profissional. <a href="/painel/profissionais/novo">Cadastrar o primeiro</a>.</p></section>`
     : ""
 }
-${blocos.map(({ p, itens }) => blocoDoProfissional(p, itens, fuso, dia))}`;
+${blocos.map(({ p, itens }) => blocoDoProfissional(p, itens, fuso, dia, doTeste))}`;
       },
     });
   });
@@ -409,6 +424,7 @@ ${blocos.map(({ p, itens }) => blocoDoProfissional(p, itens, fuso, dia))}`;
     }[],
     fuso: string,
     dia: string,
+    doTeste: ReadonlySet<string>,
   ): HtmlSeguro {
     return html`<section class="ax-cartao pn-bloco">
 <h2>${p.nome}${p.ativo ? "" : " (desativado)"}</h2>
@@ -420,7 +436,7 @@ ${
 <tbody>
 ${itens.map((i) =>
   i.a
-    ? html`<tr><td class="pn-hora">${descreverPeriodo(i.a.inicio, i.a.fim, fuso, dia)}</td><td>${i.a.clienteNome} ${seloDaOrigem(i.a.origem)} <span class="ax-nota">${i.a.servicoNome}</span></td><td>${selo(i.a.status)}</td><td><a href="/painel/agenda/${i.a.id}">Ver</a></td></tr>`
+    ? html`<tr><td class="pn-hora">${descreverPeriodo(i.a.inicio, i.a.fim, fuso, dia)}</td><td>${i.a.clienteNome} ${seloDaOrigem(i.a.origem, doTeste.has(i.a.id))} <span class="ax-nota">${i.a.servicoNome}</span></td><td>${selo(i.a.status)}</td><td><a href="/painel/agenda/${i.a.id}">Ver</a></td></tr>`
     : i.b
       ? html`<tr><td class="pn-hora">${descreverPeriodo(i.b.inicio, i.b.fim, fuso, dia)}</td><td>Compromisso: ${i.b.titulo}</td><td><span class="ax-selo vazado">Compromisso</span></td><td><a href="${comQuery("/painel/bloqueios", { data: dia })}">Ver</a></td></tr>`
       : "",
@@ -696,10 +712,16 @@ ${botao("Salvar")}`,
   // Detalhe e histórico
   // -------------------------------------------------------------------------------------------
 
-  /** Quem fez: o cliente pelo link (ator de sistema), o próprio usuário ou outra pessoa da equipe. */
+  /**
+   * Quem fez: o cliente pelo link e a secretária (atores de sistema), o próprio usuário ou outra
+   * pessoa da equipe.
+   */
   function autorDoEvento(h: EventoHistorico, contaId: string): string {
     if (h.atorId === ATOR_LINK_PUBLICO) {
       return "pelo cliente, no link";
+    }
+    if (h.atorId === ATOR_SECRETARIA) {
+      return "pela secretária";
     }
     return h.atorId === contaId ? "por você" : "por outra pessoa da equipe";
   }
@@ -730,6 +752,8 @@ ${botao("Salvar")}`,
     const fuso = empresa.fusoHorario;
     const sessao = sessaoDaRequisicao(req);
     const a = detalhe.agendamento;
+    const veioDoTeste =
+      a.origem === "secretaria" && (await agendamentosDeTeste(empresaId, [a.id])).has(a.id);
     const ok = parametro(req, "ok");
     // Relógio do PostgreSQL (o mesmo que o POST usa), não o do processo.
     const podeAlterar =
@@ -743,6 +767,7 @@ ${botao("Salvar")}`,
 <dt>Cliente</dt><dd>${a.clienteNome}</dd>
 ${a.clienteTelefone === null ? "" : html`<dt>WhatsApp</dt><dd class="pn-hora">${telefoneLegivel(a.clienteTelefone)}</dd>`}
 ${a.origem === "link" ? html`<dt>Origem</dt><dd>Marcado pelo link</dd>` : ""}
+${a.origem === "secretaria" ? html`<dt>Origem</dt><dd>Marcado pela secretária${veioDoTeste ? " (teste no simulador)" : ""}</dd>` : ""}
 <dt>Serviço</dt><dd>${a.servicoNome}</dd>
 <dt>Profissional</dt><dd>${a.profissionalNome}</dd>
 <dt>Dia</dt><dd>${diaPorExtenso(diaLocal(a.inicio, fuso))}</dd>

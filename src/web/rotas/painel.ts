@@ -1,6 +1,7 @@
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { comEmpresa } from "../../db/index.ts";
 import { contarMarcacoesDoLinkHoje } from "../../db/link-resumo.ts";
+import { contarAvisos } from "../../db/secretaria-painel.ts";
 import type { EmpresaId } from "../../dominio/empresa-id.ts";
 import { botao, formulario } from "../formularios.ts";
 import { exigirSessao, sessaoDaRequisicao } from "../guardas.ts";
@@ -8,6 +9,7 @@ import { type HtmlSeguro, html } from "../html.ts";
 import { renderizarPagina } from "../layout.ts";
 import { navegacaoDoPainel } from "../navegacao.ts";
 import { csrfParaFormulario } from "../protecao.ts";
+import { textoDaCota, textoDeConversasQuePrecisam } from "../secretaria-comum.ts";
 import { empresaEfetiva, type SessaoAtual } from "../sessao.ts";
 import { textoDaContagem } from "./link-painel.ts";
 
@@ -24,7 +26,7 @@ async function nomeDaEmpresa(empresaId: EmpresaId): Promise<string | null> {
 
 /** Atalhos para as telas de configuração (dono, ou administrador atuando na empresa). */
 function linksDeConfiguracao(): HtmlSeguro {
-  return html`<p class="pn-links"><a href="/painel/agenda">Agenda</a><a href="/painel/empresa">Dados da empresa</a><a href="/painel/servicos">Serviços</a><a href="/painel/horarios">Horários de funcionamento</a></p>`;
+  return html`<p class="pn-links"><a href="/painel/agenda">Agenda</a><a href="/painel/empresa">Dados da empresa</a><a href="/painel/servicos">Serviços</a><a href="/painel/horarios">Horários de funcionamento</a><a href="/painel/secretaria">Secretária</a></p>`;
 }
 
 /**
@@ -54,6 +56,31 @@ async function avisoDoLink(
 }
 
 /**
+ * Avisos da secretária no início: "N conversas precisam de você" (some com 0) e o aviso de cota do
+ * mês, se houver, com atalho para a lista. É informação de apoio: se falhar, o início continua (o
+ * log leva só o tipo do erro).
+ */
+async function avisoDaSecretaria(
+  req: FastifyRequest,
+  empresaId: EmpresaId,
+): Promise<HtmlSeguro | ""> {
+  try {
+    const { precisaDoDono, cota } = await contarAvisos(empresaId);
+    if (precisaDoDono === 0 && cota === null) {
+      return "";
+    }
+    return html`${precisaDoDono > 0 ? html`<p class="ax-nota"><strong>${textoDeConversasQuePrecisam(precisaDoDono)}</strong> <a href="/painel/secretaria/avisos">Ver avisos</a></p>` : ""}${cota === null ? "" : html`<p class="ax-nota">${textoDaCota(cota)} <a href="/painel/secretaria/avisos">Ver avisos</a></p>`}`;
+  } catch (erro) {
+    const nome = (erro as { name?: unknown }).name;
+    req.log.warn(
+      { tipo: typeof nome === "string" ? nome : "Error" },
+      "aviso da secretária indisponível",
+    );
+    return "";
+  }
+}
+
+/**
  * Início do painel. A empresa vem SEMPRE da sessão (`empresaEfetiva`): nenhum parâmetro da URL ou
  * do formulário escolhe a empresa. Dono: início simples com o nome da empresa. Funcionário: agenda
  * (em breve). Administrador: só aqui se estiver atuando numa empresa; senão vai para /admin.
@@ -76,6 +103,10 @@ export function registrarPainel(app: FastifyInstance): void {
       sessao.papel === "funcionario" || empresaId === null
         ? ""
         : await avisoDoLink(req, sessao, empresaId);
+    const avisoSecretaria =
+      sessao.papel === "funcionario" || empresaId === null
+        ? ""
+        : await avisoDaSecretaria(req, empresaId);
 
     let titulo: string;
     let conteudo: HtmlSeguro;
@@ -86,12 +117,14 @@ export function registrarPainel(app: FastifyInstance): void {
       titulo = empresa;
       conteudo = html`<div class="ax-cartao"><p class="ax-intro">Você está vendo o painel de ${empresa} como administrador da Axiordos.</p>
 ${formulario({ acao: "/admin/parar-atuar", csrf, filhos: botao("Parar de atuar nesta empresa", "linha") })}
+${avisoSecretaria}
 ${avisoLink}
 ${linksDeConfiguracao()}
 <p class="pn-links"><a href="/admin">Voltar para a administração</a></p></div>`;
     } else {
       titulo = empresa;
       conteudo = html`<div class="ax-cartao"><p class="ax-intro">Olá, ${sessao.nome}. Este é o painel de ${empresa}.</p><p class="ax-nota">Aqui você configura o seu negócio.</p>
+${avisoSecretaria}
 ${avisoLink}
 ${linksDeConfiguracao()}</div>`;
     }
