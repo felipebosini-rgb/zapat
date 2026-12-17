@@ -253,10 +253,32 @@ const PERCENTUAL_GLOBAL = new RegExp(PERCENTUAL.source, "gu");
 const PERCENTUAL_EM_ALGARISMOS =
   /(?<![\d.,])(\d{1,3})\s*(?:%|por\s*cento(?![a-z])|porcento(?![a-z]))/gu;
 
+// Um número ligado ao percentual por "a", "ou", "até", "e", "mais" ou "-" ("de 50 a 10%", "10% ou até
+// 15", "10% agora e mais 5") é uma faixa ou uma soma: o percentual deixa de ser só o do desconto.
+const NUMERO_ANTES_DO_PERCENTUAL =
+  /(?<![\d.,/:])(\d+(?:[.,]\d+)*)\s*(?:a|ou|ate|e|mais|-)\s*(?:(?:r\s*\$|\$)\s*)?$/u;
+const NUMERO_DEPOIS_DO_PERCENTUAL =
+  /^(?:\s*(?:ou\s+ate|ou|ate|a|e|mais|-)|(?:\s+[a-z]+){0,2}\s+(?:e\s+mais|e\s+ainda|mais))\s*(?:(?:r\s*\$|\$)\s*)?(\d+(?:[.,]\d+)*)/u;
+
+/** Esse número, solto no texto, é outra coisa que não uma quantia ligada ao percentual? */
+function numeroVizinhoEhOutraCoisa(antes: string, depois: string, numero: string): boolean {
+  // Dinheiro ("R$ 350,00 e 10%", "350 reais ou 10%"): a guarda dos valores é quem confere.
+  if (MARCADOR_ANTES.test(antes) || MARCADOR_DEPOIS.test(depois) || /[.,]\d{2}$/u.test(numero)) {
+    return true;
+  }
+  // Hora, data, dia, duração, quantidade ("dia 20 e 10%", "3x e 10%", "2 pessoas ou 10%").
+  if (DEPOIS_QUE_NAO_E_PRECO.test(depois) || PALAVRA_ANTES_QUE_NAO_E_PRECO.test(antes)) {
+    return true;
+  }
+  // Outro percentual: ele mesmo é conferido (e "10% ou 15%" barra por não ser liberado).
+  return /^\s*(?:%|por\s*cento|porcento)/u.test(depois);
+}
+
 /**
  * Todo percentual do texto está em algarismos e entre os `liberados` (os do desconto pela regra,
- * deste cliente)? Percentual por extenso ("dez por cento"), com vírgula ("7,5%"), com "percent..."
- * ou sem número nunca passa, e sem percentuais liberados nenhum passa (como sempre foi).
+ * deste cliente), sem outro número ligado a ele por "a", "ou", "até", "e", "mais" ou "-" (faixa ou
+ * soma)? Percentual por extenso ("dez por cento"), com vírgula ("7,5%"), com "percent..." ou sem
+ * número nunca passa, e sem percentuais liberados nenhum passa (como sempre foi).
  */
 export function percentuaisTodosLiberados(texto: string, liberados: readonly number[]): boolean {
   if (liberados.length === 0) {
@@ -264,8 +286,38 @@ export function percentuaisTodosLiberados(texto: string, liberados: readonly num
   }
   const s = prepararParaValores(texto);
   const marcas = [...s.matchAll(PERCENTUAL_GLOBAL)].length;
-  const numericos = [...s.matchAll(PERCENTUAL_EM_ALGARISMOS)].map((m) => Number(m[1]));
-  return marcas > 0 && marcas === numericos.length && numericos.every((n) => liberados.includes(n));
+  const achados = [...s.matchAll(PERCENTUAL_EM_ALGARISMOS)];
+  if (marcas === 0 || marcas !== achados.length) {
+    return false;
+  }
+  for (const m of achados) {
+    if (!liberados.includes(Number(m[1]))) {
+      return false;
+    }
+    const antes = NUMERO_ANTES_DO_PERCENTUAL.exec(s.slice(0, m.index));
+    // O número da esquerda já vem colado ao conector: o que importa dele é o que vem ANTES.
+    if (
+      antes?.[1] !== undefined &&
+      !numeroVizinhoEhOutraCoisa(s.slice(0, antes.index), "", antes[1])
+    ) {
+      return false;
+    }
+    const fimDoPercentual = m.index + m[0].length;
+    const depois = NUMERO_DEPOIS_DO_PERCENTUAL.exec(s.slice(fimDoPercentual));
+    if (depois?.[1] !== undefined) {
+      const inicio = fimDoPercentual + depois[0].length - depois[1].length;
+      if (
+        !numeroVizinhoEhOutraCoisa(
+          s.slice(0, inicio),
+          s.slice(inicio + depois[1].length),
+          depois[1],
+        )
+      ) {
+        return false;
+      }
+    }
+  }
+  return true;
 }
 
 /** Os valores aceitos: o preço de cada serviço e a soma de dois (pode ser o mesmo serviço duas vezes). */
