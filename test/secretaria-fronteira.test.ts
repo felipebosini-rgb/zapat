@@ -247,12 +247,12 @@ describe("SF4. regra de lint (Biome) da fronteira", () => {
     }
   });
 
-  it("a migração é só deste PR: nenhum arquivo de PR B ou C apareceu", () => {
-    expect(existsSync(new URL("src/secretaria/", raiz))).toBe(false);
+  // Atualizado no PR B com aprovação do Felipe (17/12/2026): src/secretaria/ e o SDK passam a existir.
+  it("só os PRs A e B existem: SDK da Anthropic fixo em 1.22.0, nada do PR C", () => {
     expect(existsSync(new URL("test/secretaria/", raiz))).toBe(false);
     const pacote = JSON.parse(ler("package.json")) as { dependencies?: Record<string, string> };
-    expect(Object.keys(pacote.dependencies ?? {}).filter((d) => d.includes("anthropic"))).toEqual(
-      [],
-    );
+    expect(
+      Object.entries(pacote.dependencies ?? {}).filter(([d]) => d.includes("anthropic")),
+    ).toEqual([["@anthropic-ai/sdk", "1.22.0"]]);
   });
 });
