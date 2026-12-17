@@ -40,7 +40,10 @@ export type CampoCifrado =
   | "mensagens.texto"
   | "historico_modelo.blocos"
   | "propostas_agendamento.cliente_nome"
-  | "avisos_dono.resumo";
+  | "avisos_dono.resumo"
+  // Financeiro (fatia 2.5a): descrição opcional do lançamento e descrição da conta para pagar.
+  | "lancamentos.descricao"
+  | "contas_avulsas.descricao";
 
 export type CodigoErroCifra =
   "formato_invalido" | "versao_desconhecida" | "autenticacao_falhou" | "chave_mestra_desconhecida";
