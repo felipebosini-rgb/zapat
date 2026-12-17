@@ -1,0 +1,817 @@
+/**
+ * O laço do agente (plano 9): recebe a mensagem do cliente, pega a vez da conversa, chama o modelo
+ * com as ferramentas, executa o que ele pede e entrega a resposta. Quem manda é o backend:
+ *
+ *  - o modelo só PEDE; as travas ficam na agenda (R1, R3, R4, R10), na confirmação de três
+ *    condições (R5, `conferirConfirmacao`) e nas guardas de saída (R4, R5, R7);
+ *  - empresa, telefone e cliente vêm SEMPRE da conversa (`contextoDe`), nunca do modelo (R2);
+ *  - limites por turno: 8 chamadas ao modelo, 12 ferramentas, 3 turnos seguidos, 150 s;
+ *  - M7: erro, recusa ou `max_tokens` do Haiku refaz a chamada UMA vez no Sonnet; do Sonnet, chama
+ *    o dono; M8: teto de custo antes de cada chamada; M9: uma linha em `chamadas_modelo` por chamada;
+ *  - R8: conversa que precisa do dono fica calada, sem chamar o modelo;
+ *  - o log leva só ids e códigos: nunca texto de conversa, entrada de ferramenta, bloco do modelo
+ *    ou chave; nada aqui lê `e.message` para decidir coisa alguma.
+ */
+import type { ConfigAmbienteSecretaria } from "../config.ts";
+import type { PropostaAberta, SecretariaAgenda } from "../db/secretaria-agenda.ts";
+import type { SecretariaConfig } from "../db/secretaria-config.ts";
+import {
+  type Conversa,
+  contextoDe,
+  ErroSecretaria,
+  type MensagemPendente,
+  type SecretariaConversas,
+  type Vez,
+} from "../db/secretaria-conversas.ts";
+import {
+  type ContextoConversa,
+  LIMITE_MENSAGENS_CLIENTE_POR_CONVERSA,
+  MAX_CHAMADAS_MODELO_POR_TURNO,
+  MAX_FERRAMENTAS_POR_TURNO,
+  MAX_TURNOS_SEGUIDOS,
+  type MotivoChamada,
+  type MotivoDono,
+  type MotivoSubida,
+  type Tom,
+} from "../dominio/secretaria.ts";
+import type { MensagemRecebida, ResultadoReceber, SaidaCanal, Secretaria } from "./canal.ts";
+import { ehSimClaro } from "./confirmacao.ts";
+import {
+  DEFINICOES_FERRAMENTAS,
+  ehVezPerdida,
+  executarFerramenta,
+  VezPerdidaNoTurno,
+} from "./ferramentas.ts";
+import { AVISO_AO_MODELO, aplicarGuardas, textoMostraAProposta } from "./guardas-saida.ts";
+import {
+  type BlocoOpaco,
+  ErroModelo,
+  type MensagemModelo,
+  type ModeloConversa,
+  type PedidoModelo,
+  type RespostaModelo,
+  USO_ZERO,
+  type UsoModelo,
+} from "./modelo.ts";
+import {
+  custoNanoUsd,
+  custoNanoUsdMaisCaro,
+  custoPiorCasoNanoUsd,
+  modeloTemPreco,
+} from "./precos.ts";
+import {
+  blocosDoCliente,
+  linhaDeContexto,
+  montarParteDaEmpresa,
+  montarSistema,
+  VERSAO_DO_PROMPT,
+} from "./prompt.ts";
+import {
+  type ChamadaDeFerramenta,
+  ehFerramentaRepetida,
+  esforcoDoModelo,
+  gatilhoDeMensagem,
+  gatilhoDeRecusas,
+  modeloInicial,
+  podeSubir,
+} from "./roteamento.ts";
+
+/** O que o log recebe: só ids, códigos e números. */
+export interface LogSecretaria {
+  info(campos: Record<string, string | number | boolean>, msg: string): void;
+  warn(campos: Record<string, string | number | boolean>, msg: string): void;
+  error(campos: Record<string, string | number | boolean>, msg: string): void;
+}
+
+export interface OpcoesLaco {
+  readonly modelo: ModeloConversa;
+  readonly saida: SaidaCanal;
+  readonly config: ConfigAmbienteSecretaria;
+  readonly conversas: SecretariaConversas;
+  readonly agenda: SecretariaAgenda;
+  readonly configEmpresa: SecretariaConfig;
+  readonly log: LogSecretaria;
+  /** Milissegundos desde qualquer origem fixa (o turno desiste aos 150 s). */
+  readonly agora: () => number;
+}
+
+/** O turno inteiro desiste aos 150 s (menos que os 3 minutos da vez). */
+export const TURNO_MAX_MS = 150_000;
+
+const MENSAGEM_FIXA: Readonly<Record<Tom, string>> = {
+  informal:
+    "Vou chamar o responsável para continuar com você, tá? Ele te responde por aqui em breve.",
+  formal:
+    "Vou chamar o responsável para dar continuidade ao seu atendimento. Ele responderá por aqui em breve.",
+};
+
+const RESUMOS_DO_SISTEMA: Readonly<Record<string, string>> = {
+  teto_custo: "A conversa atingiu o teto de custo; a secretária parou de responder.",
+  laco: "A secretária passou do limite de chamadas ou de ferramentas num mesmo turno.",
+  conversa_longa: "A conversa passou do limite de mensagens do cliente.",
+  erro_modelo: "O modelo falhou e a secretária não conseguiu responder.",
+  tempo: "O turno passou do tempo limite e a secretária parou de responder.",
+  guarda: "A resposta da secretária foi barrada duas vezes pelas conferências de saída.",
+};
+
+type Campos = Record<string, string | number | boolean>;
+
+/** Como um turno terminou: `parar` impede o laço externo de pegar mais mensagens. */
+interface FimDoTurno {
+  readonly parar: boolean;
+}
+
+function ehErroDoModelo(e: unknown): e is ErroModelo {
+  return e instanceof ErroModelo;
+}
+
+/** Texto das respostas de texto do modelo. */
+function textoDosBlocos(blocos: readonly BlocoOpaco[]): string {
+  return blocos
+    .filter((b) => b.type === "text" && typeof b.text === "string")
+    .map((b) => String(b.text))
+    .join("\n")
+    .trim();
+}
+
+/**
+ * O resumo canônico de uma proposta, lido do resultado de `propor_*` no histórico do modelo (o
+ * backend o montou e o devolveu: o modelo não o escreve). A última ocorrência do id; `null` se não há.
+ */
+function resumoDaPropostaNoHistorico(
+  historico: readonly { readonly papel: string; readonly blocos: readonly unknown[] }[],
+  propostaId: string,
+): string | null {
+  let resumo: string | null = null;
+  for (const mensagem of historico) {
+    if (mensagem.papel !== "user") {
+      continue;
+    }
+    for (const bloco of mensagem.blocos) {
+      if (typeof bloco !== "object" || bloco === null) {
+        continue;
+      }
+      const { type, content, is_error: comErro } = bloco as Record<string, unknown>;
+      if (type !== "tool_result" || comErro === true || typeof content !== "string") {
+        continue;
+      }
+      try {
+        const lido: unknown = JSON.parse(content);
+        if (typeof lido === "object" && lido !== null) {
+          const { proposta_id: id, resumo: r } = lido as Record<string, unknown>;
+          if (id === propostaId && typeof r === "string") {
+            resumo = r;
+          }
+        }
+      } catch {
+        // Resultado que não é JSON não é de proposta.
+      }
+    }
+  }
+  return resumo;
+}
+
+function usosDeFerramenta(blocos: readonly BlocoOpaco[]): BlocoOpaco[] {
+  return blocos.filter((b) => b.type === "tool_use");
+}
+
+/** Monta o laço. Nada aqui importa o SDK: só a porta do modelo. */
+export function criarLaco(o: OpcoesLaco): Secretaria {
+  const { conversas, agenda, config } = o;
+
+  async function tomDaEmpresa(empresaId: Conversa["empresaId"]): Promise<Tom> {
+    try {
+      return (await o.configEmpresa.lerConfigSecretaria(empresaId)).tom;
+    } catch {
+      return "informal";
+    }
+  }
+
+  // -------------------------------------------------------------------------------------------
+  // Um turno
+  // -------------------------------------------------------------------------------------------
+
+  async function executarTurno(
+    vez: Vez,
+    conversaId: string,
+    pendentes: readonly MensagemPendente[],
+    respostas: string[],
+  ): Promise<FimDoTurno> {
+    const empresaId = vez.empresaId;
+    const campos: Campos = { empresaId, conversaId };
+    const inicio = o.agora();
+
+    const conversa = await conversas.lerConversa(empresaId, conversaId);
+    if (conversa === null || conversa.estado !== "ativa") {
+      return { parar: true };
+    }
+    const dados = await o.configEmpresa.lerDadosDaEmpresa(empresaId);
+    if (dados === null) {
+      o.log.error(campos, "empresa sem dados para o turno");
+      return { parar: true };
+    }
+    const ctx: ContextoConversa = contextoDe(conversa);
+    const sistema = montarSistema(conversa.contextoEmpresa);
+    const descartarRaciocinio = conversa.versaoPrompt !== VERSAO_DO_PROMPT;
+    const idsPendentes = pendentes.map((p) => p.id);
+    const seqsPendentes = pendentes.map((p) => p.seq);
+
+    // Estado do turno (a conversa só muda pelo banco; aqui ficam os espelhos).
+    const estado = {
+      modeloAtual: conversa.modeloAtual,
+      subiuEm: conversa.subiuEm,
+      custoMicro: conversa.custoMicrocentavos,
+      recusas: conversa.recusasSeguidas,
+      trocas: conversa.trocasSemResolver,
+      motivoSubidaPendente: null as MotivoSubida | null,
+      chamadas: 0,
+      ferramentas: 0,
+    };
+    const turno = { chamouDono: false, resumoDaProposta: null as string | null };
+    const chamadasDeFerramenta: ChamadaDeFerramenta[] = [];
+
+    // --- Histórico: repara o que ficou pela metade e acrescenta a mensagem do cliente.
+    const historico = await conversas.lerHistorico(empresaId, conversaId);
+    const mensagens: MensagemModelo[] = historico.map((h) => ({
+      papel: h.papel,
+      blocos: h.blocos as BlocoOpaco[],
+    }));
+
+    const anexar = async (papel: "user" | "assistant", blocos: readonly BlocoOpaco[]) => {
+      await conversas.anexarHistorico(vez, papel, blocos);
+      mensagens.push({ papel, blocos });
+    };
+
+    const ultima = mensagens.at(-1);
+    const reparos: BlocoOpaco[] =
+      ultima?.papel === "assistant"
+        ? usosDeFerramenta(ultima.blocos)
+            .filter((b) => typeof b.id === "string")
+            .map((b) => ({
+              type: "tool_result",
+              tool_use_id: String(b.id),
+              content: JSON.stringify({ erro: "interrompido" }),
+              is_error: true,
+            }))
+        : [];
+
+    const linha = linhaDeContexto(dados.agoraLocal, dados.fusoHorario);
+    await anexar("user", [
+      ...reparos,
+      ...pendentes.flatMap((p): BlocoOpaco[] =>
+        blocosDoCliente(linha, p.texto).map((text): BlocoOpaco => ({ type: "text", text })),
+      ),
+    ]);
+
+    // --- Contadores.
+    const mensagensCliente = conversa.mensagensCliente + pendentes.length;
+    estado.trocas += 1;
+    await conversas.atualizarContadores(vez, {
+      maisMensagensCliente: pendentes.length,
+      maisTrocasSemResolver: 1,
+    });
+
+    // --- Auxiliares do turno.
+    const entregar = async (texto: string): Promise<void> => {
+      await conversas.gravarMensagemSecretaria(vez, texto);
+      respostas.push(texto);
+      try {
+        await o.saida.entregar(conversaId, texto);
+      } catch (erro) {
+        // A mensagem já está gravada; só o envio falhou. Nunca se registra o texto.
+        o.log.error(
+          { ...campos, tipo: erro instanceof Error ? erro.name : "desconhecido" },
+          "entrega da resposta falhou",
+        );
+      }
+    };
+
+    /** Chama o dono pelo sistema e avisa o cliente com a mensagem fixa (uma vez só por turno). */
+    const encerrarComDono = async (motivo: MotivoDono, chaveDoResumo: string): Promise<void> => {
+      if (!turno.chamouDono) {
+        const r = await conversas.chamarDono(vez, {
+          motivo,
+          resumo: RESUMOS_DO_SISTEMA[chaveDoResumo] ?? null,
+        });
+        if (r.ok) {
+          turno.chamouDono = true;
+        }
+      }
+      await entregar(MENSAGEM_FIXA[await tomDaEmpresa(empresaId)]);
+    };
+
+    const subir = async (motivo: MotivoSubida): Promise<boolean> => {
+      if (!podeSubir(config, estado)) {
+        return false;
+      }
+      const subiu = await conversas.subirModelo(vez, config.modeloReforco, motivo);
+      if (subiu) {
+        estado.modeloAtual = config.modeloReforco;
+        estado.subiuEm = new Date(o.agora());
+        estado.motivoSubidaPendente = motivo;
+      }
+      return subiu;
+    };
+
+    // R5: as três condições do "sim".
+    const conferirConfirmacao = async (proposta: PropostaAberta): Promise<boolean> => {
+      // O resumo canônico da proposta, como o backend o devolveu ao modelo. Sem ele não há como
+      // saber o que o cliente viu: recusa.
+      const resumo = resumoDaPropostaNoHistorico(
+        await conversas.lerHistorico(empresaId, conversaId),
+        proposta.id,
+      );
+      if (resumo === null) {
+        return false;
+      }
+      const primeira = Math.min(...seqsPendentes);
+      const transcricaoDaConversa = await conversas.transcricao(empresaId, conversaId);
+      // 1. A proposta foi MOSTRADA: a última mensagem da secretária, depois da proposta e antes da
+      //    resposta do cliente, que traz a hora e o dia do resumo. A mensagem fixa de "vou chamar o
+      //    responsável" (guarda barrada 2x, teto, tempo...) não tem hora nem dia: não conta, e a
+      //    proposta que o cliente nunca viu não vira "sim" depois de o dono liberar a conversa.
+      const mostrada = transcricaoDaConversa
+        .filter(
+          (m) =>
+            m.autor === "secretaria" &&
+            m.seq > proposta.seqMensagemCliente &&
+            m.seq < primeira &&
+            textoMostraAProposta(m.texto, resumo),
+        )
+        .at(-1);
+      if (mostrada === undefined) {
+        return false;
+      }
+      // 2. A resposta é a seguinte: as mensagens tratadas agora são as primeiras do cliente depois dela.
+      if (!seqsPendentes.every((s) => s > mostrada.seq)) {
+        return false;
+      }
+      if (
+        transcricaoDaConversa.some(
+          (m) => m.autor === "cliente" && m.seq > mostrada.seq && m.seq < primeira,
+        )
+      ) {
+        return false;
+      }
+      // 3. É um "sim" claro (todas as mensagens tratadas agora).
+      return pendentes.every((p) => ehSimClaro(p.texto, { tipo: proposta.tipo }));
+    };
+
+    const ambiente = {
+      ctx,
+      vez,
+      agenda,
+      conversas,
+      log: o.log,
+      conferirConfirmacao,
+      pedirReforco: async (): Promise<"subiu" | "ja_em_reforco" | "nao_disponivel"> => {
+        if (estado.modeloAtual === config.modeloReforco || estado.subiuEm !== null) {
+          return "ja_em_reforco";
+        }
+        return (await subir("pedir_reforco")) ? "subiu" : "nao_disponivel";
+      },
+      turno,
+    };
+
+    // --- Conversa longa: chama o dono sem chamar o modelo.
+    if (mensagensCliente > LIMITE_MENSAGENS_CLIENTE_POR_CONVERSA) {
+      await encerrarComDono("conversa_longa", "conversa_longa");
+      await conversas.marcarProcessadas(vez, idsPendentes);
+      return { parar: true };
+    }
+
+    // --- Gatilhos que dependem da mensagem (M2).
+    const transcricao = await conversas.transcricao(empresaId, conversaId);
+    const primeiraPendente = Math.min(...seqsPendentes);
+    const anteriores = transcricao
+      .filter((m) => m.autor === "cliente" && m.seq < primeiraPendente)
+      .map((m) => m.texto);
+    const gatilho = gatilhoDeMensagem({
+      pendentes: pendentes.map((p) => p.texto),
+      anteriores,
+      trocasSemResolver: estado.trocas,
+    });
+    if (gatilho !== null) {
+      await subir(gatilho);
+    }
+
+    // --- Registro de uma chamada (M9) e custo (M8).
+    const registrar = async (
+      pedido: PedidoModelo,
+      motivo: MotivoChamada,
+      resposta: RespostaModelo | null,
+      erro: string | null,
+      duracaoMs: number,
+    ): Promise<void> => {
+      const uso: UsoModelo = resposta?.uso ?? USO_ZERO;
+      let custo = 0n;
+      if (resposta !== null) {
+        // Modelo que respondeu e não está na tabela: cobra o maior preço da tabela (e avisa, só com
+        // o código). Erro no cálculo: cobra o pior caso (saída no máximo, entrada informada), nunca 0.
+        const custoDe = (modeloDaResposta: string, usoDaTentativa: UsoModelo): bigint => {
+          if (modeloTemPreco(modeloDaResposta)) {
+            return custoNanoUsd(modeloDaResposta, usoDaTentativa);
+          }
+          o.log.warn(
+            { ...campos, codigo: "modelo_sem_preco" },
+            "modelo da resposta fora da tabela de preços",
+          );
+          return custoNanoUsdMaisCaro(usoDaTentativa);
+        };
+        try {
+          custo = custoDe(resposta.modeloQueRespondeu, uso);
+          for (const d of resposta.tentativasDescartadas ?? []) {
+            custo += custoDe(d.modelo, d.uso);
+          }
+        } catch (e) {
+          o.log.error(
+            { ...campos, tipo: e instanceof Error ? e.name : "desconhecido" },
+            "custo da chamada não calculado; cobrado o pior caso",
+          );
+          custo = custoPiorCasoNanoUsd(uso, pedido.maxTokens);
+          for (const d of resposta.tentativasDescartadas ?? []) {
+            custo += custoPiorCasoNanoUsd(d.uso, pedido.maxTokens);
+          }
+        }
+      }
+      const chamada = {
+        modelo: (resposta?.modeloQueRespondeu || pedido.modelo).slice(0, 100),
+        esforco: pedido.esforco,
+        motivo,
+        motivoSubida: estado.motivoSubidaPendente,
+        uso,
+        custoNanoUsd: custo,
+        cambioCentavosPorDolar: config.cambioCentavosPorDolar,
+        stopReason: resposta === null ? null : resposta.paradaPor,
+        erro,
+        duracaoMs: Math.max(0, Math.round(duracaoMs)),
+      };
+      estado.motivoSubidaPendente = null;
+      try {
+        const totais = await conversas.registrarChamada(vez, chamada, config.alertaMicrocentavos);
+        estado.custoMicro = totais.custoMicrocentavos;
+        if (totais.alertaCruzado) {
+          o.log.warn(campos, "conversa cruzou o alerta de custo");
+        }
+      } catch (e) {
+        if (ehVezPerdida(e)) {
+          // A chamada já saiu e custou: soma o custo sem conferir o turno, e o turno acaba em silêncio.
+          try {
+            await conversas.registrarChamadaTardia(vez, chamada);
+          } catch (e2) {
+            o.log.error(
+              { ...campos, codigo: e2 instanceof ErroSecretaria ? e2.codigo : "inesperado" },
+              "custo da chamada tardia não registrado",
+            );
+          }
+          throw new VezPerdidaNoTurno();
+        }
+        throw e;
+      }
+    };
+
+    const montarPedido = (modelo: string): PedidoModelo => ({
+      modelo,
+      sistema,
+      ferramentas: DEFINICOES_FERRAMENTAS,
+      mensagens: [...mensagens],
+      esforco: esforcoDoModelo(config, modelo),
+      maxTokens: config.maxTokens,
+      // O que sobra do turno: a chamada (e as novas tentativas dela) nunca passa dos 150 s.
+      prazoMs: Math.max(1, TURNO_MAX_MS - (o.agora() - inicio)),
+      ...(descartarRaciocinio ? { descartarRaciocinioInvalido: true } : {}),
+    });
+
+    type Obtida =
+      | { readonly tipo: "resposta"; readonly resposta: RespostaModelo }
+      | { readonly tipo: "encerrado" };
+
+    const valida = (r: RespostaModelo): boolean => {
+      const usos = usosDeFerramenta(r.blocos);
+      if (r.paradaPor === "tool_use") {
+        return usos.length > 0 && usos.every((u) => typeof u.id === "string");
+      }
+      if (r.paradaPor === "end_turn") {
+        return usos.length === 0 && (textoDosBlocos(r.blocos) !== "" || turno.chamouDono);
+      }
+      return false;
+    };
+
+    /**
+     * Uma chamada ao modelo com teto, limites e M7. Devolve a resposta aceita ou `encerrado`
+     * (o dono já foi chamado e o cliente avisado).
+     */
+    const obterResposta = async (): Promise<Obtida> => {
+      let aposErroDoHaiku = false;
+      for (let tentativa = 0; tentativa < 2; tentativa += 1) {
+        // M8: o teto vale antes de cada chamada.
+        if (estado.custoMicro >= config.tetoMicrocentavos) {
+          await encerrarComDono("teto_custo", "teto_custo");
+          return { tipo: "encerrado" };
+        }
+        if (estado.chamadas >= MAX_CHAMADAS_MODELO_POR_TURNO) {
+          await encerrarComDono("laco", "laco");
+          return { tipo: "encerrado" };
+        }
+        if (o.agora() - inicio > TURNO_MAX_MS) {
+          await encerrarComDono("erro_modelo", "tempo");
+          return { tipo: "encerrado" };
+        }
+
+        const modelo = estado.modeloAtual;
+        const motivo: MotivoChamada = aposErroDoHaiku
+          ? "erro_haiku"
+          : modelo === config.modeloReforco
+            ? "reforco"
+            : "padrao";
+        const pedido = montarPedido(modelo);
+        estado.chamadas += 1;
+
+        const t0 = o.agora();
+        let resposta: RespostaModelo | null = null;
+        let codigoDoErro: string | null = null;
+        let semRetentativa = false;
+        try {
+          resposta = await o.modelo.responder(pedido);
+        } catch (e) {
+          if (ehErroDoModelo(e)) {
+            codigoDoErro = e.codigo;
+            semRetentativa = e.codigo === "autenticacao" || e.codigo === "requisicao_invalida";
+          } else {
+            codigoDoErro = "desconhecido";
+          }
+        }
+        const duracao = o.agora() - t0;
+
+        if (resposta !== null) {
+          if (resposta.paradaPor === "refusal") {
+            codigoDoErro = "recusa_do_modelo";
+          } else if (resposta.paradaPor === "max_tokens") {
+            codigoDoErro = "max_tokens";
+          } else if (!valida(resposta)) {
+            codigoDoErro = "resposta_invalida";
+          }
+        }
+
+        await registrar(pedido, motivo, resposta, codigoDoErro, duracao);
+
+        if (codigoDoErro === null && resposta !== null) {
+          return { tipo: "resposta", resposta };
+        }
+
+        // M7.
+        o.log.warn(
+          { ...campos, modelo, codigo: codigoDoErro ?? "desconhecido" },
+          "chamada ao modelo falhou",
+        );
+        if (semRetentativa) {
+          o.log.error(
+            { ...campos, codigo: codigoDoErro ?? "desconhecido" },
+            "erro do modelo sem nova tentativa",
+          );
+          await encerrarComDono("erro_modelo", "erro_modelo");
+          return { tipo: "encerrado" };
+        }
+        const eraOReforco = modelo === config.modeloReforco;
+        if (eraOReforco || tentativa === 1 || !(await subir("erro_modelo"))) {
+          await encerrarComDono("erro_modelo", "erro_modelo");
+          return { tipo: "encerrado" };
+        }
+        aposErroDoHaiku = true;
+      }
+      await encerrarComDono("erro_modelo", "erro_modelo");
+      return { tipo: "encerrado" };
+    };
+
+    // --- O laço de chamadas.
+    let barradas = 0;
+    for (;;) {
+      const obtida = await obterResposta();
+      if (obtida.tipo === "encerrado") {
+        break;
+      }
+      const { resposta } = obtida;
+      await anexar("assistant", resposta.blocos);
+
+      if (resposta.paradaPor === "tool_use") {
+        const usos = usosDeFerramenta(resposta.blocos);
+        const resultados: BlocoOpaco[] = [];
+        let estouro = false;
+        let estouroDeTempo = false;
+        let recusasAntes = estado.recusas;
+        let gatilhoDeFerramenta: MotivoSubida | null = null;
+        for (const uso of usos) {
+          const idDoUso = String(uso.id);
+          const semTempo = o.agora() - inicio > TURNO_MAX_MS;
+          if (estado.ferramentas >= MAX_FERRAMENTAS_POR_TURNO || semTempo) {
+            estouroDeTempo = estouroDeTempo || semTempo;
+            estouro = true;
+            resultados.push({
+              type: "tool_result",
+              tool_use_id: idDoUso,
+              content: JSON.stringify({ erro: "limite_do_turno" }),
+              is_error: true,
+            });
+            continue;
+          }
+          estado.ferramentas += 1;
+          const nome = String(uso.name);
+          const chamada: ChamadaDeFerramenta = { nome, entrada: uso.input };
+          if (gatilhoDeFerramenta === null && ehFerramentaRepetida(chamada, chamadasDeFerramenta)) {
+            gatilhoDeFerramenta = "ferramenta_repetida";
+          }
+          chamadasDeFerramenta.push(chamada);
+          // `VezPerdidaNoTurno` sobe: a vez acabou no meio do turno e nada mais é gravado.
+          const r = await executarFerramenta(ambiente, nome, uso.input);
+          estado.recusas = r.erro ? estado.recusas + 1 : 0;
+          if (r.erro === false && nome === "confirmar_agendamento") {
+            estado.trocas = 0;
+          }
+          resultados.push({
+            type: "tool_result",
+            tool_use_id: idDoUso,
+            content: r.conteudo,
+            ...(r.erro ? { is_error: true } : {}),
+          });
+        }
+        await anexar("user", resultados);
+        if (estado.recusas !== recusasAntes) {
+          await conversas.atualizarContadores(vez, { recusasSeguidas: estado.recusas });
+          recusasAntes = estado.recusas;
+        }
+        if (estouro) {
+          await (estouroDeTempo
+            ? encerrarComDono("erro_modelo", "tempo")
+            : encerrarComDono("laco", "laco"));
+          break;
+        }
+        const g = gatilhoDeRecusas(estado.recusas) ?? gatilhoDeFerramenta;
+        if (g !== null) {
+          await subir(g);
+        }
+        continue;
+      }
+
+      // end_turn: guardas de saída, gravação e entrega.
+      const texto = textoDosBlocos(resposta.blocos);
+      if (texto === "") {
+        // Só possível depois de chamar o dono: o cliente ainda precisa ouvir algo.
+        await entregar(MENSAGEM_FIXA[await tomDaEmpresa(empresaId)]);
+        break;
+      }
+      const servicos = await agenda.servicosDaSecretaria(ctx);
+      const precos = servicos.flatMap((s) => (s.precoCentavos === null ? [] : [s.precoCentavos]));
+      const guardas = aplicarGuardas({
+        texto,
+        informarPrecos: precos.length > 0,
+        precosCentavos: precos,
+        resumoDaProposta: turno.resumoDaProposta,
+      });
+      if (guardas.ok) {
+        await entregar(guardas.texto);
+        break;
+      }
+      barradas += 1;
+      o.log.warn(
+        { ...campos, motivo: guardas.motivo, tentativa: barradas },
+        "resposta barrada pelas guardas",
+      );
+      if (barradas >= 2) {
+        await encerrarComDono("nao_sei_responder", "guarda");
+        break;
+      }
+      await anexar("user", [
+        { type: "text", text: `[aviso do sistema] ${AVISO_AO_MODELO[guardas.motivo]}` },
+      ]);
+    }
+
+    // --- Fim do turno.
+    await conversas.marcarProcessadas(vez, idsPendentes);
+    return { parar: turno.chamouDono };
+  }
+
+  // -------------------------------------------------------------------------------------------
+  // Entrada
+  // -------------------------------------------------------------------------------------------
+
+  async function receber(m: MensagemRecebida): Promise<ResultadoReceber> {
+    const { empresaId } = m;
+    const dados = await o.configEmpresa.lerDadosDaEmpresa(empresaId);
+    if (dados === null || !dados.ativa) {
+      return { situacao: "recusada", motivo: "desligada" };
+    }
+    const configEmpresa = await o.configEmpresa.lerConfigSecretaria(empresaId);
+    if (configEmpresa.nomeAtendente === null) {
+      return { situacao: "recusada", motivo: "nao_configurada" };
+    }
+    if (
+      m.canal === "simulador" &&
+      (await conversas.mensagensDeTesteHoje(empresaId)) >= config.simuladorPorDia
+    ) {
+      return { situacao: "recusada", motivo: "limite_simulador" };
+    }
+
+    const aberta = await conversas.abrirOuAcharConversa({
+      empresaId,
+      canal: m.canal,
+      telefone: m.telefone,
+      ...(m.iniciadaPor === undefined ? {} : { iniciadaPor: m.iniciadaPor }),
+      modeloInicial: modeloInicial(config),
+      contextoEmpresa: montarParteDaEmpresa({
+        nomeNegocio: dados.nome,
+        nomeAtendente: configEmpresa.nomeAtendente,
+        tom: configEmpresa.tom,
+        endereco: dados.endereco,
+        fusoHorario: dados.fusoHorario,
+        antecedenciaMin: dados.antecedenciaMin,
+        informarPrecos: configEmpresa.informarPrecos,
+        informacoesNegocio: configEmpresa.informacoesNegocio,
+      }),
+      versaoPrompt: VERSAO_DO_PROMPT,
+    });
+    if (!aberta.ok) {
+      return {
+        situacao: "recusada",
+        motivo: aberta.motivo === "empresa_inativa" ? "desligada" : "dado_invalido",
+      };
+    }
+    const conversaId = aberta.conversa.id;
+
+    const gravada = await conversas.gravarMensagemCliente(
+      empresaId,
+      conversaId,
+      m.texto,
+      m.idExterno,
+    );
+    if (!gravada.ok) {
+      return {
+        situacao: "recusada",
+        motivo: gravada.motivo === "duplicada" ? "duplicada" : "dado_invalido",
+      };
+    }
+
+    // R8: conversa que precisa do dono fica calada, sem chamar o modelo.
+    const atual = await conversas.lerConversa(empresaId, conversaId);
+    if (atual === null || atual.estado !== "ativa") {
+      return { situacao: "calada", conversaId };
+    }
+
+    let vez: Vez | null = await conversas.pegarVez(empresaId, conversaId);
+    if (vez === null) {
+      return { situacao: "na_fila", conversaId };
+    }
+
+    const respostas: string[] = [];
+    let turnos = 0;
+    let parar = false;
+    try {
+      for (;;) {
+        // Até 3 turnos seguidos enquanto houver mensagens pendentes.
+        while (turnos < MAX_TURNOS_SEGUIDOS && !parar) {
+          const pendentes = await conversas.pendentesDoCliente(empresaId, conversaId);
+          if (pendentes.length === 0) {
+            break;
+          }
+          turnos += 1;
+          parar = (await executarTurno(vez, conversaId, pendentes, respostas)).parar;
+        }
+        await conversas.soltarVez(vez);
+        const vezSolta = vez;
+        vez = null;
+        if (parar || turnos >= MAX_TURNOS_SEGUIDOS) {
+          break;
+        }
+        // Uma mensagem pode ter chegado entre a última conferência e a vez solta: não fica sem tratar.
+        const sobras = await conversas.pendentesDoCliente(empresaId, vezSolta.conversaId);
+        if (sobras.length === 0) {
+          break;
+        }
+        vez = await conversas.pegarVez(empresaId, conversaId);
+        if (vez === null) {
+          break;
+        }
+      }
+    } catch (erro) {
+      if (vez !== null) {
+        await conversas.soltarVez(vez).catch(() => false);
+      }
+      if (erro instanceof VezPerdidaNoTurno || ehVezPerdida(erro)) {
+        o.log.warn({ empresaId, conversaId }, "vez perdida no meio do turno");
+        return { situacao: "respondida", conversaId, respostas };
+      }
+      o.log.error(
+        {
+          empresaId,
+          conversaId,
+          tipo: erro instanceof Error ? erro.name : "desconhecido",
+          codigo: erro instanceof ErroSecretaria ? erro.codigo : "inesperado",
+        },
+        "turno da secretária falhou",
+      );
+      throw erro;
+    }
+    return { situacao: "respondida", conversaId, respostas };
+  }
+
+  return { receber };
+}

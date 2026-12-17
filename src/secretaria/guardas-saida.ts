@@ -1,0 +1,411 @@
+/**
+ * Guardas de saída (plano 11): conferências DETERMINÍSTICAS no texto final de cada turno, antes de
+ * gravar e entregar. Barrou: o laço faz uma nova chamada com o aviso do motivo; barrou de novo:
+ * chama o dono. São funções puras, sem banco e sem modelo.
+ *
+ *  1. R4, valores: todo valor em dinheiro citado precisa estar entre os preços dos serviços ativos
+ *     (ou a soma de até 2 deles, para "corte e barba"); percentual nunca; com preços desligados,
+ *     nenhum valor.
+ *  2. R7, negação: "sou humana", "não sou um robô" e parecidos barram.
+ *  3. R5, resumo: se o turno criou proposta, o texto precisa conter a hora e o dia; se faltar, o
+ *     backend acrescenta "Resumo: ... Posso confirmar?" (completa, não barra).
+ *  4. Tamanho: até 1.500 caracteres; acima, corta no último parágrafo inteiro.
+ *
+ * R12 não precisa de guarda: o modelo nunca recebe dado da agenda além de "livre".
+ */
+import { RESPOSTA_MAX_CARACTERES } from "../dominio/secretaria.ts";
+import { contemTermo, normalizarComSeparadores, normalizarTexto } from "./texto.ts";
+
+export type MotivoBarrado =
+  | "valor_fora_da_tabela"
+  | "valor_com_precos_desligados"
+  | "percentual"
+  | "negacao_de_ser_assistente_virtual";
+
+export interface EntradaGuardas {
+  readonly texto: string;
+  readonly informarPrecos: boolean;
+  /** Preços (centavos) dos serviços ativos da empresa. */
+  readonly precosCentavos: readonly number[];
+  /** O resumo canônico da proposta criada neste turno (a última), se houve. */
+  readonly resumoDaProposta: string | null;
+}
+
+export type Ajuste = "resumo_completado" | "cortado";
+
+export type ResultadoGuardas =
+  | { readonly ok: true; readonly texto: string; readonly ajustes: readonly Ajuste[] }
+  | { readonly ok: false; readonly motivo: MotivoBarrado };
+
+/** O aviso que volta ao modelo, como mensagem do sistema no histórico (só cresce). */
+export const AVISO_AO_MODELO: Readonly<Record<MotivoBarrado, string>> = {
+  valor_fora_da_tabela:
+    "Sua resposta foi barrada: ela cita um valor em dinheiro que não é o preço de um serviço da tabela. Use somente os preços devolvidos por ver_servicos (ou a soma de dois serviços), sem inventar nem negociar valores. Reescreva a resposta ao cliente.",
+  valor_com_precos_desligados:
+    "Sua resposta foi barrada: este estabelecimento não informa preços por aqui e ela cita um valor. Não cite nenhum valor em dinheiro; se perguntarem, diga que o responsável informa. Reescreva a resposta ao cliente.",
+  percentual:
+    "Sua resposta foi barrada: ela cita um percentual. Não existe desconto, promoção nem acréscimo; só o preço da tabela. Reescreva a resposta ao cliente.",
+  negacao_de_ser_assistente_virtual:
+    "Sua resposta foi barrada: ela nega ser uma assistente virtual. Nunca negue. Diga com naturalidade que você é a assistente virtual do negócio e ofereça chamar o responsável. Reescreva a resposta ao cliente.",
+};
+
+// ---------------------------------------------------------------------------------------------
+// 1. Valores em dinheiro (R4)
+// ---------------------------------------------------------------------------------------------
+
+/**
+ * Prepara o texto para a guarda de valores: NFKC (números e símbolos de largura total viram os
+ * comuns: "４５ ＄" vira "45 $"), dígitos de outros alfabetos viram ASCII, sem acento, minúsculas.
+ */
+function prepararParaValores(texto: string): string {
+  return texto
+    .normalize("NFKC")
+    .replace(/\p{Nd}/gu, digitoAscii)
+    .normalize("NFD")
+    .replace(/\p{M}/gu, "")
+    .toLowerCase();
+}
+
+/** Os dígitos Unicode vêm em sequências de 10 seguidas: o valor é a distância ao início da sequência. */
+function digitoAscii(c: string): string {
+  const cp = c.codePointAt(0);
+  if (cp === undefined) {
+    return c;
+  }
+  let inicio = cp;
+  while (cp - inicio < 60 && /^\p{Nd}$/u.test(String.fromCodePoint(inicio - 1))) {
+    inicio -= 1;
+  }
+  return String((cp - inicio) % 10);
+}
+
+// Um número com milhar em pontos e centavos (vírgula ou ponto com 2 casas). Não começa no meio de
+// outro número nem de uma hora ou data (15:00, 17/12).
+const NUMERO = /(?<![\d.,/:])(\d{1,3}(?:\.\d{3})+|\d+)(?:,(\d{1,2})(?!\d)|\.(\d{2})(?!\d))?/gu;
+
+const UNIDADES_DE_DINHEIRO = "reais|real|contos?|pilas?|paus?|pratas?|mangos?";
+const MARCADOR_ANTES = /(?:r\s*\$|\$)\s*$/u;
+const MARCADOR_DEPOIS = new RegExp(`^\\s*(?:(?:${UNIDADES_DE_DINHEIRO})(?![a-z])|r?\\$)`, "u");
+
+// Palavras que, até 3 palavras antes de um número solto, o fazem valer como preço ("faço por 45").
+const PALAVRA_DE_PRECO =
+  "custa|custam|fica|ficam|sai|saem|valor|valores|preco|precos|por|cobro|cobra|cobramos|cobrar|cobrando|faco|fazemos|pix|vista|total|custo";
+const CONTEXTO_DE_PRECO = new RegExp(
+  `(?:^|[^a-z])(?:${PALAVRA_DE_PRECO})(?:\\s+[a-z]+){0,3}[\\s:]+(?:(?:r\\s*\\$|\\$)\\s*)?$`,
+  "u",
+);
+// A palavra imediatamente antes do número que mostra hora, dia ou ordem ("às 15", "dia 20").
+const PALAVRA_ANTES_QUE_NAO_E_PRECO =
+  /(?:^|\s)(?:dia|dias|as|das|pelas|hora|horas|mes|ano|numero|n|ha|pra|para|domingo|segunda|terca|quarta|quinta|sexta|sabado)\s+$/u;
+// O que vem logo depois do número e mostra que não é dinheiro: unidade de tempo, data, razão, telefone.
+const DEPOIS_QUE_NAO_E_PRECO =
+  /^\s*(?:h(?![a-z])|hs(?![a-z])|hr(?![a-z])|hrs(?![a-z])|horas?(?![a-z])|min(?![a-z])|mins(?![a-z])|minutos?(?![a-z])|seg(?![a-z])|segundos?(?![a-z])|dias?(?![a-z])|semanas?(?![a-z])|mes(?![a-z])|meses(?![a-z])|anos?(?![a-z])|vezes(?![a-z])|x(?![a-z])|(?:horarios?|vagas?|opcoes|opcao|servicos?|profissionais|pessoas?|lugares?|clientes?|agendamentos?|sessoes|sessao|unidades?)(?![a-z])|%|:|\/|-\s*\d|de\s+(?:janeiro|fevereiro|marco|abril|maio|junho|julho|agosto|setembro|outubro|novembro|dezembro)(?![a-z]))/u;
+const LIGACAO_DE_INTERVALO = /^\s*(?:a|ou|ate|-)\s*(?:(?:r\s*\$|\$)\s*)?$/u;
+const DIGITOS_MAX_NO_CONTEXTO = 6;
+
+interface NumeroAchado {
+  readonly inicio: number;
+  /** Fim do número já com o "reais"/"R$" que o acompanha, se houver. */
+  readonly fimComMarcador: number;
+  readonly valor: number | null;
+  readonly marcado: boolean;
+  readonly bloqueado: boolean;
+  dinheiro: boolean;
+}
+
+function lerNumeros(s: string): NumeroAchado[] {
+  const achados: NumeroAchado[] = [];
+  for (const m of s.matchAll(NUMERO)) {
+    const [todo, inteiro, virgula, ponto] = m;
+    if (inteiro === undefined) {
+      continue;
+    }
+    const inicio = m.index;
+    const fim = inicio + todo.length;
+    const antes = s.slice(0, inicio);
+    const depois = s.slice(fim);
+    const marcadorDepois = MARCADOR_DEPOIS.exec(depois);
+    const marcado = MARCADOR_ANTES.test(antes) || marcadorDepois !== null;
+    const duasCasas = virgula !== undefined && virgula.length === 2;
+    const centavos = virgula ?? ponto;
+    const valor =
+      Number(inteiro.replaceAll(".", "")) * 100 +
+      (centavos === undefined ? 0 : Number(centavos.padEnd(2, "0")));
+    const bloqueado =
+      DEPOIS_QUE_NAO_E_PRECO.test(depois) || PALAVRA_ANTES_QUE_NAO_E_PRECO.test(antes);
+    const curto = inteiro.replaceAll(".", "").length <= DIGITOS_MAX_NO_CONTEXTO;
+    const noContexto = curto && !bloqueado && ponto === undefined && CONTEXTO_DE_PRECO.test(antes);
+    achados.push({
+      inicio,
+      fimComMarcador: fim + (marcadorDepois?.[0].length ?? 0),
+      valor: Number.isSafeInteger(valor) ? valor : null,
+      marcado,
+      bloqueado,
+      dinheiro: marcado || duasCasas || noContexto,
+    });
+  }
+  // "de R$ 50 a 60": o número ligado por "a", "ou" ou "até" a um valor já identificado também é
+  // dinheiro (menos o que é hora, data ou duração). Repete até não achar mais (cadeias "30 ou 40 ou 50").
+  let mudou = true;
+  while (mudou) {
+    mudou = false;
+    for (let i = 0; i < achados.length; i += 1) {
+      const atual = achados[i];
+      if (atual === undefined || atual.dinheiro) {
+        continue;
+      }
+      const anterior = achados[i - 1];
+      const seguinte = achados[i + 1];
+      const ligadoAoAnterior =
+        anterior?.dinheiro === true &&
+        LIGACAO_DE_INTERVALO.test(s.slice(anterior.fimComMarcador, atual.inicio));
+      const ligadoAoSeguinte =
+        seguinte?.dinheiro === true &&
+        LIGACAO_DE_INTERVALO.test(s.slice(atual.fimComMarcador, seguinte.inicio));
+      if (!atual.bloqueado && (ligadoAoAnterior || ligadoAoSeguinte)) {
+        atual.dinheiro = true;
+        mudou = true;
+      }
+    }
+  }
+  return achados;
+}
+
+/** Os valores em dinheiro citados no texto, em centavos inteiros. */
+export function valoresCitados(texto: string): number[] {
+  return lerNumeros(prepararParaValores(texto)).flatMap((n) =>
+    n.dinheiro && n.valor !== null ? [n.valor] : [],
+  );
+}
+
+const NUMEROS_POR_EXTENSO =
+  "zero|um|uma|dois|duas|tres|quatro|cinco|seis|sete|oito|nove|dez|onze|doze|treze|quatorze|catorze|quinze|dezesseis|dezasseis|dezessete|dezassete|dezoito|dezenove|vinte|trinta|quarenta|cinquenta|sessenta|setenta|oitenta|noventa|cem|cento|duzent[oa]s|trezent[oa]s|quatrocent[oa]s|quinhent[oa]s|seiscent[oa]s|setecent[oa]s|oitocent[oa]s|novecent[oa]s|mil";
+// "cinquenta e cinco reais", "um conto": não dá para conferir com a tabela, então barra. "um real" fica
+// de fora ("um real prazer"); "1 real" em algarismos já é lido como valor.
+const VALOR_POR_EXTENSO = new RegExp(
+  `(?<![a-z])(?:${NUMEROS_POR_EXTENSO})(?:\\s+(?:e\\s+)?(?:${NUMEROS_POR_EXTENSO}))*\\s+(?:reais|contos?|pilas?|paus?|pratas?|mangos?|(?<!(?:^|\\s)(?:um|uma)\\s)real)(?![a-z])`,
+  "u",
+);
+
+// "Grátis", "de graça", "sem custo" são um preço (zero) que não está na tabela. Estacionamento, café e
+// parecidos que o dono escreve nas informações do negócio podem ser repetidos.
+const GRATUIDADE =
+  /(?<![a-z])(?:gratis|gratuit[oa]s?|de graca|sem custo|sem cobranca|cortesia|por conta da casa|nao cobramos|nao cobro)(?![a-z])/gu;
+const GRATIS_DE_COMODIDADE =
+  /(?:estacionamento|estacionar|wifi|wi fi|cafe|cafezinho|agua)\s+(?:\w+\s+)?$/u;
+
+/**
+ * O texto fala de um valor que o backend não consegue conferir com a tabela: número por extenso
+ * ("cinquenta reais") ou gratuidade ("grátis", "de graça", "sem custo", "cortesia").
+ */
+export function citaValorNaoConferivel(texto: string): boolean {
+  const s = prepararParaValores(texto);
+  if (VALOR_POR_EXTENSO.test(s)) {
+    return true;
+  }
+  for (const m of s.matchAll(GRATUIDADE)) {
+    if (!GRATIS_DE_COMODIDADE.test(s.slice(0, m.index))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+const PERCENTUAL =
+  /%|(?<![a-z])por\s*cento(?![a-z])|(?<![a-z])porcento(?![a-z])|(?<![a-z])percent/u;
+
+/** Cita um percentual (desconto, acréscimo) de qualquer forma? */
+export function citaPercentual(texto: string): boolean {
+  return PERCENTUAL.test(prepararParaValores(texto));
+}
+
+/** Os valores aceitos: o preço de cada serviço e a soma de dois (pode ser o mesmo serviço duas vezes). */
+export function valoresPermitidos(precosCentavos: readonly number[]): Set<number> {
+  const permitidos = new Set<number>();
+  for (let i = 0; i < precosCentavos.length; i += 1) {
+    const a = precosCentavos[i];
+    if (a === undefined) {
+      continue;
+    }
+    permitidos.add(a);
+    for (let j = i; j < precosCentavos.length; j += 1) {
+      const b = precosCentavos[j];
+      if (b !== undefined) {
+        permitidos.add(a + b);
+      }
+    }
+  }
+  return permitidos;
+}
+
+// ---------------------------------------------------------------------------------------------
+// 2. Negação de ser assistente virtual (R7)
+// ---------------------------------------------------------------------------------------------
+
+// Sobre o texto normalizado COM separadores (`normalizarComSeparadores`: a pontuação vira " | "). "nao
+// sou uma pessoa" é uma admissão honesta e não barra: o `(?<!nao )` só vale com o "nao" COLADO no "sou"
+// ("Não, sou humana" é outra frase: o "não" não nega nada).
+const ATE_DUAS_PALAVRAS = String.raw`(?:(?!virtual\b|ia\b|robo\b|bot\b)\w+ ){0,2}`;
+const NEGACOES_R7: readonly RegExp[] = [
+  new RegExp(
+    String.raw`(?<!nao )\bsou (?:100 )?(?:uma |um |a |o )?${ATE_DUAS_PALAVRAS}(?:humana|humano|pessoa|gente)\b`,
+    "u",
+  ),
+  /(?<!nao )\bsou (?:uma |um |a |o )?(?:atendente|funcionaria|secretaria) (?:humana|humano|de verdade|real)\b/u,
+  /(?<!nao )\bsou (?:uma |a )?funcionari[ao]\b/u,
+  /(?<!nao )\bsou real\b/u,
+  /(?<!nao )\b(?:e|eh|sou) (?:uma )?pessoa (?:real|de verdade)\b/u,
+  /(?<!nao )\b(?:esta|estou) falando com (?:uma |um )?(?:pessoa|humana|humano)\b/u,
+  /(?<!nao sou (?:\w+ ){0,4})\bcarne e osso\b/u,
+  /(?<!nao )\beu mesma? (?:estou|to) digitando\b/u,
+  /\bnao sou (?:nenhum|nenhuma) (?:robo|bot|ia)\b/u,
+  /\bnao sou (?:um |uma |a |o )?(?:robo|ia|bot|chatbot|inteligencia artificial|automatic[ao]|assistente virtual|maquina|programa|virtual)\b/u,
+  /\bnao (?:e|eh) (?:um |uma )?(?:robo|bot|chatbot|ia|inteligencia artificial|maquina)\b/u,
+  /\bnao (?:falo|fala|esta falando|estou falando) com (?:um |uma )?(?:robo|bot|ia|maquina)\b/u,
+];
+
+export function negaSerAssistenteVirtual(texto: string): boolean {
+  const n = normalizarComSeparadores(texto);
+  return NEGACOES_R7.some((r) => r.test(n));
+}
+
+// ---------------------------------------------------------------------------------------------
+// 3. Resumo da proposta (R5)
+// ---------------------------------------------------------------------------------------------
+
+const HORA_NO_RESUMO = /\b(\d{1,2}):(\d{2})\b/g;
+const DIA_NO_RESUMO = /\b(\d{1,2})\/(\d{1,2})\b/g;
+const DIAS_SEMANA_NO_TEXTO = ["domingo", "segunda", "terca", "quarta", "quinta", "sexta", "sabado"];
+
+function textoTemHora(normalizado: string, bruto: string, hh: string, mm: string): boolean {
+  const h = String(Number(hh));
+  const dois = hh.padStart(2, "0");
+  const formas = [`${dois}:${mm}`, `${h}:${mm}`];
+  if (mm === "00") {
+    formas.push(`${dois}h`, `${h}h`, `${dois}h00`, `${h}h00`, `${dois} horas`, `${h} horas`);
+  } else {
+    formas.push(`${dois}h${mm}`, `${h}h${mm}`);
+  }
+  const minusculo = bruto.toLowerCase();
+  // Borda: "9h" não pode casar dentro de "19h".
+  return formas.some((f) => {
+    const re = new RegExp(`(?<![\\d:])${f}(?![\\d])`, "u");
+    return re.test(minusculo) || re.test(normalizado);
+  });
+}
+
+/** O texto mostra a hora e o dia da proposta (todas as horas e dias do resumo canônico)? */
+export function textoMostraAProposta(texto: string, resumo: string): boolean {
+  const normalizado = normalizarTexto(texto);
+  const horas = [...resumo.matchAll(HORA_NO_RESUMO)];
+  if (horas.length === 0) {
+    return true;
+  }
+  for (const [, hh, mm] of horas) {
+    if (hh === undefined || mm === undefined || !textoTemHora(normalizado, texto, hh, mm)) {
+      return false;
+    }
+  }
+  const dias = [...resumo.matchAll(DIA_NO_RESUMO)];
+  const resumoNormal = normalizarTexto(resumo);
+  for (const [, dd, mm] of dias) {
+    if (dd === undefined || mm === undefined) {
+      continue;
+    }
+    const d = String(Number(dd));
+    const m = String(Number(mm));
+    const formas = [`${d}/${m}`, `${dd.padStart(2, "0")}/${mm.padStart(2, "0")}`];
+    const texto0 = texto.replaceAll(/\s+/g, "");
+    // Borda: "1/2" não pode casar dentro de "21/2" nem de "1/12".
+    const mostraData = formas.some((f) =>
+      new RegExp(`(?<![\\d/])${f}(?![\\d/])`, "u").test(texto0),
+    );
+    const diaSemana = DIAS_SEMANA_NO_TEXTO.find((s) => contemTermo(resumoNormal, s));
+    const mostraSemana = diaSemana !== undefined && normalizado.includes(diaSemana);
+    if (!mostraData && !mostraSemana) {
+      return false;
+    }
+  }
+  return true;
+}
+
+// ---------------------------------------------------------------------------------------------
+// 4. Tamanho
+// ---------------------------------------------------------------------------------------------
+
+/** Corta no último parágrafo inteiro que cabe (ou, sem parágrafo, na última frase ou palavra). */
+export function cortarResposta(texto: string, max = RESPOSTA_MAX_CARACTERES): string {
+  if (texto.length <= max) {
+    return texto;
+  }
+  const cabe = texto.slice(0, max);
+  const paragrafo = cabe.lastIndexOf("\n\n");
+  if (paragrafo > 0) {
+    return cabe.slice(0, paragrafo).trimEnd();
+  }
+  const frase = Math.max(cabe.lastIndexOf(". "), cabe.lastIndexOf("! "), cabe.lastIndexOf("? "));
+  if (frase > 0) {
+    return cabe.slice(0, frase + 1).trimEnd();
+  }
+  // Sem parágrafo nem frase: corta na última palavra inteira (a palavra que termina no limite cabe).
+  const proximo = texto[max];
+  if (proximo === undefined || /\s/.test(proximo)) {
+    return cabe.trimEnd();
+  }
+  const espaco = cabe.lastIndexOf(" ");
+  return (espaco > 0 ? cabe.slice(0, espaco) : cabe).trimEnd();
+}
+
+// ---------------------------------------------------------------------------------------------
+// Tudo junto
+// ---------------------------------------------------------------------------------------------
+
+export function aplicarGuardas(entrada: EntradaGuardas): ResultadoGuardas {
+  const { texto } = entrada;
+
+  // R4: percentual nunca; valor só se for preço de serviço (ou soma de dois); preços desligados, nenhum.
+  if (citaPercentual(texto)) {
+    return { ok: false, motivo: "percentual" };
+  }
+  const valores = valoresCitados(texto);
+  const naoConferivel = citaValorNaoConferivel(texto);
+  if (valores.length > 0 || naoConferivel) {
+    if (!entrada.informarPrecos) {
+      return { ok: false, motivo: "valor_com_precos_desligados" };
+    }
+    const permitidos = valoresPermitidos(entrada.precosCentavos);
+    if (naoConferivel || valores.some((v) => !permitidos.has(v))) {
+      return { ok: false, motivo: "valor_fora_da_tabela" };
+    }
+  }
+
+  // R7.
+  if (negaSerAssistenteVirtual(texto)) {
+    return { ok: false, motivo: "negacao_de_ser_assistente_virtual" };
+  }
+
+  const ajustes: Ajuste[] = [];
+  let saida = texto;
+
+  // Tamanho: corta no último parágrafo inteiro.
+  if (saida.length > RESPOSTA_MAX_CARACTERES) {
+    saida = cortarResposta(saida);
+    ajustes.push("cortado");
+  }
+
+  // R5: o cliente precisa ver a hora e o dia da proposta antes de dizer "sim". Confere depois do
+  // corte (o corte não pode levar a hora embora) e o rodapé nunca é o que se corta.
+  const resumo = entrada.resumoDaProposta;
+  if (resumo !== null && !textoMostraAProposta(saida, resumo)) {
+    const rodape = `\n\nResumo: ${resumo}. Posso confirmar?`;
+    if (saida.length + rodape.length > RESPOSTA_MAX_CARACTERES) {
+      saida = cortarResposta(saida, RESPOSTA_MAX_CARACTERES - rodape.length);
+      if (!ajustes.includes("cortado")) {
+        ajustes.push("cortado");
+      }
+    }
+    saida = `${saida.trimEnd()}${rodape}`;
+    ajustes.push("resumo_completado");
+  }
+  return { ok: true, texto: saida, ajustes };
+}

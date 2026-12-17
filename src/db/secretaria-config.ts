@@ -69,7 +69,25 @@ export class ErroSecretariaConfig extends Error {
   }
 }
 
+/** O que o prompt precisa saber da empresa (só leitura) e a data e hora locais de agora. */
+export interface DadosDaEmpresaParaSecretaria {
+  readonly nome: string;
+  readonly endereco: string | null;
+  readonly fusoHorario: string;
+  readonly antecedenciaMin: number;
+  /** A empresa está ativa? Empresa inativa não conversa. */
+  readonly ativa: boolean;
+  /** Agora no fuso da empresa, calculado no PostgreSQL: dia da semana (0 = domingo), "DD/MM/AAAA", "HH:MM". */
+  readonly agoraLocal: {
+    readonly diaDaSemana: number;
+    readonly data: string;
+    readonly hora: string;
+  };
+}
+
 export interface SecretariaConfig {
+  /** Nome, endereço, fuso e antecedência da empresa, e a hora local de agora (para o prompt). */
+  lerDadosDaEmpresa(empresaId: EmpresaId): Promise<DadosDaEmpresaParaSecretaria | null>;
   /** A configuração da empresa, ou os padrões se ainda não há (versão 0). */
   lerConfigSecretaria(empresaId: EmpresaId): Promise<ConfigSecretaria>;
   /**
@@ -109,6 +127,39 @@ function paraConfig(l: LinhaConfig): ConfigSecretaria {
 
 export function criarSecretariaConfig({ comEmpresa }: OpcoesSecretariaConfig): SecretariaConfig {
   return {
+    async lerDadosDaEmpresa(empresaId) {
+      const linha = await comEmpresa(empresaId, async (tx) => {
+        const { rows } = await tx.query<{
+          nome: string;
+          endereco: string | null;
+          fuso_horario: string;
+          antecedencia_min: number;
+          ativo: boolean;
+          dow: number;
+          data: string;
+          hora: string;
+        }>(
+          `SELECT e.nome, e.endereco, e.fuso_horario, e.antecedencia_min, e.ativo,
+                  extract(dow FROM (clock_timestamp() AT TIME ZONE e.fuso_horario))::int AS dow,
+                  to_char(clock_timestamp() AT TIME ZONE e.fuso_horario, 'DD/MM/YYYY') AS data,
+                  to_char(clock_timestamp() AT TIME ZONE e.fuso_horario, 'HH24:MI') AS hora
+             FROM public.empresas e WHERE e.id = $1`,
+          [empresaId],
+        );
+        return rows[0] ?? null;
+      });
+      return linha === null
+        ? null
+        : {
+            nome: linha.nome,
+            endereco: linha.endereco,
+            fusoHorario: linha.fuso_horario,
+            antecedenciaMin: linha.antecedencia_min,
+            ativa: linha.ativo,
+            agoraLocal: { diaDaSemana: linha.dow, data: linha.data, hora: linha.hora },
+          };
+    },
+
     async lerConfigSecretaria(empresaId) {
       const linha = await comEmpresa(empresaId, async (tx) => {
         const { rows } = await tx.query<LinhaConfig>(
@@ -193,3 +244,7 @@ export const salvarConfigSecretaria: SecretariaConfig["salvarConfigSecretaria"] 
   atorId,
   dados,
 ) => padrao().salvarConfigSecretaria(empresaId, atorId, dados);
+
+/** Dados da empresa para o prompt, com o pool da aplicação. */
+export const lerDadosDaEmpresa: SecretariaConfig["lerDadosDaEmpresa"] = (empresaId) =>
+  padrao().lerDadosDaEmpresa(empresaId);

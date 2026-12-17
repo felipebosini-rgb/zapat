@@ -66,6 +66,23 @@ Depois: entre em `/entrar` com o administrador, crie a empresa e a conta do dono
 
 O global-setup zera o banco `zapat_teste` (recusa qualquer nome que não termine em `_teste`), roda todas as migrações do zero como `zapat_owner` e cria a tabela `teste.notas` só para os testes. Os testes falam com o banco como `zapat_app`, o papel da aplicação, e cada arquivo confere logo no início que ele não é superusuário nem ignora RLS. Os testes nunca tocam o banco `zapat`.
 
+## Secretária virtual (fatia 1.5a)
+
+A secretária é um agente de IA que atende o cliente por texto, consulta serviços e horários livres e marca, remarca e cancela por **proposta** (o cliente confirma com um "sim" claro; o backend confere). Ela só existe quando há chave da API da Anthropic; sem a chave o resto do sistema sobe normalmente e a secretária fica **desligada**.
+
+```bash
+# .env (veja os comentários em .env.example)
+ANTHROPIC_API_KEY=sk-ant-...            # sem esta linha a secretária fica desligada
+# opcionais: SECRETARIA_MODELO_PADRAO, SECRETARIA_MODELO_REFORCO, SECRETARIA_ESFORCO_PADRAO,
+# SECRETARIA_ESFORCO_REFORCO, SECRETARIA_MAX_TOKENS, SECRETARIA_CAMBIO_CENTAVOS_POR_DOLAR,
+# SECRETARIA_TETO_CENTAVOS, SECRETARIA_ALERTA_CENTAVOS, SECRETARIA_ESTRATEGIA, SECRETARIA_SIMULADOR_POR_DIA
+```
+
+- **Sem chave**: `criarSecretariaDoAmbiente` devolve `null` e o adaptador real nunca é montado, então nenhuma chamada à API é possível. É assim também nos testes (`vitest.config.ts` zera `ANTHROPIC_API_KEY`): `pnpm test` não usa rede e usa o modelo falso de `test/ajudantes/modelo-falso.ts`.
+- **Modelos**: começa no Haiku 5.5 e sobe uma vez para o Sonnet 5.5 por regras fixas do backend (duas recusas de ferramenta, ferramenta repetida, oito trocas sem resolver, cliente repetindo ou irritado, ou pedido de reforço). Estratégias: `haiku_com_subida` (padrão), `so_haiku` e `so_sonnet`.
+- **Custo**: teto de R$ 0,50 por conversa (`SECRETARIA_TETO_CENTAVOS`), alerta em R$ 0,40; ao atingir o teto a conversa vai para o dono. Os valores são inteiros (nano-dólar e microcentavo; veja [docs/banco.md](docs/banco.md)).
+- **Fronteira**: só `src/secretaria/modelo-anthropic.ts` importa o SDK (versão exata `1.22.0`); o resto fala com a porta `ModeloConversa`.
+
 ## Estrutura
 
 | Caminho | Conteúdo |
@@ -74,7 +91,8 @@ O global-setup zera o banco `zapat_teste` (recusa qualquer nome que não termine
 | `db/migracoes/` | Migrações dbmate, SQL puro, só para frente |
 | `src/db/` | Acesso ao banco: único lugar que importa `pg`; exporta `comEmpresa` (aceita `{ atorId }` para a auditoria); `configuracao.ts` tem a leitura e a escrita de empresa, serviços e horários |
 | `src/dominio/` | Tipos e regras de domínio (`EmpresaId`, `ContaId`, dinheiro em centavos, horários, fusos) |
-| `src/config.ts` | Leitura e validação do ambiente (`lerConfig` do banco, `lerConfigPainel` do painel) |
+| `src/config.ts` | Leitura e validação do ambiente (`lerConfig` do banco, `lerConfigPainel` do painel, `lerConfigSecretaria` e `lerChaveAnthropic` da secretária) |
+| `src/secretaria/` | A secretária virtual (fatia 1.5a-B): laço do agente (`laco.ts`), porta de canal (`canal.ts`), porta do modelo (`modelo.ts`) e o único adaptador que importa o SDK da Anthropic (`modelo-anthropic.ts`), ferramentas, prompt, guardas de saída, confirmação ("sim" claro), roteamento Haiku/Sonnet e preços |
 | `src/seguranca/` | Hash Argon2id, tokens, CSRF, checagem de Origin, lista de senhas comuns |
 | `src/email/` | Interface `EnviadorEmail` e implementações falso, console e smtp; modelos de e-mail |
 | `src/web/` | Painel: servidor Fastify, template `html```, layout, formulários, sessão, guardas e rotas (`rotas/acesso.ts`, `painel.ts`, `admin.ts`, `configuracao.ts`, `agenda.ts`, `profissionais.ts`, `bloqueios.ts`) |
