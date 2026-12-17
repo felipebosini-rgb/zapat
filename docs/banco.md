@@ -358,7 +358,7 @@ Migração `20261222000001_marcar_pelo_link.sql`. Código: `src/db/link-marcacao
 
 ### Atores de sistema
 
-`ATOR_LINK_PUBLICO = 00000000-0000-4000-8000-000000000001` (`src/dominio/atores.ts`). Não é uma conta: é o `app.ator_id` de toda gravação feita pelo link público, para a auditoria saber que veio do link. O `...0002` fica reservado para a secretária da 1.5. O trigger `agendamentos_1_ator_link` (BEFORE INSERT OR UPDATE, depois de `agendamentos_0_exigir_ator`) tem uma regra por operação, todas com SQLSTATE 42501:
+`ATOR_LINK_PUBLICO = 00000000-0000-4000-8000-000000000001` (`src/dominio/atores.ts`). Não é uma conta: é o `app.ator_id` de toda gravação feita pelo link público, para a auditoria saber que veio do link. O `...0002` é o ator da secretária (seção "Secretária (fatia 1.5a)"). O trigger `agendamentos_1_ator_link` (BEFORE INSERT OR UPDATE, depois de `agendamentos_0_exigir_ator`) tem uma regra por operação, todas com SQLSTATE 42501:
 
 - **INSERT, regra (a):** o ator do link só insere agendamento com `origem = 'link'` (`ator_link_fora_do_link`).
 - **INSERT, regra (b):** `origem = 'link'` sem `remarcado_de_id` (uma marcação nova "pelo link") só é inserida pelo ator do link (`origem_link_sem_ator_link`). A remarcação feita no painel (com `remarcado_de_id`) passa, e a origem dela tem de ser igual à do original (`remarcacao_inconsistente`, em `app.agendamento_antes_de_inserir`). Assim um agendamento do link remarcado no painel continua "pelo link" e continua contando no limite do telefone.
@@ -432,6 +432,80 @@ A migração só adiciona (coluna com valor padrão, tabela nova, funções, tri
 ### Para testes
 
 `test/ajudantes/link-marcacao.ts` (`mundoLink`, `permitirMarcar`, `semearAgendamentoDoLink`, `agendamentosDe`, `clientesDe`, `gestoesDe`, `auditoriaDe`). `test/link-marcacao-banco.test.ts` (M1 a M19; `linkDe(a)` aceita o instante da invalidação como último argumento opcional e, sem ele, usa o atual do link da empresa; os testes de M17 passam o instante explícito), `test/link-marcacao-concorrencia.test.ts` (MC1 a MC10: inclui remarcar×remarcar no mesmo horário, link×painel no mesmo agendamento, remarcar×marcar e marcar×marcar no mesmo horário; usa `DB_POOL_MAX=30`) e `test/link-marcacao-fronteira.test.ts` (F3 a F5).
+
+## Secretária (fatia 1.5a)
+
+Migração `20261223000001_secretaria.sql`. Código: `src/db/secretaria-agenda.ts` (o que a secretária faz com a agenda), `src/db/secretaria-conversas.ts` (conversa, mensagens, vez do turno, histórico do modelo, custo, chamar o dono) e `src/db/secretaria-config.ts` (configuração da atendente), mais `src/dominio/secretaria.ts` (limites, listas fechadas, custo em inteiros). Esta é a parte "banco e regras": o laço do modelo, as ferramentas e as telas vêm depois (PRs B e C), sem tocar no que está aqui.
+
+### Ator de sistema da secretária
+
+`ATOR_SECRETARIA = 00000000-0000-4000-8000-000000000002` (`src/dominio/atores.ts`). Passa a valer o que a seção "Atores de sistema" acima chamava de reservado. Todo gravar da secretária usa `comEmpresa(..., { atorId: ATOR_SECRETARIA })`, qualquer que seja o canal (simulador ou WhatsApp): a origem do agendamento diz **quem** marcou (`'secretaria'`), não por onde a conversa chegou. Não é conta, não existe em `plataforma.contas`. O trigger `agendamentos_2_ator_secretaria` (depois de `agendamentos_1_ator_link`; função `app.agendamento_ator_secretaria`) tem três regras, todas 42501:
+
+- **INSERT:** o ator da secretária só insere `origem = 'secretaria'`, exceto a remarcação (com `remarcado_de_id`), que mantém a origem do original (`ator_secretaria_fora_da_secretaria`).
+- **INSERT:** `origem = 'secretaria'` sem `remarcado_de_id` só é inserida por esse ator (`origem_secretaria_sem_ator`).
+- **UPDATE:** o ator da secretária só altera agendamento que tem `cliente_id` (`ator_secretaria_sem_cliente`): nunca um compromisso sem cliente nem um agendamento "solto" do painel.
+
+`agendamentos.origem` passou a aceitar `'painel'`, `'link'` e `'secretaria'` (CHECK `agendamentos_origem_valida`); `'secretaria'` exige `cliente_id` (CHECK `agendamentos_secretaria_tem_cliente`). Na leitura (`src/db/agenda.ts`) só mudou o tipo de `origem`.
+
+### Tabelas novas (todas com RLS + FORCE e `app.exigir_ator()`)
+
+Toda gravação exige ator (sem ator: 42501 `ator_obrigatorio`). Nenhuma tabela tem `DELETE`.
+
+| Tabela | O que guarda | Privilégios do app |
+| --- | --- | --- |
+| `secretaria_config` | Uma linha por empresa: `nome_atendente` (letras, espaço, apóstrofo e hífen, até 40), `tom` (`formal` ou `informal`), `informar_precos`, `informacoes_negocio` (até 4.000, em claro: não é dado pessoal), `versao`. Sobe de versão só quando algo muda de verdade (`app.secretaria_config_versao`) e tem auditoria. O ator da secretária é recusado (`secretaria_nao_configura_a_si`, `app.secretaria_config_ator`) | SELECT, INSERT, UPDATE nas 4 colunas editáveis |
+| `conversas` | Uma por telefone e canal dentro de uma janela de 24 horas (`janela_fim = aberta_em + 24 h`, CHECK). Telefone cifrado (`conversas.telefone`) mais índice cego (`telefone_indice`, o mesmo de `clientes`), modelo atual, motivo e momento da subida de modelo, contadores, custo (nano-USD e microcentavo), `conta_na_cota` e `excedente`, estado (`ativa` ou `precisa_do_dono`), vez do turno (`turno_id`, `turno_desde`), `desfecho` | SELECT, INSERT, UPDATE em 16 colunas (estado, vez, contadores, custo, modelo, cliente, desfecho, alerta) |
+| `mensagens` | O que foi dito: `seq` por conversa, autor (`cliente` ou `secretaria`), texto cifrado (`mensagens.texto`), `id_externo` (id da Meta, `UNIQUE (empresa_id, id_externo)`: base da R6), `processada_em` | SELECT, INSERT, UPDATE só em `processada_em` (e só uma vez) |
+| `historico_modelo` | O que vai para a API, cifrado (`historico_modelo.blocos`, até 256 KB): `seq`, papel (`user` ou `assistant`) | SELECT, INSERT (só cresce) |
+| `propostas_agendamento` | R5: a proposta de marcar, remarcar ou cancelar. Vale 15 minutos (CHECK `propostas_validade_15min`), **não ocupa a agenda** (o status `proposto` de `agendamentos` não é usado), uma aberta por conversa (índice único parcial `propostas_uma_aberta_idx`). Nome do cliente cifrado (`propostas_agendamento.cliente_nome`). Estados: `aberta`, `confirmada`, `substituida`, `vencida`, `indisponivel` | SELECT, INSERT, UPDATE em `estado`, `agendamento_id` e `resolvida_em` |
+| `chamadas_modelo` | Uma linha por chamada ao modelo: modelo, esforço, motivo, tokens, custo (`custo_nano_usd`, câmbio, `custo_microcentavos`), `stop_reason`, `erro` (só `[a-z_]{1,40}`), duração. CHECK `chamadas_modelo_custo_coerente`: `micro = teto(nano * câmbio / 1000)` | SELECT, INSERT (só cresce) |
+| `avisos_dono` | `precisa_do_dono` (com motivo e resumo cifrado `avisos_dono.resumo`), `cota_80` e `cota_100` (por mês, sem dado pessoal). Um aviso de cota por tipo e mês (`avisos_dono_cota_mes_idx`) e um `precisa_do_dono` aberto por conversa (`avisos_dono_um_aberto_idx`). Com auditoria | SELECT, INSERT, UPDATE em `resolvido_em` e `resolvido_por` |
+
+`empresas.cota_conversas_mes` (`integer`, CHECK maior que zero, `NULL` = sem cota) é definida só por quem dá o plano: o app **não** tem UPDATE nela.
+
+Triggers de transição (23514 sem constraint, mesmo para o dono do banco): conversa (o modelo muda uma vez, com `subiu_em`; custo, `mensagens_cliente` e `excedente` só crescem; `cliente_id` não troca depois de definido; o alerta de custo e o desfecho não se desfazem), proposta (só sai de `aberta`, nunca volta; confirmar depois dos 15 minutos vira `proposta_vencida`; `vencida` só depois do prazo; o resto da linha é imutável), mensagem (nasce não tratada; tratada não muda) e aviso (resolvido uma vez).
+
+### Fronteira da secretária (R12)
+
+`secretaria-agenda.ts` nunca sabe **por que** um horário não está livre. Importa só `com-empresa`, `chaves`, `clientes`, `disponibilidade` e `dominio/*` (o Biome proíbe `db/agenda`, `db/configuracao`, `db/pool` e `pg` em `src/db/secretaria-*.ts` e em `src/secretaria/**`, e o teste SF1 confere o grafo). Não usa `app.ocupacao`, `motivo_fora_da_agenda`, `p_ignorar`, título, descrição nem observação, e nunca lê `.message` de erro: só `code` e `constraint` (teste SF2). Os horários vêm de `gradeDoDia` (só os `livre`, no máximo 40) e a checagem de horário é `horarioLivreNaTransacao`, o **mesmo predicado** do link (movido de `link-marcacao.ts` para `disponibilidade.ts`, SQL idêntico; a secretária e o link nunca divergem). Toda recusa tem resultado tipado e fechado (`indisponivel`, `limite_agendamentos`, `nao_encontrado`...), igual para compromisso pessoal, agendamento, pausa, antecedência ou serviço que não cabe.
+
+Nenhuma função recebe empresa, telefone ou cliente "vindos do modelo": tudo vem de `ContextoConversa` (montado pelo backend a partir da conversa). O cliente é **sempre** o do telefone da conversa, achado pelo índice cego; o `clienteId` do contexto é ignorado (campo herdado; sua remoção é só de limpeza). As funções de agenda exigem a conversa `ativa` e com a janela aberta (R8: depois de chamar o dono, a secretária não mexe mais na agenda até o dono liberar). As **leituras** (`servicosDaSecretaria`, `horariosDaSecretaria`) conferem a mesma conversa (`conversaValida`) e a empresa ativa antes de listar: contexto forjado (conversa de outra empresa, inexistente, com outro telefone, fechada ou que já chamou o dono) ou empresa inativa devolve lista vazia.
+
+**As gravações da agenda conferem a vez do turno.** `proporMarcacao`, `proporRemarcacao`, `proporCancelamento` e `confirmarProposta` recebem a `VezDoTurno` (mesma forma de `Vez` de `secretaria-conversas.ts`, redeclarada para não importar esse módulo: SF1) e, como **primeira** coisa da transação, conferem na linha da conversa que o `turno_id` ainda é o dela, que `turno_desde` tem menos de 3 minutos (relógio do banco) e que `estado = 'ativa'`, com `FOR NO KEY UPDATE` na linha (a mesma trava de `comVez`). Vez de outra conversa ou empresa, com turno que não é uuid, trocada, vencida ou conversa que virou `precisa_do_dono` (inclui a corrida com `chamarDono`, R8): `ErroSecretariaAgenda("vez_perdida")` e nada é gravado (sem proposta, agendamento nem cliente novo). Entrada inválida ainda devolve `dado_invalido` antes de qualquer consulta. Empresa inativa: `propor*` dá `dado_invalido` e `confirmarProposta` dá `indisponivel` (a proposta vira `indisponivel`, sem agendamento nem cliente novo).
+
+**Remarcar pela secretária um agendamento que veio do link** mantém a origem `link`, mas **não cria** `agendamentos_gestao` para a linha nova (igual à remarcação do painel): o código de gestão antigo do cliente deixa de valer para ações (a linha a que ele aponta vira `remarcado`, e o link mostra só "remarcado") e o cliente não recebe link novo para a marcação nova; quem quiser mudar de novo fala com a secretária ou com o dono.
+
+### Ordem de travas na confirmação
+
+Conversa (`FOR NO KEY UPDATE`, a vez do turno), proposta (`FOR UPDATE`), empresa (`FOR SHARE`, ativa), `SAVEPOINT`, cliente (achar ou criar), trava consultiva `7301` do cliente (a mesma do link), profissional (`FOR UPDATE`), alvo da remarcação ou cancelamento (`FOR UPDATE`). O limite de 4 agendamentos futuros de origem `secretaria` por cliente é conferido sob a trava `7301`. Uma confirmação recusada desfaz o `SAVEPOINT` (sem cliente novo nem remarcação pela metade) e deixa a proposta `indisponivel`. Confirmar de novo uma proposta confirmada devolve o mesmo resultado (`repetido: true`).
+
+Por que a conversa vem primeiro e é `FOR NO KEY UPDATE`: é a ordem de `comVez` (conversa antes de tudo), então nenhum fluxo pega a conversa depois de empresa, cliente, profissional ou agendamento, e propor e confirmar não se cruzam (os dois pegam conversa e só depois proposta). `FOR NO KEY UPDATE` conflita com o `UPDATE` do `estado` de `chamarDono` (que serializa a agenda com a chamada do dono) e com as outras gravações do turno, mas não com o `FOR KEY SHARE` das chaves estrangeiras (`propostas_agendamento`, `mensagens`) nem com a leitura; um `FOR KEY SHARE` não serviria, porque não conflita com esse `UPDATE` e deixaria a corrida aberta. O painel e o link não tocam na conversa. Teste: `S6b` (chamar o dono e confirmar ao mesmo tempo, sem impasse).
+
+Classes de trava consultiva: `7301` cliente (compartilhada com o link), `7302` conversa (abrir conversa do mesmo telefone e `seq` de `mensagens` e `historico_modelo`), `7303` contagem da cota do mês da empresa. Ordem entre elas: `7302` e depois `7303`.
+
+### Cifra dos campos novos
+
+Campos novos em `CampoCifrado`: `conversas.telefone`, `mensagens.texto`, `historico_modelo.blocos`, `propostas_agendamento.cliente_nome` e `avisos_dono.resumo`. O cofre é obtido **antes** de `comEmpresa` e a decifragem acontece fora da transação. O campo entra na AAD, então bytes não se copiam de um campo para outro: na confirmação o módulo decifra o nome da proposta e o telefone da conversa e cifra de novo como `clientes.nome`, `clientes.telefone` e `agendamentos.cliente_nome`. Falha ao decifrar é o erro fechado `dado_ilegivel` (sem texto), e a confirmação não grava nada. Remarcar copia os bytes do nome do agendamento original (mesmo campo, nada é decifrado).
+
+### Vez do turno
+
+`conversas.turno_id` e `turno_desde` são uma concessão de 3 minutos (`pegarVez`). Toda escrita do turno (mensagem da secretária, histórico, chamada ao modelo, subida de modelo, contadores, chamar o dono, marcar mensagens como tratadas e, em `secretaria-agenda.ts`, propor e confirmar agendamentos) confere a vez dentro da transação, com `FOR NO KEY UPDATE` na linha da conversa (que não bloqueia a chegada de mensagens novas), e sem ela lança `ErroSecretaria("vez_perdida")` sem gravar nada.
+
+### Cota de conversas (R11)
+
+`empresas.cota_conversas_mes`. Conversa de teste (simulador, telefone `+99900` mais 8 dígitos) **nunca** conta (`conta_na_cota = NOT teste`, CHECK). A contagem é em TypeScript, sob a trava `7303`, no mês do fuso da empresa: `n > cota` marca `excedente` (segue atendendo; fica para a fatura seguinte); `n * 100 >= cota * 80` cria o aviso `cota_80` e `n >= cota` o `cota_100`, um de cada por mês (`ON CONFLICT DO NOTHING` no índice único). Sem cota (`NULL`), nada é contado nem avisado.
+
+### Custo em inteiros (R13)
+
+Nada de ponto flutuante: `custo_nano_usd` (bigint) e `custo_microcentavos` (bigint), `micro = teto(nano * câmbio / 1000)` em `BigInt` (`microcentavosDeNano`), com o câmbio (centavos por dólar) gravado na chamada. O CHECK do banco confere a mesma conta. As colunas bigint são lidas como texto e convertidas para `BigInt` (valores acima de 2^53 voltam exatos). A soma das chamadas é igual ao custo da conversa, e o custo só cresce.
+
+### Para testes
+
+Telefone de teste do simulador: `novoTelefoneDeTeste()` (prefixo `+99900`). `test/ajudantes/secretaria.ts` (`secretariaDe`, `mundoSecretaria`, `abrirConversa`, `vezDe` (a vez do turno guardada por conversa, exigida por propor e confirmar), `guardarVez`, `propor`, `confirmar`, `proporEConfirmar`, `marcarPelaSecretaria`, `inserirConversaDireta`, `definirCota`, `envelhecerProposta`, `envelhecerVez`, `deslocarJanela`...). Arquivos: `test/secretaria-banco.test.ts` (catálogo, isolamento, ator e propostas), `test/secretaria-agenda.test.ts` (grade, R2, R8, R10, limite de 4, R12, cifra), `test/secretaria-conversas.test.ts` (cota, conversa, mensagens, vez, histórico, chamar o dono, custo, cifra, configuração), `test/secretaria-concorrencia.test.ts` (usa `DB_POOL_MAX=30`), `test/secretaria-dominio.test.ts` e `test/secretaria-fronteira.test.ts` (SF1 a SF4).
+
+### Reversão
+
+A migração só adiciona (coluna com valor padrão, tabelas novas, funções, triggers, constraints) e não exige tabela vazia; o bloco `down` é vazio, como nas demais. **Não reverter o código mantendo o esquema novo**, nem o contrário: o código antigo não conhece `origem = 'secretaria'` nem o trigger do ator da secretária.
 
 ## Migrações
 

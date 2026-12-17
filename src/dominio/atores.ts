@@ -10,8 +10,17 @@ import { type ContaId, parseContaId } from "./conta-id.ts";
  * `agendamentos_1_ator_link` e `agendamentos_gestao_valida`): mudar um exige mudar o outro (o teste
  * M2 confere que os dois combinam). Veja docs/banco.md, "Atores de sistema".
  *
- * Reservado e ainda sem uso: `00000000-0000-4000-8000-000000000002`, para a secretária da 1.5.
+ * O `...0002` é da secretária (fatia 1.5a): o mesmo literal está em
+ * `db/migracoes/20261223000001_secretaria.sql` (trigger `agendamentos_2_ator_secretaria` e
+ * `secretaria_config_ator`); o teste S3 confere que os dois combinam.
  */
 
 /** "O cliente, pelo link público": quem grava as marcações, cancelamentos e remarcações do link. */
 export const ATOR_LINK_PUBLICO: ContaId = parseContaId("00000000-0000-4000-8000-000000000001");
+
+/**
+ * "A secretária": quem grava conversas, mensagens, histórico, chamadas, propostas, agendamentos e
+ * avisos feitos por ela, seja no simulador ou no WhatsApp (a origem do agendamento é quem marcou,
+ * não o canal). Nunca configura a si mesma (trigger `secretaria_config_ator`).
+ */
+export const ATOR_SECRETARIA: ContaId = parseContaId("00000000-0000-4000-8000-000000000002");
