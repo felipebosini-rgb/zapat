@@ -15,6 +15,7 @@
     "start": "node --env-file-if-exists=.env src/main.ts",
     "admin:criar": "node --env-file-if-exists=.env scripts/criar-admin.ts",
     "chave:rotacionar": "node --env-file-if-exists=.env scripts/rotacionar-chave-mestra.ts",
+    "secretaria:suite": "node --env-file-if-exists=.env scripts/secretaria-suite.ts",
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
     "lint": "biome check ."
