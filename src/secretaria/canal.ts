@@ -3,16 +3,23 @@
  * texto; a 1.4 só liga o WhatsApp aqui (`SaidaCanal.entregar`). O simulador do painel (PR C) usa a
  * mesma porta, com a saída sem efeito (a página lê as mensagens gravadas).
  */
+
+import { type ArmazenamentoFotos, criarArmazenamentoDeDisco } from "../armazenamento/fotos.ts";
 import {
   type ConfigAmbienteSecretaria,
   lerChaveAnthropic,
   lerConfigSecretaria,
+  lerFotosDir,
 } from "../config.ts";
 import { obterCofre } from "../db/chaves.ts";
 import { comEmpresa as comEmpresaPadrao } from "../db/com-empresa.ts";
 import { criarSecretariaAgenda, type SecretariaAgenda } from "../db/secretaria-agenda.ts";
 import { criarSecretariaConfig, type SecretariaConfig } from "../db/secretaria-config.ts";
 import { criarSecretariaConversas, type SecretariaConversas } from "../db/secretaria-conversas.ts";
+import {
+  criarSecretariaOrcamentos,
+  type SecretariaOrcamentos,
+} from "../db/secretaria-orcamentos.ts";
 import type { ContaId } from "../dominio/conta-id.ts";
 import type { EmpresaId } from "../dominio/empresa-id.ts";
 import type { Canal } from "../dominio/secretaria.ts";
@@ -33,6 +40,12 @@ export interface MensagemRecebida {
   readonly idExterno?: string;
   /** Conta do dono ou administrador que abriu o teste (simulador). */
   readonly iniciadaPor?: ContaId;
+  /**
+   * Uma foto que o cliente mandou (orçamentos, fatia 2.1a). O tipo vem do CONTEÚDO dos bytes, nunca de
+   * `tipoMime` (que só acompanha o que o canal disse). Só vale em conversa com orçamentos ligados; o
+   * modelo nunca vê a imagem. `texto` vira a legenda (vazio: "(foto)").
+   */
+  readonly foto?: { readonly bytes: Uint8Array; readonly tipoMime: string };
 }
 
 export interface SaidaCanal {
@@ -78,6 +91,13 @@ export interface OpcoesSecretaria {
   readonly conversas?: SecretariaConversas;
   readonly agenda?: SecretariaAgenda;
   readonly configEmpresa?: SecretariaConfig;
+  /**
+   * Os orçamentos (fatia 2.1a). Ausente com `conversas` e `agenda` injetadas (testes): orçamentos
+   * desligados, em vez de montar um módulo com outro pool. Ausente sem injeção: montado aqui.
+   */
+  readonly orcamentos?: SecretariaOrcamentos;
+  /** Onde moram as fotos (só para o módulo montado aqui). `null` = sem armazenamento. */
+  readonly armazenamento?: ArmazenamentoFotos | null;
   /** Só ids e códigos: nunca texto de conversa, entrada de ferramenta, bloco do modelo ou chave. */
   readonly log?: LogSecretaria;
   /** Relógio do turno em milissegundos (testes injetam). */
@@ -99,6 +119,15 @@ export function criarSecretaria(opcoes: OpcoesSecretaria): Secretaria {
     criarSecretariaAgenda({ comEmpresa: comEmpresaPadrao, cofre: cofre ?? obterCofre() });
   const configEmpresa =
     opcoes.configEmpresa ?? criarSecretariaConfig({ comEmpresa: comEmpresaPadrao });
+  const orcamentos =
+    opcoes.orcamentos ??
+    (opcoes.conversas === undefined && opcoes.agenda === undefined
+      ? criarSecretariaOrcamentos({
+          comEmpresa: comEmpresaPadrao,
+          cofre: cofre ?? obterCofre(),
+          armazenamento: opcoes.armazenamento ?? null,
+        })
+      : undefined);
   return criarLaco({
     modelo: opcoes.modelo,
     saida: opcoes.saida,
@@ -106,6 +135,7 @@ export function criarSecretaria(opcoes: OpcoesSecretaria): Secretaria {
     conversas,
     agenda,
     configEmpresa,
+    ...(orcamentos === undefined ? {} : { orcamentos }),
     log: opcoes.log ?? SEM_LOG,
     agora: opcoes.relogio ?? Date.now,
     ...(opcoes.avisoDasGuardas === undefined ? {} : { avisoDasGuardas: opcoes.avisoDasGuardas }),
@@ -133,10 +163,12 @@ export function criarSecretariaDoAmbiente(opcoes: OpcoesSecretariaDoAmbiente): S
   }
   const config = lerConfigSecretaria(env);
   const fabrica = opcoes.fabricaDoModelo ?? criarModeloAnthropic;
+  const pastaDasFotos = lerFotosDir(env);
   return criarSecretaria({
     modelo: fabrica({ chave }),
     saida: opcoes.saida,
     config,
+    armazenamento: pastaDasFotos === null ? null : criarArmazenamentoDeDisco(pastaDasFotos),
     ...(opcoes.log === undefined ? {} : { log: opcoes.log }),
   });
 }

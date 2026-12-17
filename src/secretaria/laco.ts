@@ -9,6 +9,9 @@
  *  - M7: erro, recusa ou `max_tokens` do Haiku refaz a chamada UMA vez no Sonnet; do Sonnet, chama
  *    o dono; M8: teto de custo antes de cada chamada; M9: uma linha em `chamadas_modelo` por chamada;
  *  - R8: conversa que precisa do dono fica calada, sem chamar o modelo;
+ *  - orçamentos (fatia 2.1a): só conversa com `orcamentos_ligados` (decisão congelada na abertura)
+ *    recebe as 4 ferramentas novas, a seção do prompt, os blocos do sistema (foto e novidades) e os
+ *    valores liberados na guarda da R4; as outras ficam exatamente como eram;
  *  - o log leva só ids e códigos: nunca texto de conversa, entrada de ferramenta, bloco do modelo
  *    ou chave; nada aqui lê `e.message` para decidir coisa alguma.
  */
@@ -23,6 +26,8 @@ import {
   type SecretariaConversas,
   type Vez,
 } from "../db/secretaria-conversas.ts";
+import type { OrcamentoDoCliente, SecretariaOrcamentos } from "../db/secretaria-orcamentos.ts";
+import { conferirFoto } from "../dominio/orcamentos.ts";
 import {
   type ContextoConversa,
   LIMITE_MENSAGENS_CLIENTE_POR_CONVERSA,
@@ -38,11 +43,21 @@ import type { MensagemRecebida, ResultadoReceber, SaidaCanal, Secretaria } from 
 import { ehSimClaro } from "./confirmacao.ts";
 import {
   DEFINICOES_FERRAMENTAS,
+  DEFINICOES_ORCAMENTO,
   ehVezPerdida,
   executarFerramenta,
+  PALAVRAS_EXTRAS_DO_ACEITE,
   VezPerdidaNoTurno,
 } from "./ferramentas.ts";
-import { AVISO_AO_MODELO, aplicarGuardas, textoMostraAProposta } from "./guardas-saida.ts";
+import {
+  AVISO_AO_MODELO,
+  AVISO_DA_ESTIMATIVA_SEM_MOEDA,
+  aplicarGuardas,
+  barradaSoPelaEstimativa,
+  type EntradaGuardas,
+  textoMostraAProposta,
+  valoresCitados,
+} from "./guardas-saida.ts";
 import {
   type BlocoOpaco,
   ErroModelo,
@@ -61,6 +76,8 @@ import {
   modeloTemPreco,
 } from "./precos.ts";
 import {
+  blocoDeFotos,
+  blocoDeNovidades,
   blocosDoCliente,
   linhaDeContexto,
   MENSAGEM_FIXA,
@@ -92,6 +109,8 @@ export interface OpcoesLaco {
   readonly conversas: SecretariaConversas;
   readonly agenda: SecretariaAgenda;
   readonly configEmpresa: SecretariaConfig;
+  /** Os orçamentos (fatia 2.1a). Ausente: orçamentos desligados para todas as conversas. */
+  readonly orcamentos?: SecretariaOrcamentos;
   readonly log: LogSecretaria;
   /** Milissegundos desde qualquer origem fixa (o turno desiste aos 150 s). */
   readonly agora: () => number;
@@ -186,6 +205,81 @@ function usosDeFerramenta(blocos: readonly BlocoOpaco[]): BlocoOpaco[] {
   return blocos.filter((b) => b.type === "tool_use");
 }
 
+/**
+ * A entrada da guarda da R4, montada na hora (`end_turn`) só com dados do banco (nunca do modelo):
+ *  - `precosCentavos`: só serviços de tipo FIXO (o número interno de "sob orçamento" nunca é preço);
+ *  - `precosMinimosCentavos`: os mínimos dos serviços "a partir de";
+ *  - `valoresLiberadosCentavos` e `percentuaisLiberados`: os orçamentos deste cliente (mesmo telefone,
+ *    mesma empresa, enviado e válido, ou aceito), só em conversa com orçamentos ligados;
+ *  - `orcamentosLigados`: a guarda também lê a estimativa sem "R$" (R18), só em conversa ligada.
+ * Sem o módulo de orçamentos, a entrada é a de sempre (todos os preços, nada mais).
+ */
+export async function entradaDasGuardas(a: {
+  readonly ctx: ContextoConversa;
+  readonly agenda: SecretariaAgenda;
+  readonly orcamentos: SecretariaOrcamentos | undefined;
+  readonly ligados: boolean;
+  readonly texto: string;
+  readonly resumoDaProposta: string | null;
+  /** Para o aviso de uma leitura que falhou em conversa não ligada (só tipo e código vão ao log). */
+  readonly log?: LogSecretaria;
+}): Promise<EntradaGuardas> {
+  const servicos = await a.agenda.servicosDaSecretaria(a.ctx);
+  const informarPrecos = servicos.some((s) => s.precoCentavos !== null);
+  const comPreco = servicos.flatMap((s) =>
+    s.precoCentavos === null ? [] : [{ id: s.id, preco: s.precoCentavos }],
+  );
+  const entradaDeSempre = (): EntradaGuardas => ({
+    texto: a.texto,
+    informarPrecos,
+    precosCentavos: comPreco.map((s) => s.preco),
+    resumoDaProposta: a.resumoDaProposta,
+  });
+  if (a.orcamentos === undefined) {
+    return entradaDeSempre();
+  }
+  let regras: Awaited<ReturnType<SecretariaOrcamentos["regrasDePreco"]>>;
+  try {
+    regras = await a.orcamentos.regrasDePreco(a.ctx);
+  } catch (erro) {
+    // Conversa NÃO ligada: sem ler os tipos, a guarda é a de sempre (como se o módulo não existisse).
+    // Ligada: fecha (a resposta não sai sem conferir os preços).
+    if (a.ligados || ehVezPerdida(erro)) {
+      throw erro;
+    }
+    a.log?.error(
+      { tipo: erro instanceof Error ? erro.name : "desconhecido", codigo: "regras_de_preco" },
+      "leitura das regras de preço para a guarda falhou",
+    );
+    return entradaDeSempre();
+  }
+  const tipos = new Map(regras.map((r) => [r.servicoId, r.tipoPreco]));
+  const liberados = a.ligados
+    ? await a.orcamentos.valoresLiberados(a.ctx)
+    : { valoresCentavos: [], percentuais: [] };
+  return {
+    texto: a.texto,
+    informarPrecos,
+    precosCentavos: comPreco.filter((s) => tipos.get(s.id) === "fixo").map((s) => s.preco),
+    resumoDaProposta: a.resumoDaProposta,
+    precosMinimosCentavos: comPreco
+      .filter((s) => tipos.get(s.id) === "a_partir_de")
+      .map((s) => s.preco),
+    valoresLiberadosCentavos: liberados.valoresCentavos,
+    percentuaisLiberados: liberados.percentuais,
+    // R18: com orçamentos ligados, a estimativa sem "R$" ("uns 400") também é barrada.
+    ...(a.ligados ? { orcamentosLigados: true } : {}),
+  };
+}
+
+/**
+ * A mensagem do valor que o dono entrega na conversa é gravada ANTES de o banco carimbar `enviado_em`
+ * (mesma transação: a mensagem leva a hora do início dela, o carimbo a hora da gravação do orçamento).
+ * A diferença é de milissegundos, ou de uma espera por trava; esta folga a cobre sem deixar passar uma
+ * mensagem anterior de verdade.
+ */
+const TOLERANCIA_DA_ENTREGA_MS = 30_000;
+
 /** Monta o laço. Nada aqui importa o SDK: só a porta do modelo. */
 export function criarLaco(o: OpcoesLaco): Secretaria {
   const { conversas, agenda, config } = o;
@@ -222,6 +316,9 @@ export function criarLaco(o: OpcoesLaco): Secretaria {
       return { parar: true };
     }
     const ctx: ContextoConversa = contextoDe(conversa);
+    // Orçamentos ligados: decisão congelada na abertura da conversa (nunca muda no meio dela).
+    const orcamentos = o.orcamentos;
+    const ligados = orcamentos !== undefined && conversa.orcamentosLigados;
     const sistema = montarSistema(conversa.contextoEmpresa);
     const descartarRaciocinio = conversa.versaoPrompt !== VERSAO_DO_PROMPT;
     const idsPendentes = pendentes.map((p) => p.id);
@@ -279,12 +376,51 @@ export function criarLaco(o: OpcoesLaco): Secretaria {
             }))
         : [];
 
+    // Orçamentos ligados: o vencimento é gravado de forma preguiçosa (melhor esforço; só tipo no log)
+    // e o modelo fica sabendo, em blocos próprios do sistema, das fotos e do que o dono decidiu.
+    const blocosDoSistema: BlocoOpaco[] = [];
+    if (ligados) {
+      try {
+        await orcamentos.vencerOrcamentos(empresaId);
+      } catch (erro) {
+        o.log.warn(
+          { ...campos, tipo: erro instanceof Error ? erro.name : "desconhecido" },
+          "vencimento dos orçamentos falhou",
+        );
+      }
+      const fotos = await orcamentos.fotosDasMensagens(ctx, seqsPendentes);
+      const bloco = blocoDeFotos(
+        fotos.reduce((soma, f) => soma + f.quantidade, 0),
+        pendentes.length,
+      );
+      if (bloco !== null) {
+        blocosDoSistema.push({ type: "text", text: bloco });
+      }
+      // "Desde" = a última mensagem do cliente antes das pendentes: o que o dono decidiu depois dela
+      // o modelo ainda não sabe (a hora das linhas do histórico não é exposta; a do cliente é
+      // anterior ou igual, então no máximo repete o que já foi dito, nunca deixa de dizer).
+      const primeira = Math.min(...seqsPendentes);
+      const desde =
+        (await conversas.transcricao(empresaId, conversaId))
+          .filter((m) => m.autor === "cliente" && m.seq < primeira)
+          .at(-1)?.criadaEm ?? null;
+      const novidades = blocoDeNovidades(
+        await orcamentos.novidadesParaOModelo(ctx, desde),
+        await tomDaEmpresa(empresaId),
+        desde !== null,
+      );
+      if (novidades !== null) {
+        blocosDoSistema.push({ type: "text", text: novidades });
+      }
+    }
+
     const linha = linhaDeContexto(dados.agoraLocal, dados.fusoHorario);
     await anexar("user", [
       ...reparos,
       ...pendentes.flatMap((p): BlocoOpaco[] =>
         blocosDoCliente(linha, p.texto).map((text): BlocoOpaco => ({ type: "text", text })),
       ),
+      ...blocosDoSistema,
     ]);
 
     // --- Contadores.
@@ -347,8 +483,16 @@ export function criarLaco(o: OpcoesLaco): Secretaria {
       return subiu;
     };
 
+    // Um "sim" só se gasta uma vez por turno: ou confirma o horário, ou aceita o orçamento. Quem
+    // gastou primeiro guarda a vez; o outro não vale (o cliente respondeu a uma coisa só). Repetir o
+    // mesmo uso (confirmar de novo depois de uma falha da agenda) segue valendo.
+    let simGastoNoTurno: "horario" | "orcamento" | null = null;
+
     // R5: as três condições do "sim".
     const conferirConfirmacao = async (proposta: PropostaAberta): Promise<boolean> => {
+      if (simGastoNoTurno === "orcamento") {
+        return false;
+      }
       // O resumo canônico da proposta, como o backend o devolveu ao modelo. Sem ele não há como
       // saber o que o cliente viu: recusa.
       const resumo = resumoDaPropostaNoHistorico(
@@ -387,8 +531,101 @@ export function criarLaco(o: OpcoesLaco): Secretaria {
       ) {
         return false;
       }
+      // Com orçamentos ligados: se, depois da mensagem da proposta, a secretária entregou o valor de
+      // um orçamento (o painel), o "sim" é ambíguo (horário ou valor?): não confirma o horário.
+      if (ligados && orcamentos !== undefined) {
+        const valoresEnviados = (await orcamentos.orcamentosDoCliente(ctx, { estado: "enviado" }))
+          .map((o) => o.valorCentavos)
+          .filter((v): v is number => v !== null);
+        if (
+          valoresEnviados.length > 0 &&
+          transcricaoDaConversa.some(
+            (m) =>
+              m.autor === "secretaria" &&
+              m.seq > mostrada.seq &&
+              m.seq < primeira &&
+              valoresCitados(m.texto).some((v) => valoresEnviados.includes(v)),
+          )
+        ) {
+          return false;
+        }
+      }
       // 3. É um "sim" claro (todas as mensagens tratadas agora).
-      return pendentes.every((p) => ehSimClaro(p.texto, { tipo: proposta.tipo }));
+      if (!pendentes.every((p) => ehSimClaro(p.texto, { tipo: proposta.tipo }))) {
+        return false;
+      }
+      simGastoNoTurno = "horario";
+      return true;
+    };
+
+    // R5 aplicada ao aceite de um orçamento (tão forte quanto a da proposta de horário). Todas valem:
+    //  1. a secretária MOSTROU o valor: uma mensagem dela NESTA conversa, depois do envio do valor
+    //     (hora do banco) e antes da resposta do cliente, com o valor do orçamento escrito em reais;
+    //  2. a resposta é a seguinte: as mensagens tratadas agora são as primeiras do cliente depois dela,
+    //     todas depois do envio, e nenhuma proposta de horário está aberta (o "sim" seria dela);
+    //  3. é um "sim" claro, com "aceito", "aceita" e "topo" também valendo;
+    //  4. um "sim" aceita no máximo um orçamento por turno, e não vale se já confirmou um horário.
+    let aceiteDoTurno = false;
+    const conferirAceite = async (orcamento: OrcamentoDoCliente): Promise<boolean> => {
+      const enviadoEm = orcamento.enviadoEm;
+      const valor = orcamento.valorCentavos;
+      if (
+        aceiteDoTurno ||
+        simGastoNoTurno === "horario" ||
+        enviadoEm === null ||
+        valor === null ||
+        pendentes.length === 0
+      ) {
+        return false;
+      }
+      if (
+        !pendentes.every((p) => ehSimClaro(p.texto, { palavrasExtras: PALAVRAS_EXTRAS_DO_ACEITE }))
+      ) {
+        return false;
+      }
+      const primeira = Math.min(...seqsPendentes);
+      const transcricaoDaConversa = await conversas.transcricao(empresaId, conversaId);
+      const horas = new Map(
+        transcricaoDaConversa.filter((m) => m.autor === "cliente").map((m) => [m.seq, m.criadaEm]),
+      );
+      const depoisDoEnvio = enviadoEm.getTime() - TOLERANCIA_DA_ENTREGA_MS;
+      if (
+        !pendentes.every((p) => {
+          const chegou = horas.get(p.seq);
+          return chegou !== undefined && chegou.getTime() > enviadoEm.getTime();
+        })
+      ) {
+        return false;
+      }
+      const mostrada = transcricaoDaConversa
+        .filter(
+          (m) =>
+            m.autor === "secretaria" &&
+            m.seq < primeira &&
+            m.criadaEm.getTime() >= depoisDoEnvio &&
+            valoresCitados(m.texto).includes(valor),
+        )
+        .at(-1);
+      if (mostrada === undefined) {
+        return false;
+      }
+      if (!seqsPendentes.every((s) => s > mostrada.seq)) {
+        return false;
+      }
+      if (
+        transcricaoDaConversa.some(
+          (m) => m.autor === "cliente" && m.seq > mostrada.seq && m.seq < primeira,
+        )
+      ) {
+        return false;
+      }
+      const aberta = await agenda.propostaAberta(ctx);
+      if (aberta !== null && aberta.expiraEm.getTime() > Date.now()) {
+        return false;
+      }
+      aceiteDoTurno = true;
+      simGastoNoTurno = "orcamento";
+      return true;
     };
 
     const ambiente = {
@@ -398,6 +635,9 @@ export function criarLaco(o: OpcoesLaco): Secretaria {
       conversas,
       log: o.log,
       conferirConfirmacao,
+      ...(orcamentos === undefined
+        ? {}
+        : { orcamentos: { modulo: orcamentos, ligados, conferirAceite } }),
       pedirReforco: async (): Promise<"subiu" | "ja_em_reforco" | "nao_disponivel"> => {
         if (estado.modeloAtual === config.modeloReforco || estado.subiuEm !== null) {
           return "ja_em_reforco";
@@ -504,10 +744,15 @@ export function criarLaco(o: OpcoesLaco): Secretaria {
       }
     };
 
+    // As 9 de sempre; mais as 4 dos orçamentos só se a conversa os tem ligados.
+    const ferramentasDoPedido = ligados
+      ? [...DEFINICOES_FERRAMENTAS, ...DEFINICOES_ORCAMENTO]
+      : DEFINICOES_FERRAMENTAS;
+
     const montarPedido = (modelo: string): PedidoModelo => ({
       modelo,
       sistema,
-      ferramentas: DEFINICOES_FERRAMENTAS,
+      ferramentas: ferramentasDoPedido,
       mensagens: [...mensagens],
       esforco: esforcoDoModelo(config, modelo),
       maxTokens: config.maxTokens,
@@ -696,14 +941,16 @@ export function criarLaco(o: OpcoesLaco): Secretaria {
         await entregar(MENSAGEM_FIXA[await tomDaEmpresa(empresaId)]);
         break;
       }
-      const servicos = await agenda.servicosDaSecretaria(ctx);
-      const precos = servicos.flatMap((s) => (s.precoCentavos === null ? [] : [s.precoCentavos]));
-      const guardas = aplicarGuardas({
+      const entradaGuardas = await entradaDasGuardas({
+        ctx,
+        agenda,
+        orcamentos,
+        ligados,
         texto,
-        informarPrecos: precos.length > 0,
-        precosCentavos: precos,
         resumoDaProposta: turno.resumoDaProposta,
+        log: o.log,
       });
+      const guardas = aplicarGuardas(entradaGuardas);
       if (guardas.ok) {
         await anexar("assistant", resposta.blocos);
         await entregar(guardas.texto);
@@ -721,7 +968,9 @@ export function criarLaco(o: OpcoesLaco): Secretaria {
         await encerrarComDono("nao_sei_responder", "guarda");
         break;
       }
-      const aviso = AVISO_AO_MODELO[guardas.motivo];
+      const aviso = barradaSoPelaEstimativa(entradaGuardas)
+        ? `${AVISO_AO_MODELO[guardas.motivo]} ${AVISO_DA_ESTIMATIVA_SEM_MOEDA}`
+        : AVISO_AO_MODELO[guardas.motivo];
       if (avisoComoSystem) {
         await anexar("system", [{ type: "text", text: aviso }]);
       } else {
@@ -750,6 +999,11 @@ export function criarLaco(o: OpcoesLaco): Secretaria {
     if (configEmpresa.nomeAtendente === null) {
       return { situacao: "recusada", motivo: "nao_configurada" };
     }
+    // Foto (orçamentos): tamanho e tipo pelo CONTEÚDO, antes de abrir ou gravar qualquer coisa.
+    const foto = m.foto;
+    if (foto !== undefined && (o.orcamentos === undefined || !conferirFoto(foto.bytes).ok)) {
+      return { situacao: "recusada", motivo: "dado_invalido" };
+    }
     if (
       m.canal === "simulador" &&
       (await conversas.mensagensDeTesteHoje(empresaId)) >= config.simuladorPorDia
@@ -757,14 +1011,34 @@ export function criarLaco(o: OpcoesLaco): Secretaria {
       return { situacao: "recusada", motivo: "limite_simulador" };
     }
 
+    // Orçamentos ligados: lido do banco agora e congelado na abertura (conversa que já existe mantém).
+    let ligadosAgora = false;
+    if (o.orcamentos !== undefined) {
+      try {
+        ligadosAgora = await o.orcamentos.orcamentosLigados(empresaId);
+      } catch (erro) {
+        // Não leu: segue como desligado (a conversa atende como sempre atendeu), só o tipo do erro vai ao log.
+        ligadosAgora = false;
+        o.log.error(
+          { empresaId, tipo: erro instanceof Error ? erro.name : "desconhecido" },
+          "falha ao ler se os orçamentos estão ligados; conversa aberta sem eles",
+        );
+      }
+    }
     const aberta = await conversas.abrirOuAcharConversa({
       empresaId,
       canal: m.canal,
       telefone: m.telefone,
       ...(m.iniciadaPor === undefined ? {} : { iniciadaPor: m.iniciadaPor }),
       modeloInicial: modeloInicial(config),
-      contextoEmpresa: montarContextoDaConversa(dados, configEmpresa, configEmpresa.nomeAtendente),
+      contextoEmpresa: montarContextoDaConversa(
+        dados,
+        configEmpresa,
+        configEmpresa.nomeAtendente,
+        ligadosAgora,
+      ),
       versaoPrompt: VERSAO_DO_PROMPT,
+      ...(ligadosAgora ? { orcamentosLigados: true } : {}),
     });
     if (!aberta.ok) {
       return {
@@ -774,12 +1048,20 @@ export function criarLaco(o: OpcoesLaco): Secretaria {
     }
     const conversaId = aberta.conversa.id;
 
-    const gravada = await conversas.gravarMensagemCliente(
-      empresaId,
-      conversaId,
-      m.texto,
-      m.idExterno,
-    );
+    // A foto só vale numa conversa com orçamentos ligados (a decisão congelada na abertura).
+    if (foto !== undefined && !aberta.conversa.orcamentosLigados) {
+      return { situacao: "recusada", motivo: "dado_invalido" };
+    }
+    const gravada =
+      foto !== undefined && o.orcamentos !== undefined
+        ? await o.orcamentos.gravarMensagemComFoto(
+            empresaId,
+            conversaId,
+            m.texto.trim() === "" ? "(foto)" : m.texto,
+            { bytes: foto.bytes },
+            m.idExterno,
+          )
+        : await conversas.gravarMensagemCliente(empresaId, conversaId, m.texto, m.idExterno);
     if (!gravada.ok) {
       return {
         situacao: "recusada",

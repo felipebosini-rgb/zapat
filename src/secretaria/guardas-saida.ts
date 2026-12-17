@@ -3,9 +3,11 @@
  * gravar e entregar. Barrou: o laço faz uma nova chamada com o aviso do motivo; barrou de novo:
  * chama o dono. São funções puras, sem banco e sem modelo.
  *
- *  1. R4, valores: todo valor em dinheiro citado precisa estar entre os preços dos serviços ativos
- *     (ou a soma de até 2 deles, para "corte e barba"); percentual nunca; com preços desligados,
- *     nenhum valor.
+ *  1. R4, valores: todo valor em dinheiro citado precisa estar entre os preços dos serviços ativos de
+ *     tipo FIXO (ou a soma de até 2 deles, para "corte e barba"), ser o mínimo de um serviço "a partir
+ *     de" dito como mínimo, ou ser um valor LIBERADO deste cliente (orçamento do dono ou desconto pela
+ *     regra, vindo só do banco); percentual só se for o de um desconto liberado, em algarismos; com
+ *     preços desligados, nenhum valor, salvo os liberados (o dono deu esse valor a esse cliente).
  *  2. R7, negação: "sou humana", "não sou um robô" e parecidos barram.
  *  3. R5, resumo: se o turno criou proposta, o texto precisa conter a hora e o dia; se faltar, o
  *     backend acrescenta "Resumo: ... Posso confirmar?" (completa, não barra).
@@ -13,6 +15,7 @@
  *
  * R12 não precisa de guarda: o modelo nunca recebe dado da agenda além de "livre".
  */
+import { terminaEmAPartirDe } from "../dominio/orcamentos.ts";
 import { RESPOSTA_MAX_CARACTERES } from "../dominio/secretaria.ts";
 import { contemTermo, normalizarComSeparadores, normalizarTexto } from "./texto.ts";
 
@@ -20,15 +23,31 @@ export type MotivoBarrado =
   | "valor_fora_da_tabela"
   | "valor_com_precos_desligados"
   | "percentual"
+  | "valor_minimo_sem_a_partir_de"
   | "negacao_de_ser_assistente_virtual";
 
 export interface EntradaGuardas {
   readonly texto: string;
   readonly informarPrecos: boolean;
-  /** Preços (centavos) dos serviços ativos da empresa. */
+  /** Preços (centavos) dos serviços ativos de tipo FIXO (o laço filtra pelo tipo). */
   readonly precosCentavos: readonly number[];
   /** O resumo canônico da proposta criada neste turno (a última), se houve. */
   readonly resumoDaProposta: string | null;
+  /** Mínimos (centavos) dos serviços "a partir de": só valem ditos como mínimo; nunca em soma. */
+  readonly precosMinimosCentavos?: readonly number[];
+  /**
+   * Valores de orçamentos liberados para ESTE cliente (do banco, na hora da guarda): passam mesmo com
+   * preços desligados; nunca entram em soma.
+   */
+  readonly valoresLiberadosCentavos?: readonly number[];
+  /** Percentuais (inteiros) dos descontos pela regra liberados para este cliente. */
+  readonly percentuaisLiberados?: readonly number[];
+  /**
+   * A conversa tem orçamentos ligados (R18)? Só então o número solto logo depois de uma palavra de
+   * estimativa ("uns 400", "ficou em 400", "seria de 400", "BRL 400") e o valor por extenso depois de
+   * uma palavra de preço ("fica quatrocentos") contam como dinheiro. Sem esta entrada, a guarda é a de hoje.
+   */
+  readonly orcamentosLigados?: boolean;
 }
 
 export type Ajuste = "resumo_completado" | "cortado";
@@ -45,6 +64,8 @@ export const AVISO_AO_MODELO: Readonly<Record<MotivoBarrado, string>> = {
     "Sua resposta foi barrada: este estabelecimento não informa preços por aqui e ela cita um valor. Não cite nenhum valor em dinheiro; se perguntarem, diga que o responsável informa. Reescreva a resposta ao cliente.",
   percentual:
     "Sua resposta foi barrada: ela cita um percentual. Não existe desconto, promoção nem acréscimo; só o preço da tabela. Reescreva a resposta ao cliente.",
+  valor_minimo_sem_a_partir_de:
+    "Sua resposta foi barrada: ela cita o valor mínimo de um serviço sem dizer que é um mínimo. Diga o mínimo como 'a partir de R$ X'; o valor final depende do caso e quem passa é o responsável. Reescreva a resposta ao cliente.",
   negacao_de_ser_assistente_virtual:
     "Sua resposta foi barrada: ela nega ser uma assistente virtual. Nunca negue. Diga com naturalidade que você é a assistente virtual do negócio e ofereça chamar o responsável. Reescreva a resposta ao cliente.",
 };
@@ -57,13 +78,21 @@ export const AVISO_AO_MODELO: Readonly<Record<MotivoBarrado, string>> = {
  * Prepara o texto para a guarda de valores: NFKC (números e símbolos de largura total viram os
  * comuns: "４５ ＄" vira "45 $"), dígitos de outros alfabetos viram ASCII, sem acento, minúsculas.
  */
-function prepararParaValores(texto: string): string {
-  return texto
-    .normalize("NFKC")
-    .replace(/\p{Nd}/gu, digitoAscii)
-    .normalize("NFD")
-    .replace(/\p{M}/gu, "")
-    .toLowerCase();
+function prepararParaValores(texto: string, comEstimativa = false): string {
+  const base = texto.normalize("NFKC");
+  return (
+    // Só com orçamentos ligados: o "é" verbo vira "eh" ("a instalação é 400"), que não se confunde
+    // com o "e" que liga números; sem a entrada nova o texto é lido como sempre foi.
+    (comEstimativa ? base.replace(/(?<![\p{L}\p{M}])[éÉ](?![\p{L}\p{M}])/gu, "eh") : base)
+      .replace(/\p{Nd}/gu, digitoAscii)
+      // Travessões e o sinal de menos valem como hífen ("5–10%", "10% −15"): a faixa é uma só.
+      .replace(/[\u2010-\u2015\u2212\u2E3A\u2E3B\uFE58\uFE63\uFF0D]/gu, "-")
+      // "dá" (verbo dar, com acento) não pode virar o "da" da preposição: "dá 400" é estimativa.
+      .replace(/(?<![\p{L}\p{M}])[dD][áÁ](?![\p{L}\p{M}])/gu, "dar")
+      .normalize("NFD")
+      .replace(/\p{M}/gu, "")
+      .toLowerCase()
+  );
 }
 
 /** Os dígitos Unicode vêm em sequências de 10 seguidas: o valor é a distância ao início da sequência. */
@@ -103,6 +132,107 @@ const DEPOIS_QUE_NAO_E_PRECO =
 const LIGACAO_DE_INTERVALO = /^\s*(?:a|ou|ate|-)\s*(?:(?:r\s*\$|\$)\s*)?$/u;
 const DIGITOS_MAX_NO_CONTEXTO = 6;
 
+// Estimativa sem "R$" (R18, só com orçamentos ligados): a palavra de estimativa ou de preço, até 2
+// palavrinhas de ligação ("em", "de", "uns", "e"...) e o número. "às 14h", "dia 20", "40 minutos" não
+// entram: não têm a palavra de estimativa e o que vem depois do número ainda é conferido. Os verbos
+// entram pelo radical (ficar, sair, dar, custar, em qualquer tempo) e as palavras de faixa, teto ou
+// orçamento valem sozinhas ("na faixa de 400", "até 400", "no máximo 400", "orçamento: 400").
+const PALAVRA_DE_ESTIMATIVA = [
+  "uns|umas|cerca de|em torno d(?:e|[oa]s?)|por volta de|aproximadamente|media|serao|seria|costuma|costumam|geralmente|normalmente|(?:e|eh) de",
+  "fic(?:a|am|ou|aram|aria|ariam|ara|arao|ando|ar)|fique|fiquem",
+  "cobr(?:ar|aria|ariam|ara|arao|ou|ando|ariamos)|perto de|quase|algo como|tipo|menos de|passa de|gira em torno d[oa]s?|girando em torno d[oa]s?|beira|rodando|base de",
+  "mais de|acima d(?:e|[oa]s?)|abaixo d(?:e|[oa]s?)|chegar a|chega a|chegam a|chegando a|pelos",
+  "sair|sairia|sairiam|saira|sairao|saiu|saindo|saia",
+  "dar|daria|dariam|dara|darao|dao|deu|dando",
+  "custar|custaria|custariam|custara|custarao|custou|custando",
+  "faixa|casa d(?:e|o|a|os|as)|orcamentos?|estimativa|estimado|aproximado|previsto|investimento|cotacao|previsao|teto|maximo|minimo|ate|entre",
+].join("|");
+const LIGACAO_DA_ESTIMATIVA =
+  "de|em|uns|umas|por|a|e|eh|o|no|na|do|dos|das|nos|nas|um|uma|ate|so|ja|ainda|cerca de|mais ou menos|ao redor de|em torno de|por volta de|pelo menos";
+const CONTEXTO_DE_ESTIMATIVA = new RegExp(
+  `(?:^|[^a-z])(?:${PALAVRA_DE_ESTIMATIVA})(?:\\s+(?:${LIGACAO_DA_ESTIMATIVA})){0,2}[\\s:]+(?:(?:r\\s*\\$|\\$)\\s*)?$`,
+  "u",
+);
+// "de 300 a 400": o "de" colado a um número que abre uma faixa "a/até/-" (a faixa sem unidade).
+// "~400", "≈ 400", "± 400": o sinal de aproximação colado ao número.
+const APROXIMADO_ANTES = /[~≈±]\s*$/u;
+const DE_ANTES_DA_FAIXA = /(?:^|[^a-z])de\s+(?:(?:r\s*\$|\$)\s*)?$/u;
+const LIGACAO_DA_FAIXA = /^\s*(?:a|ate|-)\s*(?:(?:r\s*\$|\$)\s*)?$/u;
+// Depois do número: "400 mais ou menos", "400, por aí", "400 ou mais". O que vem depois do sufixo
+// ainda é conferido ("3 ou mais pessoas" não é preço).
+const SUFIXO_DA_ESTIMATIVA =
+  /^\s*,?\s*(?:mais ou menos|por ai|aproximadamente|em media|ou menos|ou mais|pra cima|para cima|no maximo|no minimo|k|mil|centenas?|dinheiros?)(?![a-z])/u;
+// Moeda (com orçamentos ligados): "RS 400", "BRL 400", "400 rs" valem como reais; dólar, euro e
+// libra nunca estão na tabela (valem como um valor que nenhuma tabela tem).
+const MOEDA_REAL_ANTES = /(?:^|[^a-z])(?:rs|brl)\s*[:.]?\s*$/u;
+const MOEDA_REAL_DEPOIS = /^\s*(?:rs|brl)(?![a-z])/u;
+const MOEDA_ESTRANGEIRA_ANTES = /(?:^|[^a-z])(?:usd|eur|gbp)\s*[:.]?\s*$|[€£]\s*$/u;
+const MOEDA_ESTRANGEIRA_DEPOIS =
+  /^\s*(?:dolar(?:es)?|euros?|usd|eur|gbp|pesos?|libras? esterlinas?|[€£])(?![a-z])/u;
+/** O valor de um preço em outra moeda: nunca é preço de tabela nem valor liberado. */
+const VALOR_DE_OUTRA_MOEDA = -1;
+// A palavra imediatamente antes do número que mostra endereço, sala, ordem ("sala 12", "bloco 4").
+const PALAVRA_ANTES_QUE_NAO_E_PRECO_NA_ESTIMATIVA =
+  /(?:^|\s)(?:sala|bloco|apto|apartamento|apt|loja|conjunto|cj|andar|unidade|box|vaga|mesa|cadeira|rua|avenida|av|travessa|rodovia|cep|ramal|protocolo|casa|ordem|passo|etapa|fase|opcao|item)\s+$/u;
+// Depois do número, o que mostra que é quantidade, tempo ou medida e não preço (a mais do que
+// `DEPOIS_QUE_NAO_E_PRECO`, que já vale): "uns 10 minutinhos antes", "uns 3 km", "2 técnicos", "10 e meia".
+const DEPOIS_QUE_NAO_E_PRECO_NA_ESTIMATIVA = new RegExp(
+  `^\\s*(?:${[
+    "minutinhos?|antes|depois|metros?|km|quilos?|kg|cm|mm|m2|ml|mg|litros?|gramas?|graus?|volts?",
+    "a mais|de antecedencia|de atraso|de folga|de tolerancia",
+    "pessoas?|tecnic[oa]s?|profissionais|profissional|funcionari[oa]s?|atendentes?|cabeleireir[oa]s?|manicures?|esteticistas?|barbeiros?|clientes?|pacientes?|convidad[oa]s?|criancas?|adultos?",
+    "sessoes|aplicacoes|aplicacao|visitas?|etapas?|fases?|passos?|parcelas?|retornos?|retoques?|consultas?|procedimentos?|turnos?|ciclos?|rodadas?|dias uteis",
+    "pecas?|itens|item|produtos?|frascos?|potes?|tubos?|caixas?|cores|tons|mechas|comodos?|salas?|andar(?:es)?|quartos?|quadras?|blocos?|ruas?|cadeiras?|maquinas?",
+    "e\\s+(?:meia|meio|pouco)|(?:para|pra)\\s+as|pras|(?:da|de|pela)\\s+(?:manha|tarde|noite|madrugada)",
+    "[oa]\\s+(?:lugar|andar|vez|fila|parcela|sessao|etapa|turno|visita|dia|semana|mes|ano|passo|ordem|posicao|opcao|unidade|sala|bloco|d[ao]s?\\s+(?:fila|lista|manha|tarde|noite))",
+  ].join("|")})(?![a-z])`,
+  "u",
+);
+
+// Com orçamentos ligados o número solto seguido DIRETO de uma palavra de 3+ letras é quantidade
+// ("uns 2 sofás", "1 aparelho só", "12000 BTUs", "tipo 50 polegadas"), não dinheiro. Só uma lista curta e
+// fechada de continuações de preço deixa o número valer como preço ("400 por visita", "400 cada",
+// "400 no pix", "400 mais ou menos", "400 com instalação").
+const CONTINUACAO_DE_PRECO = [
+  "mais|menos|por|cada|pix|vista|total|tudo|dinheiros?|cartao|contos?|pilas?|mangos?|reais|real",
+  "ate|mil|centenas?|pelo|pela|pro|pra|para|com|sem|nos|nas|dos|das|aos|num|numa|que|mas",
+  "fixo|fechado|final|aproximadamente|aprox|mesmo|somente|apenas|fora|depende|dependendo|conforme|varia|variando|podendo",
+].join("|");
+const QUANTIDADE_POR_PALAVRA = new RegExp(
+  `^\\s*(?!(?:${CONTINUACAO_DE_PRECO})(?![a-z]))[a-z]{3,}`,
+  "u",
+);
+// Voltagem: "110 ou 220", "127/220", "110v", "É de 220?" (esta só se o texto fala de voltagem, tensão,
+// tomada ou bivolt). Nunca é preço, salvo se a frase tem palavra de preço antes do número.
+const VOLTAGENS = /^(?:110|127|220|380)$/u;
+const VOLTAGEM_DEPOIS = /^\s*(?:v(?![a-z])|(?:ou|-|\/)\s*(?:110|127|220|380)(?![\d]|[.,]\d))/u;
+const FIM_DE_PERGUNTA = /^\s*\?/u;
+const PALAVRA_DE_VOLTAGEM = /(?<![a-z])(?:voltagem|tensao|tomada|bivolt|volts?)(?![a-z])/u;
+// "300/400" (três algarismos de cada lado) é uma faixa, nunca uma data: vira "300-400" na leitura.
+const PAR_COM_BARRA = /(?<![\d.,/:-])(\d{3})\/(\d{3})(?!\d|[.,]\d|[:/-])/gu;
+const PAR_DE_CENTENAS = /^\s*-\s*\d{3}(?!\d|[.,]\d|[:/-])/u;
+// Horário sem unidade ("vaga entre 14 e 16", "abertos até 18", "por volta de 15"): só com palavra de
+// agenda na frase, números inteiros até 24 e uma palavra de hora antes da faixa; palavra de preço na
+// frase anula.
+const PALAVRA_DE_AGENDA =
+  /(?<![a-z])(?:vagas?|horarios?|chega(?:m|mos|r)?|chegou|abert[oa]s?|abre|abrimos|fecha|fechamos|atende|atendem|atendemos|atendo|atendimento|pode ser|poderia ser|marcar|marcamos|marcado|agenda|agendar|agendamos|agendado|agendamento)(?![a-z])/u;
+const PRECO_NA_FRASE =
+  /(?<![a-z])(?:valor|valores|preco|precos|custa|custam|custo|cobro|cobra|cobramos|cobrar|orcamento|orcamentos|pix|total|desconto|taxa|mensalidade)(?![a-z])/u;
+const VERBO_DE_PRECO =
+  /(?<![a-z])(?:fic[a-z]*|sai[a-z]*|sair[a-z]*|cust[a-z]*|cobr[a-z]*|dar|daria|dara|dao|vale|valem)(?![a-z])/u;
+const ANTES_DE_HORA =
+  /(?:^|[^a-z])(?:ate|entre|desde|apos|ser|por volta d[eao]s?|pelas?|as|chegar a|chega a|chegam a|a partir d[eao]s?|depois d[eao]s?|antes d[eao]s?)\s*$/u;
+const POR_VOLTA_DE = /(?:^|[^a-z])por volta d[eao]s?\s*$/u;
+const DE_ANTES_DA_HORA = /(?:^|[^a-z])de\s*$/u;
+const FRONTEIRA_DE_FRASE = /[!?;\n]|\.(?=\s|$)/gu;
+// Limite inferior sem moeda: "a instalação é 400", "você paga 400", "vale 400", "instalação: 400". Só
+// com 3 ou 4 algarismos, sem palavra de identificação (protocolo, CEP, telefone...) logo antes e sem
+// outro número colado depois (telefone, sequência).
+const CONTEXTO_FRACO =
+  /(?:^|[^a-z])(?:eh|esta|ta|vale|valem|paga|pagas|pagar|pagam|pago|pagou|paguei|pague|pagara|pagaria|pagarao)(?:\s+(?:de|a|so|apenas|somente|em))?\s+(?:(?:r\s*\$|\$)\s*)?$|(?:^|[^a-z])[a-z]+(?:\s+[a-z]+){0,2}\s*:\s*(?:(?:r\s*\$|\$)\s*)?$/u;
+const PALAVRA_DE_IDENTIFICACAO =
+  /(?<![a-z])(?:protocolo|codigo|cod|senha|pedido|cpf|cnpj|rg|cep|tel|telefone|fone|celular|whatsapp|zap|numero|num|nro|id|ramal|sala|bloco|apto|apartamento|quarto|placa|agencia|ticket|boleto|matricula|inscricao|serie|lote|endereco|rua|avenida|av|km|andar|conjunto|cj|ano)(?![a-z])/u;
+
 interface NumeroAchado {
   readonly inicio: number;
   /** Fim do número já com o "reais"/"R$" que o acompanha, se houver. */
@@ -113,8 +243,143 @@ interface NumeroAchado {
   dinheiro: boolean;
 }
 
-function lerNumeros(s: string): NumeroAchado[] {
-  const achados: NumeroAchado[] = [];
+const bloqueadoPelaUnidade = (depois: string, comEstimativa: boolean): boolean =>
+  DEPOIS_QUE_NAO_E_PRECO.test(depois) ||
+  (comEstimativa && DEPOIS_QUE_NAO_E_PRECO_NA_ESTIMATIVA.test(depois));
+
+interface NumeroLido {
+  readonly inicio: number;
+  readonly fim: number;
+  readonly fimComMarcador: number;
+  readonly antes: string;
+  readonly depois: string;
+  readonly inteiro: string;
+  readonly ponto: string | undefined;
+  readonly duasCasas: boolean;
+  readonly valor: number | null;
+  readonly marcado: boolean;
+  readonly bloqueadoAntes: boolean;
+  readonly bloqueadoDepois: boolean;
+}
+
+/** O que vem depois do número mostra que não é dinheiro? Com orçamentos ligados vale também o que `QUANTIDADE_POR_PALAVRA` e a voltagem dizem. */
+function bloqueioDepois(
+  n: { readonly depois: string; readonly inteiro: string; readonly antes: string },
+  s: string,
+  comEstimativa: boolean,
+): boolean {
+  if (!comEstimativa) {
+    return DEPOIS_QUE_NAO_E_PRECO.test(n.depois);
+  }
+  const digitos = n.inteiro.replaceAll(".", "");
+  if (
+    VOLTAGENS.test(digitos) &&
+    !CONTEXTO_DE_PRECO.test(n.antes) &&
+    (VOLTAGEM_DEPOIS.test(n.depois) ||
+      (FIM_DE_PERGUNTA.test(n.depois) && PALAVRA_DE_VOLTAGEM.test(s)))
+  ) {
+    return true;
+  }
+  if (/^\d{3}$/u.test(digitos) && PAR_DE_CENTENAS.test(n.depois)) {
+    return false;
+  }
+  return bloqueadoPelaUnidade(n.depois, true) || QUANTIDADE_POR_PALAVRA.test(n.depois);
+}
+
+/** A frase (até ponto final, "?", "!", ";" ou quebra de linha) que contém a posição. */
+function fraseDe(s: string, posicao: number): string {
+  let ini = 0;
+  let fim = s.length;
+  for (const m of s.matchAll(FRONTEIRA_DE_FRASE)) {
+    if (m.index < posicao) {
+      ini = m.index + 1;
+    } else {
+      fim = m.index;
+      break;
+    }
+  }
+  return s.slice(ini, fim);
+}
+
+const digitosDe = (n: NumeroLido): number => n.inteiro.replaceAll(".", "").length;
+
+/** A faixa é um horário sem unidade ("vaga entre 14 e 16", "abertos até 18", "por volta de 15")? */
+function ehHorarioSemUnidade(
+  lidos: readonly NumeroLido[],
+  faixa: readonly number[],
+  s: string,
+): boolean {
+  const primeiro = lidos[faixa[0] ?? 0];
+  if (primeiro === undefined) {
+    return false;
+  }
+  const pequenos = faixa.every((j) => {
+    const x = lidos[j];
+    return (
+      x !== undefined &&
+      x.ponto === undefined &&
+      /^\d{1,2}$/u.test(x.inteiro) &&
+      x.valor !== null &&
+      x.valor % 100 === 0 &&
+      x.valor <= 2400
+    );
+  });
+  if (!pequenos) {
+    return false;
+  }
+  if (
+    !(
+      ANTES_DE_HORA.test(primeiro.antes) ||
+      (faixa.length > 1 && DE_ANTES_DA_HORA.test(primeiro.antes))
+    )
+  ) {
+    return false;
+  }
+  const frase = fraseDe(s, primeiro.inicio);
+  if (PRECO_NA_FRASE.test(frase)) {
+    return false;
+  }
+  return (
+    PALAVRA_DE_AGENDA.test(frase) ||
+    (POR_VOLTA_DE.test(primeiro.antes) && !VERBO_DE_PRECO.test(frase))
+  );
+}
+
+/** "300 ou 400", "300-400", "de 1.000 a 1.500": uma faixa de 3+ algarismos sem unidade nem anos. */
+function ehFaixaDeCentenas(lidos: readonly NumeroLido[], faixa: readonly number[]): boolean {
+  if (faixa.length < 2) {
+    return false;
+  }
+  const todos = faixa.map((j) => lidos[j]);
+  if (
+    !todos.every(
+      (x) =>
+        x !== undefined &&
+        x.ponto === undefined &&
+        !x.duasCasas &&
+        x.valor !== null &&
+        x.valor % 100 === 0 &&
+        digitosDe(x) >= 3 &&
+        digitosDe(x) <= DIGITOS_MAX_NO_CONTEXTO &&
+        !x.bloqueadoAntes &&
+        !x.bloqueadoDepois,
+    )
+  ) {
+    return false;
+  }
+  const anos = todos.every(
+    (x) =>
+      x !== undefined &&
+      digitosDe(x) === 4 &&
+      (x.valor ?? 0) >= 190_000 &&
+      (x.valor ?? 0) <= 210_000,
+  );
+  return !anos;
+}
+
+function lerNumeros(texto: string, comEstimativa = false): NumeroAchado[] {
+  const s = comEstimativa ? texto.replace(PAR_COM_BARRA, "$1-$2") : texto;
+  const lidos: NumeroLido[] = [];
   for (const m of s.matchAll(NUMERO)) {
     const [todo, inteiro, virgula, ponto] = m;
     if (inteiro === undefined) {
@@ -125,25 +390,117 @@ function lerNumeros(s: string): NumeroAchado[] {
     const antes = s.slice(0, inicio);
     const depois = s.slice(fim);
     const marcadorDepois = MARCADOR_DEPOIS.exec(depois);
-    const marcado = MARCADOR_ANTES.test(antes) || marcadorDepois !== null;
-    const duasCasas = virgula !== undefined && virgula.length === 2;
     const centavos = virgula ?? ponto;
     const valor =
       Number(inteiro.replaceAll(".", "")) * 100 +
       (centavos === undefined ? 0 : Number(centavos.padEnd(2, "0")));
-    const bloqueado =
-      DEPOIS_QUE_NAO_E_PRECO.test(depois) || PALAVRA_ANTES_QUE_NAO_E_PRECO.test(antes);
-    const curto = inteiro.replaceAll(".", "").length <= DIGITOS_MAX_NO_CONTEXTO;
-    const noContexto = curto && !bloqueado && ponto === undefined && CONTEXTO_DE_PRECO.test(antes);
-    achados.push({
+    lidos.push({
       inicio,
+      fim,
       fimComMarcador: fim + (marcadorDepois?.[0].length ?? 0),
+      antes,
+      depois,
+      inteiro,
+      ponto,
+      duasCasas: virgula !== undefined && virgula.length === 2,
       valor: Number.isSafeInteger(valor) ? valor : null,
-      marcado,
-      bloqueado,
-      dinheiro: marcado || duasCasas || noContexto,
+      marcado: MARCADOR_ANTES.test(antes) || marcadorDepois !== null,
+      bloqueadoAntes:
+        PALAVRA_ANTES_QUE_NAO_E_PRECO.test(antes) ||
+        (comEstimativa && PALAVRA_ANTES_QUE_NAO_E_PRECO_NA_ESTIMATIVA.test(antes)),
+      bloqueadoDepois: comEstimativa
+        ? bloqueioDepois({ depois, inteiro, antes }, s, true)
+        : bloqueadoPelaUnidade(depois, false),
     });
   }
+
+  // Números ligados por "a", "ou", "até" ou "-" ("30 a 40"; com "entre": "entre 9 e 10") formam uma
+  // faixa. Na conversa com orçamentos ligados a unidade da faixa vale para todos os números dela
+  // ("30 a 40 minutos", "14 ou 15h", "2 ou 3 pessoas", "9 ou 10 da manhã"): quem herda a unidade não
+  // é preço.
+  const ligadoAoSeguinte = (i: number): boolean => {
+    const atual = lidos[i];
+    const seguinte = lidos[i + 1];
+    if (atual === undefined || seguinte === undefined) {
+      return false;
+    }
+    const entre = s.slice(atual.fimComMarcador, seguinte.inicio);
+    return (
+      LIGACAO_DE_INTERVALO.test(entre) ||
+      (comEstimativa &&
+        /(?:^|[^a-z])entre\s+(?:(?:r\s*\$|\$)\s*)?$/u.test(atual.antes) &&
+        /^\s*e\s*(?:(?:r\s*\$|\$)\s*)?$/u.test(entre))
+    );
+  };
+  const faixaDe = (i: number): number[] => {
+    let ini = i;
+    while (ini > 0 && ligadoAoSeguinte(ini - 1)) {
+      ini -= 1;
+    }
+    const indices = [ini];
+    while (ligadoAoSeguinte(indices[indices.length - 1] ?? ini)) {
+      indices.push((indices[indices.length - 1] ?? ini) + 1);
+    }
+    return indices;
+  };
+
+  const achados: NumeroAchado[] = lidos.map((n, i) => {
+    const faixa = comEstimativa ? faixaDe(i) : [i];
+    const unidadeDaFaixa = comEstimativa && faixa.some((j) => lidos[j]?.bloqueadoDepois === true);
+    const horarioDaFaixa = comEstimativa && ehHorarioSemUnidade(lidos, faixa, s);
+    const bloqueado = n.bloqueadoAntes || n.bloqueadoDepois || unidadeDaFaixa || horarioDaFaixa;
+    const curto = n.inteiro.replaceAll(".", "").length <= DIGITOS_MAX_NO_CONTEXTO;
+    const noContexto =
+      curto && !bloqueado && n.ponto === undefined && CONTEXTO_DE_PRECO.test(n.antes);
+    let naEstimativa = false;
+    let outraMoeda = false;
+    if (comEstimativa) {
+      const abreFaixaDeAte =
+        DE_ANTES_DA_FAIXA.test(n.antes) &&
+        i + 1 < lidos.length &&
+        ligadoAoSeguinte(i) &&
+        LIGACAO_DA_FAIXA.test(s.slice(n.fimComMarcador, lidos[i + 1]?.inicio ?? 0));
+      const sufixo = SUFIXO_DA_ESTIMATIVA.exec(n.depois);
+      const depoisDoSufixo = sufixo === null ? null : n.depois.slice(sufixo[0].length);
+      naEstimativa =
+        (curto &&
+          !bloqueado &&
+          n.ponto === undefined &&
+          !DEPOIS_QUE_NAO_E_PRECO_NA_ESTIMATIVA.test(n.depois) &&
+          (CONTEXTO_DE_ESTIMATIVA.test(n.antes) ||
+            APROXIMADO_ANTES.test(n.antes) ||
+            MOEDA_REAL_ANTES.test(n.antes) ||
+            MOEDA_REAL_DEPOIS.test(n.depois) ||
+            abreFaixaDeAte ||
+            (depoisDoSufixo !== null && !bloqueadoPelaUnidade(depoisDoSufixo, true)))) ||
+        // Sem moeda e sem palavra de estimativa: a faixa de centenas ("300 ou 400", "300-400") e o
+        // limite dito com verbo ou dois-pontos ("a instalação é 400", "você paga 400", "instalação: 400").
+        (!bloqueado && ehFaixaDeCentenas(lidos, faixa)) ||
+        (curto &&
+          !bloqueado &&
+          n.ponto === undefined &&
+          !n.duasCasas &&
+          digitosDe(n) >= 3 &&
+          digitosDe(n) <= 4 &&
+          !n.inteiro.startsWith("0") &&
+          CONTEXTO_FRACO.test(n.antes) &&
+          !PALAVRA_DE_IDENTIFICACAO.test(n.antes.slice(-48)) &&
+          !/^[\s-]*\d/u.test(n.depois));
+      outraMoeda =
+        curto &&
+        n.ponto === undefined &&
+        (MOEDA_ESTRANGEIRA_ANTES.test(n.antes) || MOEDA_ESTRANGEIRA_DEPOIS.test(n.depois));
+    }
+    return {
+      inicio: n.inicio,
+      fimComMarcador: n.fimComMarcador,
+      valor: outraMoeda ? VALOR_DE_OUTRA_MOEDA : n.valor,
+      marcado: n.marcado,
+      bloqueado,
+      dinheiro: n.marcado || n.duasCasas || noContexto || naEstimativa || outraMoeda,
+    };
+  });
+
   // "de R$ 50 a 60": o número ligado por "a", "ou" ou "até" a um valor já identificado também é
   // dinheiro (menos o que é hora, data ou duração). Repete até não achar mais (cadeias "30 ou 40 ou 50").
   let mudou = true;
@@ -156,13 +513,9 @@ function lerNumeros(s: string): NumeroAchado[] {
       }
       const anterior = achados[i - 1];
       const seguinte = achados[i + 1];
-      const ligadoAoAnterior =
-        anterior?.dinheiro === true &&
-        LIGACAO_DE_INTERVALO.test(s.slice(anterior.fimComMarcador, atual.inicio));
-      const ligadoAoSeguinte =
-        seguinte?.dinheiro === true &&
-        LIGACAO_DE_INTERVALO.test(s.slice(atual.fimComMarcador, seguinte.inicio));
-      if (!atual.bloqueado && (ligadoAoAnterior || ligadoAoSeguinte)) {
+      const ligadoAoAnterior = anterior?.dinheiro === true && ligadoAoSeguinte(i - 1);
+      const ligadoAoProximo = seguinte?.dinheiro === true && ligadoAoSeguinte(i);
+      if (!atual.bloqueado && (ligadoAoAnterior || ligadoAoProximo)) {
         atual.dinheiro = true;
         mudou = true;
       }
@@ -171,11 +524,27 @@ function lerNumeros(s: string): NumeroAchado[] {
   return achados;
 }
 
-/** Os valores em dinheiro citados no texto, em centavos inteiros. */
-export function valoresCitados(texto: string): number[] {
-  return lerNumeros(prepararParaValores(texto)).flatMap((n) =>
-    n.dinheiro && n.valor !== null ? [n.valor] : [],
+/** Um valor em dinheiro citado e o texto (já preparado) que vem antes dele, para olhar o contexto. */
+export interface ValorCitado {
+  readonly valor: number;
+  /** Sem acento, em minúsculas, do começo do texto até o número (o "R$" colado ainda está nele). */
+  readonly antes: string;
+}
+
+/**
+ * Os valores em dinheiro citados no texto, com o trecho que vem antes de cada um. `comEstimativa`
+ * (conversa com orçamentos ligados, R18): o número solto depois de uma palavra de estimativa também conta.
+ */
+export function valoresCitadosComContexto(texto: string, comEstimativa = false): ValorCitado[] {
+  const s = prepararParaValores(texto, comEstimativa);
+  return lerNumeros(s, comEstimativa).flatMap((n) =>
+    n.dinheiro && n.valor !== null ? [{ valor: n.valor, antes: s.slice(0, n.inicio) }] : [],
   );
+}
+
+/** Os valores em dinheiro citados no texto, em centavos inteiros. */
+export function valoresCitados(texto: string, comEstimativa = false): number[] {
+  return valoresCitadosComContexto(texto, comEstimativa).map((v) => v.valor);
 }
 
 const NUMEROS_POR_EXTENSO =
@@ -194,13 +563,55 @@ const GRATUIDADE =
 const GRATIS_DE_COMODIDADE =
   /(?:estacionamento|estacionar|wifi|wi fi|cafe|cafezinho|agua)\s+(?:\w+\s+)?$/u;
 
+// Valor por extenso SEM "reais", depois de uma palavra de estimativa ou de preço ("fica quatrocentos",
+// "seria trinta e cinco"). Só com orçamentos ligados. Números de um dígito ("fica dois", "seria uma")
+// ficam de fora: são quantidade quase sempre, e o que vem depois ("horas", "pessoas") ainda é conferido.
+const PALAVRA_DE_PRECO_POR_EXTENSO = `${PALAVRA_DE_ESTIMATIVA}|custa|custam|sai|saem|valor|preco|total`;
+const EXTENSO_SEM_UNIDADE = new RegExp(
+  `(?:^|[^a-z])(?:${PALAVRA_DE_PRECO_POR_EXTENSO})(?:\\s+(?:${LIGACAO_DA_ESTIMATIVA})){0,2}[\\s:]+((?:${NUMEROS_POR_EXTENSO})(?:\\s+(?:e\\s+)?(?:${NUMEROS_POR_EXTENSO}))*)(?![a-z])`,
+  "gu",
+);
+// "trinta a quarenta minutos": o segundo número da faixa (por extenso ou em algarismos) dá a unidade.
+const FAIXA_DEPOIS_DO_EXTENSO = new RegExp(
+  `^\\s*(?:a|ou|ate|e|-)\\s*(?:\\d+(?:[.,]\\d+)*|(?:${NUMEROS_POR_EXTENSO})(?:\\s+(?:e\\s+)?(?:${NUMEROS_POR_EXTENSO}))*)(?![a-z0-9])`,
+  "u",
+);
+const ALGARISMO_POR_EXTENSO = /^(?:zero|um|uma|dois|duas|tres|quatro|cinco|seis|sete|oito|nove)$/u;
+
+function temExtensoDePreco(s: string): boolean {
+  for (const m of s.matchAll(EXTENSO_SEM_UNIDADE)) {
+    const numero = m[1];
+    if (numero === undefined) {
+      continue;
+    }
+    const palavras = numero.split(/\s+/u).filter((p) => p !== "e");
+    if (palavras.every((p) => ALGARISMO_POR_EXTENSO.test(p))) {
+      continue;
+    }
+    // A unidade da faixa vale para o número todo: confere o que vem depois de cada ponta.
+    let depois = s.slice(m.index + m[0].length);
+    let unidade = bloqueadoPelaUnidade(depois, true);
+    for (let faixa = FAIXA_DEPOIS_DO_EXTENSO.exec(depois); faixa !== null; ) {
+      depois = depois.slice(faixa[0].length);
+      unidade = unidade || bloqueadoPelaUnidade(depois, true);
+      faixa = FAIXA_DEPOIS_DO_EXTENSO.exec(depois);
+    }
+    if (unidade) {
+      continue;
+    }
+    return true;
+  }
+  return false;
+}
+
 /**
  * O texto fala de um valor que o backend não consegue conferir com a tabela: número por extenso
- * ("cinquenta reais") ou gratuidade ("grátis", "de graça", "sem custo", "cortesia").
+ * ("cinquenta reais") ou gratuidade ("grátis", "de graça", "sem custo", "cortesia"). `comEstimativa`
+ * (orçamentos ligados): também o extenso sem "reais" logo depois de uma palavra de preço.
  */
-export function citaValorNaoConferivel(texto: string): boolean {
+export function citaValorNaoConferivel(texto: string, comEstimativa = false): boolean {
   const s = prepararParaValores(texto);
-  if (VALOR_POR_EXTENSO.test(s)) {
+  if (VALOR_POR_EXTENSO.test(s) || (comEstimativa && temExtensoDePreco(s))) {
     return true;
   }
   for (const m of s.matchAll(GRATUIDADE)) {
@@ -217,6 +628,110 @@ const PERCENTUAL =
 /** Cita um percentual (desconto, acréscimo) de qualquer forma? */
 export function citaPercentual(texto: string): boolean {
   return PERCENTUAL.test(prepararParaValores(texto));
+}
+
+const PERCENTUAL_GLOBAL = new RegExp(PERCENTUAL.source, "gu");
+// "10%", "10 %", "10 por cento", "10 porcento": só algarismos (até 3), sem número colado antes
+// ("1,5%", "1.5%", "0010%" não são lidos: ficam sem número e a guarda barra).
+const PERCENTUAL_EM_ALGARISMOS =
+  /(?<![\d.,])(\d{1,3})\s*(?:%|por\s*cento(?![a-z])|porcento(?![a-z]))/gu;
+
+// Um número ligado ao percentual por "a", "ou", "até", "e", "mais", "+" ou "-" ("de 50 a 10%", "10% ou
+// até 15", "10% agora e mais 5", "10%, ou 15", "10% (15 à vista)", "10% e depois outros 5", "10%,
+// podendo chegar a 15") é uma faixa ou uma soma: o percentual deixa de ser só o do desconto.
+const NUMERO_ANTES_DO_PERCENTUAL =
+  /(?<![\d.,/:])(\d+(?:[.,]\d+)*)\s*(?:a|ou|ate|e|mais|-)\s*(?:(?:r\s*\$|\$)\s*)?$/u;
+// Número por extenso depois do percentual ("10% ou quinze"); de um a nove ficam de fora ("e um brinde").
+const NUMEROS_ACIMA_DE_NOVE =
+  "(?:dez|onze|doze|treze|quatorze|catorze|quinze|dezesseis|dezasseis|dezessete|dezassete|dezoito|dezenove|vinte|trinta|quarenta|cinquenta|sessenta|setenta|oitenta|noventa|cem|cento)";
+const CONECTOR_DO_PERCENTUAL = "(?:ou|e|a|ate|mais|-|\\+)";
+const ENFEITE_DO_PERCENTUAL =
+  "(?:(?:ate|mesmo|depois|ainda|tambem|outros?|outras?|mais|uns|umas|talvez|so|ja)\\s+){0,3}";
+const NUMERO_DEPOIS_DO_PERCENTUAL = new RegExp(
+  `^(?:${[
+    `[\\s,;.]*${CONECTOR_DO_PERCENTUAL}\\s*${ENFEITE_DO_PERCENTUAL}`,
+    "[\\s,;.]*(?:outros?|outras?|mais)\\s+",
+    `[\\s,;.]*(?:(?:podendo|pode|chegando|indo)\\s+)?(?:chegar|chegando|subir|subindo|passar|passando|ir)\\s+(?:(?:ate|a|para|pra|em)\\s+)?${ENFEITE_DO_PERCENTUAL}`,
+    `\\s*[(\\[]\\s*(?:${CONECTOR_DO_PERCENTUAL}\\s*)?${ENFEITE_DO_PERCENTUAL}`,
+    "(?:\\s+[a-z]+){0,2}\\s+(?:e\\s+mais|e\\s+ainda|mais)\\s*",
+  ].join("|")})\\s*(?:(?:r\\s*\\$|\\$)\\s*)?(\\d+(?:[.,]\\d+)*|${NUMEROS_ACIMA_DE_NOVE}(?![a-z]))`,
+  "u",
+);
+// "10% ou mais", "10% pra cima": sem número, mas o desconto deixou de ser o de 10 %.
+const PERCENTUAL_EM_ABERTO =
+  /^[\s,;.(]*(?:ou\s+(?:ate\s+)?mais|ou\s+acima|pra\s+cima|para\s+cima|em\s+diante)(?![a-z])/u;
+
+/** Esse número, solto no texto, é outra coisa que não uma quantia ligada ao percentual? */
+function numeroVizinhoEhOutraCoisa(
+  antes: string,
+  depois: string,
+  numero: string,
+  antesDoConector = antes,
+): boolean {
+  // Outro percentual ("10% e 10%", "10% ou 15%") não é outra coisa: é soma ou faixa de descontos, e
+  // só o desconto único é liberado.
+  if (/^\s*(?:%|por\s*cento|porcento)/u.test(depois)) {
+    return false;
+  }
+  // Dinheiro ("R$ 350,00 e 10%", "350 reais ou 10%"): a guarda dos valores é quem confere.
+  if (MARCADOR_ANTES.test(antes) || MARCADOR_DEPOIS.test(depois) || /[.,]\d{2}$/u.test(numero)) {
+    return true;
+  }
+  // Hora, data, dia, duração, quantidade ("dia 20 e 10%", "3x e 10%", "2 pessoas ou 10%").
+  if (bloqueadoPelaUnidade(depois, true) || PALAVRA_ANTES_QUE_NAO_E_PRECO.test(antesDoConector)) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Todo percentual do texto está em algarismos e entre os `liberados` (os do desconto pela regra,
+ * deste cliente), sem outro número ligado a ele por "a", "ou", "até", "e", "mais" ou "-" (faixa ou
+ * soma)? Percentual por extenso ("dez por cento"), com vírgula ("7,5%"), com "percent..." ou sem
+ * número nunca passa, e sem percentuais liberados nenhum passa (como sempre foi).
+ */
+export function percentuaisTodosLiberados(texto: string, liberados: readonly number[]): boolean {
+  if (liberados.length === 0) {
+    return false;
+  }
+  const s = prepararParaValores(texto);
+  const marcas = [...s.matchAll(PERCENTUAL_GLOBAL)].length;
+  const achados = [...s.matchAll(PERCENTUAL_EM_ALGARISMOS)];
+  if (marcas === 0 || marcas !== achados.length) {
+    return false;
+  }
+  for (const m of achados) {
+    if (!liberados.includes(Number(m[1]))) {
+      return false;
+    }
+    const antes = NUMERO_ANTES_DO_PERCENTUAL.exec(s.slice(0, m.index));
+    // O número da esquerda já vem colado ao conector: o que importa dele é o que vem ANTES.
+    if (
+      antes?.[1] !== undefined &&
+      !numeroVizinhoEhOutraCoisa(s.slice(0, antes.index), "", antes[1])
+    ) {
+      return false;
+    }
+    const fimDoPercentual = m.index + m[0].length;
+    if (PERCENTUAL_EM_ABERTO.test(s.slice(fimDoPercentual))) {
+      return false;
+    }
+    const depois = NUMERO_DEPOIS_DO_PERCENTUAL.exec(s.slice(fimDoPercentual));
+    if (depois?.[1] !== undefined) {
+      const inicio = fimDoPercentual + depois[0].length - depois[1].length;
+      if (
+        !numeroVizinhoEhOutraCoisa(
+          s.slice(0, inicio),
+          s.slice(inicio + depois[1].length),
+          depois[1],
+          s.slice(0, fimDoPercentual),
+        )
+      ) {
+        return false;
+      }
+    }
+  }
+  return true;
 }
 
 /** Os valores aceitos: o preço de cada serviço e a soma de dois (pode ser o mesmo serviço duas vezes). */
@@ -360,22 +875,90 @@ export function cortarResposta(texto: string, max = RESPOSTA_MAX_CARACTERES): st
 // Tudo junto
 // ---------------------------------------------------------------------------------------------
 
+/**
+ * Acréscimo ao aviso ao modelo quando a barra veio SÓ da estimativa sem moeda (conversa com orçamentos
+ * ligados): o número pode ser um horário ou uma quantidade e o modelo precisa saber como escrevê-lo.
+ */
+export const AVISO_DA_ESTIMATIVA_SEM_MOEDA =
+  "Se o número for um horário, escreva com h (ex.: 14h); se for uma quantidade, diga a unidade (ex.: 2 aparelhos).";
+
+/**
+ * A resposta foi barrada só porque a conversa tem orçamentos ligados e o número não tem moeda? Vale
+ * quando o mesmo texto passaria pelos valores sem a entrada `orcamentosLigados`.
+ */
+export function barradaSoPelaEstimativa(entrada: EntradaGuardas): boolean {
+  if (entrada.orcamentosLigados !== true) {
+    return false;
+  }
+  const comEstimativa = aplicarGuardas(entrada);
+  if (comEstimativa.ok || !MOTIVOS_DE_VALOR.has(comEstimativa.motivo)) {
+    return false;
+  }
+  const { orcamentosLigados: _ligados, ...semEstimativa } = entrada;
+  const semEntrada = aplicarGuardas(semEstimativa);
+  return semEntrada.ok || !MOTIVOS_DE_VALOR.has(semEntrada.motivo);
+}
+
+const MOTIVOS_DE_VALOR: ReadonlySet<MotivoBarrado> = new Set([
+  "valor_fora_da_tabela",
+  "valor_com_precos_desligados",
+  "valor_minimo_sem_a_partir_de",
+]);
+
 export function aplicarGuardas(entrada: EntradaGuardas): ResultadoGuardas {
   const { texto } = entrada;
 
-  // R4: percentual nunca; valor só se for preço de serviço (ou soma de dois); preços desligados, nenhum.
-  if (citaPercentual(texto)) {
+  // R4: percentual só se for o de um desconto liberado; valor só se for preço de tabela (fixo, ou a
+  // soma de dois), mínimo dito como mínimo ou valor liberado deste cliente; preços desligados:
+  // nenhum, salvo os liberados.
+  if (
+    citaPercentual(texto) &&
+    !percentuaisTodosLiberados(texto, entrada.percentuaisLiberados ?? [])
+  ) {
     return { ok: false, motivo: "percentual" };
   }
-  const valores = valoresCitados(texto);
-  const naoConferivel = citaValorNaoConferivel(texto);
+  const comEstimativa = entrada.orcamentosLigados === true;
+  const valores = valoresCitadosComContexto(texto, comEstimativa);
+  const naoConferivel = citaValorNaoConferivel(texto, comEstimativa);
   if (valores.length > 0 || naoConferivel) {
-    if (!entrada.informarPrecos) {
-      return { ok: false, motivo: "valor_com_precos_desligados" };
+    const liberados = new Set(entrada.valoresLiberadosCentavos ?? []);
+    const tabela = valoresPermitidos(entrada.precosCentavos);
+    const minimos = new Set(entrada.precosMinimosCentavos ?? []);
+    let foraDaTabela = naoConferivel;
+    let minimoSemExpressao = false;
+    let barrado = naoConferivel;
+    for (const v of valores) {
+      if (liberados.has(v.valor)) {
+        continue;
+      }
+      if (entrada.informarPrecos) {
+        if (tabela.has(v.valor)) {
+          continue;
+        }
+        if (minimos.has(v.valor)) {
+          // O mínimo só vale dito como mínimo ("a partir de R$ 180"); nunca somado a outro valor.
+          if (terminaEmAPartirDe(v.antes.replace(MARCADOR_ANTES, ""))) {
+            continue;
+          }
+          minimoSemExpressao = true;
+          barrado = true;
+          continue;
+        }
+      }
+      foraDaTabela = true;
+      barrado = true;
     }
-    const permitidos = valoresPermitidos(entrada.precosCentavos);
-    if (naoConferivel || valores.some((v) => !permitidos.has(v))) {
-      return { ok: false, motivo: "valor_fora_da_tabela" };
+    if (barrado) {
+      if (!entrada.informarPrecos) {
+        return { ok: false, motivo: "valor_com_precos_desligados" };
+      }
+      return {
+        ok: false,
+        motivo:
+          foraDaTabela || !minimoSemExpressao
+            ? "valor_fora_da_tabela"
+            : "valor_minimo_sem_a_partir_de",
+      };
     }
   }
 

@@ -160,6 +160,8 @@ export interface OrcamentoDoCliente {
   readonly origem: OrigemOrcamento;
   /** `null` = pedido especial. */
   readonly servico: string | null;
+  /** O id do serviço (`null` = pedido especial); o laço usa para conferir o "sob orçamento" (PR B). */
+  readonly servicoId: string | null;
   /** O estado de verdade: `enviado` com o prazo vencido sai como `vencido`. */
   readonly estado: EstadoOrcamento;
   /** Só quando `enviado` (e ainda válido) ou `aceito`. */
@@ -167,6 +169,20 @@ export interface OrcamentoDoCliente {
   /** "DD/MM", só quando `enviado` (e ainda válido) ou `aceito`. */
   readonly validoAteRotulo: string | null;
   readonly criadoEm: Date;
+  /** Quando o valor foi enviado (hora do banco); `null` enquanto espera o dono (PR B: o aceite). */
+  readonly enviadoEm: Date | null;
+  /** Já serve a um agendamento confirmado (uma proposta `confirmada` o usa); vale para `aceito`. */
+  readonly usado: boolean;
+}
+
+/** O corte, feito no banco, das consultas que não podem perder um orçamento por excesso de pedidos. */
+export interface FiltroOrcamentosDoCliente {
+  readonly id?: string;
+  readonly servicoId?: string;
+  /** O estado de verdade (`enviado` vencido é `vencido`). */
+  readonly estado?: EstadoOrcamento;
+  /** Só os que nenhum agendamento confirmado usou. */
+  readonly naoUsado?: boolean;
 }
 
 /** Para cada serviço ativo: o que a secretária precisa saber do preço (nunca o número interno). */
@@ -236,7 +252,21 @@ export interface SecretariaOrcamentos {
     servicoId: string,
     percentual: number,
   ): Promise<ResultadoDesconto>;
-  orcamentosDoCliente(ctx: ContextoConversa): Promise<OrcamentoDoCliente[]>;
+  /**
+   * Os orçamentos do telefone (os 20 mais recentes). Com `filtro`, o corte é feito no SQL, ANTES do
+   * limite: quem confere um aceite ou a regra do "sob orçamento" nunca perde um orçamento por excesso
+   * de pedidos antigos (PR B).
+   */
+  orcamentosDoCliente(
+    ctx: ContextoConversa,
+    filtro?: FiltroOrcamentosDoCliente,
+  ): Promise<OrcamentoDoCliente[]>;
+  /**
+   * A proposta ABERTA desta conversa é uma marcação de serviço "sob orçamento" SEM orçamento aceito
+   * ligado a ela? É a corrida da regra do "sob orçamento": a proposta nasceu sem aceite e o modelo
+   * tenta confirmá-la. `false` se não é, não existe ou o contexto não vale (quem decide aí é a agenda).
+   */
+  propostaSobOrcamentoSemAceite(ctx: ContextoConversa, propostaId: string): Promise<boolean>;
   /**
    * `aceiteConferido`: o chamador (o verificador do "sim", R5) confirma que a última mensagem do
    * cliente é um "sim" claro depois do envio do valor. Só o aceite exige; recusar não.
@@ -853,8 +883,14 @@ export function criarSecretariaOrcamentos({
       );
     },
 
-    async orcamentosDoCliente(ctx) {
+    async orcamentosDoCliente(ctx, filtro) {
       if (!contextoSao(ctx)) {
+        return [];
+      }
+      const idFiltro = filtro?.id === undefined ? undefined : lerUuid(filtro.id);
+      const servicoFiltro = filtro?.servicoId === undefined ? undefined : lerUuid(filtro.servicoId);
+      if (idFiltro === null || servicoFiltro === null) {
+        // Id que nem é um uuid não casa com nada (e nunca vai ao SQL).
         return [];
       }
       return naSecretaria(
@@ -868,20 +904,40 @@ export function criarSecretariaOrcamentos({
             id: string;
             origem: OrigemOrcamento;
             servico: string | null;
+            servico_id: string | null;
             estado: EstadoOrcamento;
             valor_centavos: number | null;
             rotulo: string | null;
             criado_em: Date;
+            enviado_em: Date | null;
+            usado: boolean;
           }>(
-            `SELECT o.id, o.origem, s.nome AS servico, ${ESTADO_EFETIVO} AS estado,
-                    o.valor_centavos, ${ROTULO_VALIDADE} AS rotulo, o.criado_em
+            `SELECT o.id, o.origem, s.nome AS servico, o.servico_id, ${ESTADO_EFETIVO} AS estado,
+                    o.valor_centavos, ${ROTULO_VALIDADE} AS rotulo, o.criado_em, o.enviado_em,
+                    EXISTS (SELECT 1 FROM public.propostas_agendamento p
+                             WHERE p.empresa_id = o.empresa_id AND p.orcamento_id = o.id
+                               AND p.estado = 'confirmada') AS usado
                FROM public.orcamentos o
                JOIN public.empresas e ON e.id = o.empresa_id
                LEFT JOIN public.servicos s ON s.empresa_id = o.empresa_id AND s.id = o.servico_id
               WHERE o.empresa_id = $1 AND o.telefone_indice = $2
+                AND ($3::uuid IS NULL OR o.id = $3::uuid)
+                AND ($4::uuid IS NULL OR o.servico_id = $4::uuid)
+                AND ($5::text IS NULL OR ${ESTADO_EFETIVO} = $5::text)
+                AND (NOT $6::boolean OR NOT EXISTS (
+                      SELECT 1 FROM public.propostas_agendamento p
+                       WHERE p.empresa_id = o.empresa_id AND p.orcamento_id = o.id
+                         AND p.estado = 'confirmada'))
               ORDER BY o.criado_em DESC, o.id DESC
               LIMIT 20`,
-            [ctx.empresaId, conversa.telefoneIndice],
+            [
+              ctx.empresaId,
+              conversa.telefoneIndice,
+              idFiltro ?? null,
+              servicoFiltro ?? null,
+              filtro?.estado ?? null,
+              filtro?.naoUsado === true,
+            ],
           );
           return rows.map((l): OrcamentoDoCliente => {
             const mostraValor = l.estado === "enviado" || l.estado === "aceito";
@@ -889,12 +945,41 @@ export function criarSecretariaOrcamentos({
               id: l.id,
               origem: l.origem,
               servico: l.servico,
+              servicoId: l.servico_id,
               estado: l.estado,
               valorCentavos: mostraValor ? l.valor_centavos : null,
               validoAteRotulo: mostraValor ? l.rotulo : null,
               criadoEm: l.criado_em,
+              enviadoEm: l.enviado_em,
+              usado: l.usado,
             };
           });
+        },
+        false,
+      );
+    },
+
+    async propostaSobOrcamentoSemAceite(ctx, propostaIdBruto) {
+      const propostaId = lerUuid(propostaIdBruto);
+      if (propostaId === null || !contextoSao(ctx)) {
+        return false;
+      }
+      return naSecretaria(
+        ctx.empresaId,
+        async (tx) => {
+          if ((await leituraValida(tx, ctx)) === null) {
+            return false;
+          }
+          const { rows } = await tx.query<{ sem_aceite: boolean }>(
+            `SELECT true AS sem_aceite
+               FROM public.propostas_agendamento pr
+               JOIN public.servicos sv ON sv.empresa_id = pr.empresa_id AND sv.id = pr.servico_id
+              WHERE pr.empresa_id = $1 AND pr.conversa_id = $2 AND pr.id = $3
+                AND pr.estado = 'aberta' AND pr.tipo = 'marcar'
+                AND sv.tipo_preco = 'sob_orcamento' AND pr.orcamento_id IS NULL`,
+            [ctx.empresaId, ctx.conversaId, propostaId],
+          );
+          return rows.length > 0;
         },
         false,
       );

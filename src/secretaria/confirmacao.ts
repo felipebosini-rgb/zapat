@@ -28,6 +28,12 @@ export interface OpcoesSim {
    * contar como recusa. Todas as outras recusas valem.
    */
   readonly tipo?: TipoProposta;
+  /**
+   * Palavras a mais que valem como "sim" SÓ nesta chamada (o aceite de um orçamento: "aceito", "aceita",
+   * "topo"). Contam como afirmativas e como palavras permitidas; as recusas e ressalvas continuam
+   * valendo ("não aceito", "aceito, mas..." nunca são "sim"). Sem elas, tudo como sempre foi.
+   */
+  readonly palavrasExtras?: readonly string[];
 }
 
 /**
@@ -60,9 +66,13 @@ export function ehSimClaro(texto: string, opcoes: OpcoesSim = {}): boolean {
         : opcoes.tipo === "marcar"
           ? ["marca"]
           : [];
-  const permitidas = extra.length > 0 ? new Set([...PALAVRAS_DO_SIM, ...extra]) : PALAVRAS_DO_SIM;
+  const extras = (opcoes.palavrasExtras ?? []).flatMap((p) => palavrasDe(normalizarTexto(p)));
+  const permitidas =
+    extra.length > 0 || extras.length > 0
+      ? new Set([...PALAVRAS_DO_SIM, ...extra, ...extras])
+      : PALAVRAS_DO_SIM;
   if (!palavrasDe(n).every((p) => permitidas.has(p))) {
     return false;
   }
-  return TERMOS_AFIRMATIVOS.some((t) => contemTermo(n, t));
+  return TERMOS_AFIRMATIVOS.some((t) => contemTermo(n, t)) || extras.some((t) => contemTermo(n, t));
 }
