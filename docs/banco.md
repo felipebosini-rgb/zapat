@@ -521,6 +521,80 @@ Telefone de teste do simulador: `novoTelefoneDeTeste()` (prefixo `+99900`). `tes
 
 A migração só adiciona (coluna com valor padrão, tabelas novas, funções, triggers, constraints) e não exige tabela vazia; o bloco `down` é vazio, como nas demais. **Não reverter o código mantendo o esquema novo**, nem o contrário: o código antigo não conhece `origem = 'secretaria'` nem o trigger do ator da secretária.
 
+## Financeiro (fatia 2.5a)
+
+Migração `20261225000001_financeiro.sql`. Código: `src/dominio/dinheiro.ts` (soma, rateio, porcentagem em pontos-base, formatação), `src/dominio/financeiro.ts` (listas fechadas, categorias prontas, limites, `Solicitante`), `src/db/financeiro.ts` (lançar, receber atendimento, pagar conta, desfazer, balanço, atendimentos do dia) e `src/db/financeiro-cadastros.ts` (categorias do dono, contas fixas, contas avulsas, taxas). Só "banco e regras": rotas e telas são da 2.5b.
+
+### Tabelas (todas com RLS + FORCE, `app.exigir_ator()`, auditoria e chave estrangeira composta `(empresa_id, x_id)`)
+
+| Tabela | O que guarda | O app pode |
+| --- | --- | --- |
+| `lancamentos` | cada entrada e saída de dinheiro, em centavos inteiros (1 a 100.000.000) | só SELECT e INSERT (R14) |
+| `categorias_financeiras` | categorias criadas pelo dono (as prontas são chaves no código e no CHECK) | SELECT, INSERT, UPDATE de `nome` e `ativa` |
+| `contas_fixas` | molde da conta que se repete todo mês (nada é gravado antes do "Paguei") | SELECT, INSERT, UPDATE das colunas editáveis |
+| `contas_avulsas` | conta única a pagar, com descrição cifrada; a situação (aberta, atrasada, paga, cancelada) é derivada dos lançamentos | SELECT, INSERT, UPDATE de dados e `cancelada_em` |
+| `financeiro_config` | taxa do cartão de débito e de crédito em pontos-base (1,99 % = 199) | SELECT, INSERT, UPDATE das taxas |
+
+### Lançamento é só INSERT (R14)
+
+O trigger `lancamentos_3_imutavel` recusa UPDATE e DELETE (constraint `lancamento_imutavel`) até para o dono do banco; o app também nem tem o privilégio. Errou? **Desfazer** grava uma linha com `estorno_de` apontando o original. O trigger `lancamentos_2_inserir` copia tudo do original (tipo, valor, **data**, forma, categoria, vínculos, `vez`), então o estorno cai no mesmo dia e no mesmo grupo e o balanço soma original mais estorno igual a zero em todo recorte. O que o app informa no estorno é só o original e o motivo (cifrado). Regras do banco:
+
+- um original só é desfeito uma vez (`lancamentos_estorno_de_key`);
+- não se desfaz um desfazer (`lancamentos_estorno_de_original`);
+- a taxa do cartão não se desfaz sozinha (`lancamentos_taxa_com_a_entrada`); desfazer a entrada desfaz a taxa na mesma transação (trigger `lancamentos_estornar_taxa`, o serviço devolve `taxaEstornoId`).
+
+### Coluna `vez` e "um pagamento ativo"
+
+`vez` é calculada pelo trigger (quantos lançamentos não estorno o vínculo já teve, mais 1) e só existe para lançamento com vínculo (atendimento, conta fixa com mês, conta avulsa). Índices únicos parciais (`lancamentos_atendimento_vez_key`, `lancamentos_conta_fixa_vez_key`, `lancamentos_conta_avulsa_vez_key`) mais a checagem `lancamentos_vinculo_ativo` (23505) garantem **um só pagamento ativo** por atendimento, por conta fixa e mês e por conta avulsa, inclusive com dois cliques ao mesmo tempo. Desfazer libera: o pagamento seguinte é a vez 2. A conta avulsa é travada com `FOR SHARE` e o trigger `contas_avulsas_3_sem_pagamento` fecha a corrida entre pagar e cancelar (`contas_avulsas_paga`, `lancamentos_conta_indisponivel`).
+
+### Taxa do cartão
+
+Entrada em débito ou crédito com taxa configurada grava, na mesma transação, uma saída `taxa_cartao` ligada à entrada (`taxa_de`, `taxa_bp`). O banco confere o valor (`lancamentos_taxa_exata`): `(valor * bp + 5000) / 10000` em inteiro, a mesma conta de `pct` no TypeScript (arredonda a metade para cima). Taxa em branco, zero ou que arredonda a zero não grava nada. O lançamento antigo guarda a taxa que valia; mudar a configuração não mexe nele.
+
+### Mapa constraint para motivo (o serviço só olha `code` e `constraint`, nunca `.message`)
+
+| Constraint | Código | Motivo devolvido |
+| --- | --- | --- |
+| `lancamentos_vinculo_ativo`, `lancamentos_atendimento_vez_key` | 23505 | `ja_recebido` (atendimento) ou `ja_pago` (conta) |
+| `lancamentos_conta_fixa_vez_key`, `lancamentos_conta_avulsa_vez_key` | 23505 | `ja_pago` |
+| `lancamentos_conta_indisponivel` | 23514 | `conta_cancelada` |
+| `lancamentos_categoria_fk` | 23503 | `categoria` |
+| `lancamentos_agendamento_fk`, `lancamentos_conta_fixa_fk`, `lancamentos_conta_avulsa_fk` | 23503 | `nao_encontrado` |
+| `lancamentos_estorno_de_key` | 23505 | desfazer: `ja_desfeito` |
+| `lancamentos_estorno_de_original` | 23514 | desfazer: `e_um_desfazer` |
+| `lancamentos_taxa_com_a_entrada` | 23514 | desfazer: `desfaca_a_entrada` |
+| `lancamentos_estorno_de_fk` | 23503 | desfazer: `nao_encontrado` |
+| qualquer outra | | `ErroFinanceiro("erro_interno")` com a causa só em `cause` |
+
+### R15: o financeiro é do dono
+
+O banco não conhece o papel (ele não está no contexto da transação). A trava é o serviço: toda função recebe um `Solicitante` (`contaId`, `papel`, `empresaId`) e `exigirAcesso` lança `ErroFinanceiro("sem_acesso")` **antes** de qualquer consulta, cofre ou chamada ao simulador, para funcionário, administrador sem empresa em atuação e papel desconhecido (falha fechada). A 2.5b liga a rota e a guarda a esse serviço. Os atores de sistema (link público, secretária) são barrados no banco (`app.financeiro_ator_pessoa`): só conta de pessoa grava. Testes: `test/financeiro-papel.test.ts`.
+
+**Regra para quem escrever telas depois:** toda leitura de `public.auditoria` para funcionário precisa filtrar as cinco tabelas do financeiro, senão a auditoria vaza valores.
+
+### Cifra
+
+`lancamentos.descricao` (e o motivo do desfazer) e `contas_avulsas.descricao` são `bytea` cifrados (`CampoCifrado` novos; versão 1; 34 a 633 bytes nos lançamentos, 34 a 393 nas contas). Nomes de categoria e de conta fixa ficam em claro. O cofre é chamado **antes** de `comEmpresa`, cifra-se antes de abrir a transação e decifra-se depois de fechá-la; descrição que não decifra vira `ErroFinanceiro("dado_ilegivel")`.
+
+### Balanço
+
+Sempre calculado, nunca guardado. Regime de caixa: vale a `data` do lançamento (dia local da empresa, até 366 dias para trás e nunca no futuro); o mês é o do fuso da empresa. O estorno entra com sinal trocado no mesmo grupo do original. "Saiu" não inclui a retirada do dono (que aparece à parte e abate de "ficou"). Conta fixa paga no mês seguinte aparece como paga no mês da conta, com a data em que o dinheiro saiu. O saldo é somado em `bigint` e convertido com checagem de inteiro seguro.
+
+### Limites conhecidos
+
+- A R15 não é regra do banco (acima); o `app.ator_id` pode ser forjado por SQL arbitrário e o dono do banco pode desligar triggers ou dar TRUNCATE, como já aceito nas fatias 1.2b e 1.3a.
+- Atendimento recebido e depois remarcado: o agendamento novo tem outro id e poderia ser recebido de novo (raro; a 2.5b pode avisar).
+- Leitura do balanço: o agrupamento de lançamentos é uma só consulta, mas contas fixas e avulsas são consultas à parte (READ COMMITTED).
+- Atendimento do simulador aparece com o selo "teste" e **não** pode ser recebido (`agendamento_de_teste`).
+
+### Para testes
+
+`test/ajudantes/financeiro.ts` (`servicosDe`, `donoDe`, `manual`, `desfazendo`, `inserirLancamento`, `inserirEntradaComTaxa`, `lancamentosDe`, `somaLiquidaPorSql`, `semearCategoria`, `semearContaFixa`, `semearContaAvulsa`, `semearAtendimento`, `auditoriaDe`, `instrumentar`, `mesDe`). Arquivos: `test/financeiro-dinheiro.test.ts` (DN1 a DN8), `test/financeiro-banco.test.ts` (FB1 a FB14), `test/financeiro-servico.test.ts` e `test/financeiro-balanco.test.ts` (FS1 a FS15, R2, cifra), `test/financeiro-concorrencia.test.ts` (FC1 a FC5, pool de 8) e `test/financeiro-papel.test.ts` (FP1 a FP6).
+
+### Reversão
+
+A migração só adiciona (tabelas, funções, triggers). O bloco `down` é vazio, como nas demais. Não reverter o código mantendo o esquema novo: o código antigo não conhece os campos cifrados novos.
+
 ## Migrações
 
 [dbmate](https://github.com/amacneil/dbmate) (pacote npm `dbmate`), SQL puro em `db/migracoes/`, só para frente (o bloco `-- migrate:down` existe vazio porque o dbmate o exige). Cada arquivo roda numa transação. Comando: `pnpm db:migrate` (usa `DATABASE_URL_OWNER`). Em produção só por implantação versionada, nunca à mão (premissas, seção 5).
