@@ -1,8 +1,10 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { ATOR_SECRETARIA } from "../src/dominio/atores.ts";
 import { AVISO_AO_MODELO } from "../src/secretaria/guardas-saida.ts";
+import { TEXTO_RESPOSTA_NAO_ENVIADA } from "../src/secretaria/laco.ts";
 import type { MensagemModelo, PedidoModelo } from "../src/secretaria/modelo.ts";
 import { criarModeloAnthropic, montarPedidoAnthropic } from "../src/secretaria/modelo-anthropic.ts";
+import { MENSAGEM_FIXA } from "../src/secretaria/prompt.ts";
 import {
   type Ambiente,
   abrirAmbiente,
@@ -13,7 +15,13 @@ import {
 } from "./ajudantes/agenda.ts";
 import { criarFetchFalso, mensagemDaApi } from "./ajudantes/fetch-anthropic.ts";
 import { type MundoDoLaco, montarMundoDoLaco } from "./ajudantes/laco.ts";
-import { ferramenta, type Passo, texto, violacaoDeSystem } from "./ajudantes/modelo-falso.ts";
+import {
+  erroDoModelo,
+  ferramenta,
+  type Passo,
+  texto,
+  violacaoDeSystem,
+} from "./ajudantes/modelo-falso.ts";
 import {
   abrirConversa,
   mundoSecretaria,
@@ -282,6 +290,111 @@ describe("SIS3 laço: o aviso das guardas é uma mensagem de sistema (padrão)",
       JSON.stringify(antes),
     );
     expect(papeis((p1?.mensagens ?? []).slice(antes.length))).toEqual(["system"]);
+  });
+});
+
+describe("SIS6 laço: fechamento do aviso e caminhos de encerramento", () => {
+  it("recuperação (aviso por último, cliente sem resposta): fecha com o texto neutro, não com a mensagem fixa", async () => {
+    const w = await montar([texto("Oi!"), texto("Pronto.")]);
+    await w.enviar("bom dia");
+    const conversa = await w.conversa();
+    const vez = await s.conversas.pegarVez(w.m.empresa, conversa.id);
+    if (vez === null) {
+      throw new Error("sem vez");
+    }
+    await s.conversas.anexarHistorico(vez, "user", [{ type: "text", text: "pergunta" }]);
+    await s.conversas.anexarHistorico(vez, "system", [{ type: "text", text: "aviso" }]);
+    await s.conversas.soltarVez(vez);
+    await w.enviar("alô?");
+    const segunda = w.modelo.pedidos[1]?.mensagens ?? [];
+    expect(segunda.at(-3)?.papel).toBe("system");
+    expect(segunda.at(-2)).toEqual({
+      papel: "assistant",
+      blocos: [{ type: "text", text: TEXTO_RESPOSTA_NAO_ENVIADA }],
+    });
+    expect(TEXTO_RESPOSTA_NAO_ENVIADA).toBe("(resposta anterior não enviada)");
+    expect(JSON.stringify(segunda)).not.toContain(MENSAGEM_FIXA.informal);
+  });
+
+  it("fechamento normal (barrada duas vezes): a mensagem fixa entregue é a que fica no histórico", async () => {
+    const w = await montar([texto("Por R$ 40,00."), texto("Faço por R$ 45,00.")]);
+    await w.enviar("quanto é o corte?");
+    const conversa = await w.conversa();
+    const h = await s.conversas.lerHistorico(w.m.empresa, conversa.id);
+    expect(h.at(-1)?.blocos).toEqual([{ type: "text", text: MENSAGEM_FIXA.informal }]);
+    expect(JSON.stringify(h)).not.toContain(TEXTO_RESPOSTA_NAO_ENVIADA);
+    expect(w.saidas.map((x) => x.texto)).toEqual([MENSAGEM_FIXA.informal]);
+  });
+
+  it("barrada, ferramenta e barrada de novo: a mensagem fixa entregue entra como assistant e o histórico só cresce", async () => {
+    const w = await montar([
+      texto("Por R$ 40,00."),
+      ferramenta("ver_servicos"),
+      texto("Faço por R$ 45,00."),
+    ]);
+    const r = await w.enviar("quanto é o corte?");
+    expect(r).toMatchObject({ respostas: [MENSAGEM_FIXA.informal] });
+    const conversa = await w.conversa();
+    expect(conversa.estado).toBe("precisa_do_dono");
+    const h = await s.conversas.lerHistorico(w.m.empresa, conversa.id);
+    expect(h.map((x) => x.papel)).toEqual(["user", "system", "assistant", "user", "assistant"]);
+    expect(h.at(-1)?.blocos).toEqual([{ type: "text", text: MENSAGEM_FIXA.informal }]);
+    expect(
+      violacaoDeSystem(h.map((x) => ({ papel: x.papel, blocos: x.blocos as never }))),
+    ).toBeNull();
+    // Cada pedido ao modelo é prefixo do histórico gravado.
+    for (const p of w.modelo.pedidos) {
+      expect(JSON.stringify(p.mensagens)).toBe(
+        JSON.stringify(
+          h.slice(0, p.mensagens.length).map((x) => ({ papel: x.papel, blocos: x.blocos })),
+        ),
+      );
+    }
+  });
+
+  it("M7: erro do Haiku com o aviso system já no histórico sobe para o Sonnet com posição válida", async () => {
+    const w = await montar([
+      texto("Por R$ 40,00."),
+      erroDoModelo("indisponivel", 529),
+      texto("Custa R$ 50,00."),
+    ]);
+    const r = await w.enviar("quanto é o corte?");
+    expect(r).toMatchObject({ respostas: ["Custa R$ 50,00."] });
+    expect(w.modelo.pedidos).toHaveLength(3);
+    const [, haiku, sonnet] = w.modelo.pedidos;
+    expect(haiku?.modelo).toBe(w.config.modeloPadrao);
+    expect(sonnet?.modelo).toBe(w.config.modeloReforco);
+    expect(papeis(sonnet?.mensagens ?? [])).toEqual(["user", "system"]);
+    expect(violacaoDeSystem(sonnet?.mensagens ?? [])).toBeNull();
+    expect(sonnet?.mensagens).toEqual(haiku?.mensagens);
+    expect(JSON.stringify(sonnet?.mensagens)).not.toContain("40,00");
+  });
+
+  it("system pendente e várias mensagens coalescidas depois de liberarConversa: posição válida e neutro no lugar do aviso", async () => {
+    const w = await montar([texto("Oi!"), texto("Tudo certo.")]);
+    await w.enviar("bom dia");
+    const conversa = await w.conversa();
+    const vez = await s.conversas.pegarVez(w.m.empresa, conversa.id);
+    if (vez === null) {
+      throw new Error("sem vez");
+    }
+    await s.conversas.anexarHistorico(vez, "user", [{ type: "text", text: "pergunta" }]);
+    await s.conversas.anexarHistorico(vez, "system", [{ type: "text", text: "aviso" }]);
+    await s.conversas.chamarDono(vez, { motivo: "nao_sei_responder", resumo: null });
+    await s.conversas.soltarVez(vez);
+    expect(await s.conversas.liberarConversa(w.m.empresa, conversa.id, a.ator)).toBe(true);
+    await s.conversas.gravarMensagemCliente(w.m.empresa, conversa.id, "primeira", "ext-1");
+    await s.conversas.gravarMensagemCliente(w.m.empresa, conversa.id, "segunda", "ext-2");
+    const r = await w.enviar("terceira", { idExterno: "ext-3" });
+    expect(r).toMatchObject({ respostas: ["Tudo certo."] });
+    const pedido = w.modelo.pedidos[1]?.mensagens ?? [];
+    expect(violacaoDeSystem(pedido)).toBeNull();
+    expect(papeis(pedido).slice(-3)).toEqual(["system", "assistant", "user"]);
+    expect(textoDe(pedido.at(-2))).toBe(TEXTO_RESPOSTA_NAO_ENVIADA);
+    const ultima = JSON.stringify(pedido.at(-1));
+    for (const t of ["primeira", "segunda", "terceira"]) {
+      expect(ultima).toContain(t);
+    }
   });
 });
 

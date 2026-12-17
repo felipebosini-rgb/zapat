@@ -15,6 +15,7 @@
  * histórico, vai entre <mensagem_do_cliente> e </mensagem_do_cliente> com o mesmo tratamento.
  */
 import { createHash } from "node:crypto";
+import type { ConfigSecretaria, DadosDaEmpresaParaSecretaria } from "../db/secretaria-config.ts";
 import type { Tom } from "../dominio/secretaria.ts";
 import { DEFINICOES_FERRAMENTAS } from "./ferramentas.ts";
 import type { BlocoSistema } from "./modelo.ts";
@@ -129,6 +130,36 @@ export function montarParteDaEmpresa(d: DadosDaParteDaEmpresa): string {
 ${info === "" ? "(o responsável ainda não cadastrou informações adicionais)" : info}
 </informacoes_do_negocio>`;
 }
+
+/**
+ * A parte da empresa montada a partir do que o banco devolve (dados da empresa + configuração da
+ * secretária). Única para o laço e o simulador: o contexto congelado das duas portas é o mesmo.
+ * Exige a atendente já configurada (`nomeAtendente` não nulo); quem chama confere antes.
+ */
+export function montarContextoDaConversa(
+  dados: DadosDaEmpresaParaSecretaria,
+  config: ConfigSecretaria,
+  nomeAtendente: string,
+): string {
+  return montarParteDaEmpresa({
+    nomeNegocio: dados.nome,
+    nomeAtendente,
+    tom: config.tom,
+    endereco: dados.endereco,
+    fusoHorario: dados.fusoHorario,
+    antecedenciaMin: dados.antecedenciaMin,
+    informarPrecos: config.informarPrecos,
+    informacoesNegocio: config.informacoesNegocio,
+  });
+}
+
+/** A mensagem que o cliente recebe quando a secretária chama o dono (fixa, por tom). */
+export const MENSAGEM_FIXA: Readonly<Record<Tom, string>> = {
+  informal:
+    "Vou chamar o responsável para continuar com você, tá? Ele te responde por aqui em breve.",
+  formal:
+    "Vou chamar o responsável para dar continuidade ao seu atendimento. Ele responderá por aqui em breve.",
+};
 
 /** Hash curto da parte fixa e das ferramentas: o `versao_prompt` da conversa (plano 10.5). */
 export function calcularVersaoDoPrompt(): string {

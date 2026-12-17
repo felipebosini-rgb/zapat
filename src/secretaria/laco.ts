@@ -63,7 +63,8 @@ import {
 import {
   blocosDoCliente,
   linhaDeContexto,
-  montarParteDaEmpresa,
+  MENSAGEM_FIXA,
+  montarContextoDaConversa,
   montarSistema,
   VERSAO_DO_PROMPT,
 } from "./prompt.ts";
@@ -106,12 +107,14 @@ export interface OpcoesLaco {
 /** O turno inteiro desiste aos 150 s (menos que os 3 minutos da vez). */
 export const TURNO_MAX_MS = 150_000;
 
-const MENSAGEM_FIXA: Readonly<Record<Tom, string>> = {
-  informal:
-    "Vou chamar o responsável para continuar com você, tá? Ele te responde por aqui em breve.",
-  formal:
-    "Vou chamar o responsável para dar continuidade ao seu atendimento. Ele responderá por aqui em breve.",
-};
+export { MENSAGEM_FIXA };
+
+/**
+ * O que entra no histórico quando o turno anterior acabou com o aviso `system` por último e o
+ * cliente NÃO recebeu a mensagem fixa (queda do processo, vez perdida). Neutro: não afirma nada
+ * ao cliente nem ao modelo sobre o que foi dito.
+ */
+export const TEXTO_RESPOSTA_NAO_ENVIADA = "(resposta anterior não enviada)";
 
 const RESUMOS_DO_SISTEMA: Readonly<Record<string, string>> = {
   teto_custo: "A conversa atingiu o teto de custo; a secretária parou de responder.",
@@ -235,6 +238,8 @@ export function criarLaco(o: OpcoesLaco): Secretaria {
       chamadas: 0,
       ferramentas: 0,
     };
+    // Respostas barradas neste turno (cada uma deixa um aviso `system` no histórico).
+    let barradas = 0;
     const turno = { chamouDono: false, resumoDaProposta: null as string | null };
     const chamadasDeFerramenta: ChamadaDeFerramenta[] = [];
 
@@ -252,15 +257,14 @@ export function criarLaco(o: OpcoesLaco): Secretaria {
 
     // Um aviso `system` não pode ser seguido por `user` (a API pede `assistant` depois dele, ou
     // nada). Se o turno anterior acabou com o aviso por último (a segunda tentativa nem chegou, ou
-    // o processo caiu), fecha com a mensagem fixa que o cliente recebeu, antes de seguir.
-    const fecharAvisoPendente = async (): Promise<void> => {
+    // o processo caiu), fecha com um texto neutro: o cliente NÃO recebeu nada (a mensagem fixa só
+    // entra no histórico por `encerrarComDono`, que a entrega).
+    const fecharAvisoPendente = async (texto: string): Promise<void> => {
       if (mensagens.at(-1)?.papel === "system") {
-        await anexar("assistant", [
-          { type: "text", text: MENSAGEM_FIXA[await tomDaEmpresa(empresaId)] },
-        ]);
+        await anexar("assistant", [{ type: "text", text: texto }]);
       }
     };
-    await fecharAvisoPendente();
+    await fecharAvisoPendente(TEXTO_RESPOSTA_NAO_ENVIADA);
 
     const ultima = mensagens.at(-1);
     const reparos: BlocoOpaco[] =
@@ -317,7 +321,17 @@ export function criarLaco(o: OpcoesLaco): Secretaria {
           turno.chamouDono = true;
         }
       }
-      await entregar(MENSAGEM_FIXA[await tomDaEmpresa(empresaId)]);
+      const fixa = MENSAGEM_FIXA[await tomDaEmpresa(empresaId)];
+      await entregar(fixa);
+      // O cliente recebeu a mensagem fixa: se o turno barrou alguma resposta (há aviso `system` no
+      // histórico), ela entra como `assistant` (só cresce), salvo se o último item já é uma
+      // `assistant`; isso também fecha o aviso pendente. Sem aviso, o histórico fica como está.
+      if (
+        mensagens.at(-1)?.papel !== "assistant" &&
+        (barradas > 0 || mensagens.at(-1)?.papel === "system")
+      ) {
+        await anexar("assistant", [{ type: "text", text: fixa }]);
+      }
     };
 
     const subir = async (motivo: MotivoSubida): Promise<boolean> => {
@@ -604,7 +618,6 @@ export function criarLaco(o: OpcoesLaco): Secretaria {
     };
 
     // --- O laço de chamadas.
-    let barradas = 0;
     for (;;) {
       const obtida = await obterResposta();
       if (obtida.tipo === "encerrado") {
@@ -717,8 +730,8 @@ export function criarLaco(o: OpcoesLaco): Secretaria {
     }
 
     // --- Fim do turno. Todo caminho que sai com o aviso por último já avisou o cliente com a
-    // mensagem fixa (`encerrarComDono`): o histórico fecha com ela.
-    await fecharAvisoPendente();
+    // mensagem fixa (`encerrarComDono`, que a grava como `assistant`); isto é só rede de segurança.
+    await fecharAvisoPendente(TEXTO_RESPOSTA_NAO_ENVIADA);
     await conversas.marcarProcessadas(vez, idsPendentes);
     return { parar: turno.chamouDono };
   }
@@ -750,16 +763,7 @@ export function criarLaco(o: OpcoesLaco): Secretaria {
       telefone: m.telefone,
       ...(m.iniciadaPor === undefined ? {} : { iniciadaPor: m.iniciadaPor }),
       modeloInicial: modeloInicial(config),
-      contextoEmpresa: montarParteDaEmpresa({
-        nomeNegocio: dados.nome,
-        nomeAtendente: configEmpresa.nomeAtendente,
-        tom: configEmpresa.tom,
-        endereco: dados.endereco,
-        fusoHorario: dados.fusoHorario,
-        antecedenciaMin: dados.antecedenciaMin,
-        informarPrecos: configEmpresa.informarPrecos,
-        informacoesNegocio: configEmpresa.informacoesNegocio,
-      }),
+      contextoEmpresa: montarContextoDaConversa(dados, configEmpresa, configEmpresa.nomeAtendente),
       versaoPrompt: VERSAO_DO_PROMPT,
     });
     if (!aberta.ok) {

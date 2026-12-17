@@ -1,5 +1,6 @@
 import type { FastifyReply, FastifyRequest } from "fastify";
 import type { MotivoDono, Tom } from "../dominio/secretaria.ts";
+import { MENSAGEM_FIXA } from "../secretaria/prompt.ts";
 import { sessaoDaRequisicao } from "./guardas.ts";
 import type { HtmlSeguro } from "./html.ts";
 import { paginaErro, renderizarPagina } from "./layout.ts";
@@ -51,17 +52,8 @@ export const TEXTO_LGPD =
 
 export const TEXTO_DESLIGADA = "A secretária está desligada neste ambiente.";
 
-/**
- * A mensagem que o cliente recebe quando a secretária chama o dono (fixa, por tom). É uma CÓPIA do
- * texto de `MENSAGEM_FIXA` em `src/secretaria/laco.ts` (que não é exportado): o teste T1 confere
- * que os dois dizem a mesma coisa, então mudar um exige mudar o outro.
- */
-export const MENSAGEM_CHAMAR_DONO: Readonly<Record<Tom, string>> = {
-  informal:
-    "Vou chamar o responsável para continuar com você, tá? Ele te responde por aqui em breve.",
-  formal:
-    "Vou chamar o responsável para dar continuidade ao seu atendimento. Ele responderá por aqui em breve.",
-};
+/** A mensagem que o cliente recebe quando a secretária chama o dono (a mesma do laço). */
+export const MENSAGEM_CHAMAR_DONO: Readonly<Record<Tom, string>> = MENSAGEM_FIXA;
 
 export const EXEMPLO_DE_TOM: Readonly<Record<Tom, string>> = {
   informal: "Oi! Tudo bem? Posso te ajudar a marcar um horário?",

@@ -148,6 +148,23 @@ export function criarSecretariaPainel({
     }
   }
 
+  /** Dado ilegível num item não derruba a lista: o item mostra o texto no lugar. */
+  function decifrarOuTexto(
+    cifrador: NonNullable<Awaited<ReturnType<typeof cifradorDaEmpresa>>>,
+    campo: "avisos_dono.resumo" | "conversas.telefone",
+    valor: Buffer,
+    texto: string,
+  ): string {
+    try {
+      return decifrar(cifrador, campo, valor);
+    } catch (erro) {
+      if (erro instanceof ErroSecretariaPainel) {
+        return texto;
+      }
+      throw erro;
+    }
+  }
+
   return {
     async avisosPendentes(empresaId) {
       const cifrador = await cifradorDaEmpresa(empresaId);
@@ -184,11 +201,17 @@ export function criarSecretariaPainel({
         id: l.id,
         tipo: l.tipo,
         motivo: l.motivo,
-        resumo: l.resumo === null ? null : decifrar(cifrador, "avisos_dono.resumo", l.resumo),
+        resumo:
+          l.resumo === null
+            ? null
+            : decifrarOuTexto(cifrador, "avisos_dono.resumo", l.resumo, "resumo indisponível"),
         criadoEm: l.criado_em,
         conversaId: l.conversa_id,
         canal: l.canal,
-        telefone: l.telefone === null ? null : decifrar(cifrador, "conversas.telefone", l.telefone),
+        telefone:
+          l.telefone === null
+            ? null
+            : decifrarOuTexto(cifrador, "conversas.telefone", l.telefone, "telefone indisponível"),
         referenciaMes: l.referencia_mes,
       }));
     },

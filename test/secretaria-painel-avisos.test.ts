@@ -119,6 +119,37 @@ describe("T4 lista de avisos", () => {
     expect(r.body).not.toContain(`/painel/secretaria/testar/${conversa.id}`);
   });
 
+  it("resumo ou telefone ilegível não derruba a lista: o item mostra o aviso e os outros seguem", async () => {
+    const boa = await chamarODono(1, { resumo: "Resumo bom." });
+    const ruim = await chamarODono(2, { resumo: "Resumo que será adulterado." });
+    const zap = await chamarODono(5, { canal: "whatsapp", resumo: "Resumo do zap." });
+    await comoDonoAtor(w.db.dono, empA, ATOR_SECRETARIA, async (c) => {
+      // O trigger de transição não deixa mudar o aviso: suspende, adultera e religa (mesma
+      // transação). Último byte do resumo adulterado: a autenticação da cifra falha.
+      await c.query("ALTER TABLE public.avisos_dono DISABLE TRIGGER avisos_dono_1_transicao");
+      await c.query(
+        `UPDATE public.avisos_dono SET resumo = set_byte(resumo, length(resumo) - 1,
+                get_byte(resumo, length(resumo) - 1) # 1) WHERE conversa_id = $1`,
+        [ruim.id],
+      );
+      await c.query("ALTER TABLE public.avisos_dono ENABLE TRIGGER avisos_dono_1_transicao");
+      await c.query(
+        `UPDATE public.conversas SET telefone = set_byte(telefone, length(telefone) - 1,
+                get_byte(telefone, length(telefone) - 1) # 1) WHERE id = $1`,
+        [zap.id],
+      );
+    });
+    const s = await entrarComo(w, EMAIL_DONO_A);
+    const r = await obter(s, "/painel/secretaria/avisos");
+    expect(r.statusCode).toBe(200);
+    expect(r.body).toContain("Resumo bom.");
+    expect(r.body).toContain("resumo indisponível");
+    expect(r.body).toContain("telefone indisponível");
+    expect(r.body).toContain("Resumo do zap.");
+    expect(r.body).not.toContain("Resumo que será adulterado.");
+    expect(boa.id).not.toBe(ruim.id);
+  });
+
   it("não mostra aviso de outra empresa", async () => {
     await chamarODono(1, { resumo: "Segredo da empresa A." });
     const b = await entrarComo(w, EMAIL_DONO_B);

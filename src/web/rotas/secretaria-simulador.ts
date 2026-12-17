@@ -17,7 +17,7 @@ import {
   novoTelefoneDeTeste,
 } from "../../dominio/secretaria.ts";
 import { lerUuid } from "../../dominio/uuid.ts";
-import { montarParteDaEmpresa, VERSAO_DO_PROMPT } from "../../secretaria/prompt.ts";
+import { montarContextoDaConversa, VERSAO_DO_PROMPT } from "../../secretaria/prompt.ts";
 import { modeloInicial } from "../../secretaria/roteamento.ts";
 import { textoDoCorpo } from "../corpo.ts";
 import { avisoErro, avisoOk, botao, campoAreaTexto, formulario } from "../formularios.ts";
@@ -302,16 +302,7 @@ ${custo === null || conversa === null ? "" : blocoDeCusto(conversa, custo, fuso)
       telefone: novoTelefoneDeTeste(),
       iniciadaPor: sessao.contaId,
       modeloInicial: modeloInicial(req.server.painel.configSecretaria),
-      contextoEmpresa: montarParteDaEmpresa({
-        nomeNegocio: dados.nome,
-        nomeAtendente: config.nomeAtendente,
-        tom: config.tom,
-        endereco: dados.endereco,
-        fusoHorario: dados.fusoHorario,
-        antecedenciaMin: dados.antecedenciaMin,
-        informarPrecos: config.informarPrecos,
-        informacoesNegocio: config.informacoesNegocio,
-      }),
+      contextoEmpresa: montarContextoDaConversa(dados, config, config.nomeAtendente),
       versaoPrompt: VERSAO_DO_PROMPT,
     });
     if (!aberta.ok) {
