@@ -54,6 +54,7 @@ import {
   aplicarGuardas,
   type EntradaGuardas,
   textoMostraAProposta,
+  valoresCitados,
 } from "./guardas-saida.ts";
 import {
   type BlocoOpaco,
@@ -249,6 +250,14 @@ export async function entradaDasGuardas(a: {
     percentuaisLiberados: liberados.percentuais,
   };
 }
+
+/**
+ * A mensagem do valor que o dono entrega na conversa é gravada ANTES de o banco carimbar `enviado_em`
+ * (mesma transação: a mensagem leva a hora do início dela, o carimbo a hora da gravação do orçamento).
+ * A diferença é de milissegundos, ou de uma espera por trava; esta folga a cobre sem deixar passar uma
+ * mensagem anterior de verdade.
+ */
+const TOLERANCIA_DA_ENTREGA_MS = 30_000;
 
 /** Monta o laço. Nada aqui importa o SDK: só a porta do modelo. */
 export function criarLaco(o: OpcoesLaco): Secretaria {
@@ -497,26 +506,67 @@ export function criarLaco(o: OpcoesLaco): Secretaria {
       return pendentes.every((p) => ehSimClaro(p.texto, { tipo: proposta.tipo }));
     };
 
-    // R5 aplicada ao aceite de um orçamento: toda mensagem tratada agora veio DEPOIS do envio do
-    // valor (hora do banco) e é um "sim" claro, com "aceito", "aceita" e "topo" também valendo.
+    // R5 aplicada ao aceite de um orçamento (tão forte quanto a da proposta de horário). Todas valem:
+    //  1. a secretária MOSTROU o valor: uma mensagem dela NESTA conversa, depois do envio do valor
+    //     (hora do banco) e antes da resposta do cliente, com o valor do orçamento escrito em reais;
+    //  2. a resposta é a seguinte: as mensagens tratadas agora são as primeiras do cliente depois dela,
+    //     todas depois do envio, e nenhuma proposta de horário está aberta (o "sim" seria dela);
+    //  3. é um "sim" claro, com "aceito", "aceita" e "topo" também valendo;
+    //  4. um "sim" aceita no máximo um orçamento por turno.
+    let aceiteDoTurno = false;
     const conferirAceite = async (orcamento: OrcamentoDoCliente): Promise<boolean> => {
       const enviadoEm = orcamento.enviadoEm;
-      if (enviadoEm === null) {
+      const valor = orcamento.valorCentavos;
+      if (aceiteDoTurno || enviadoEm === null || valor === null || pendentes.length === 0) {
         return false;
       }
+      if (
+        !pendentes.every((p) => ehSimClaro(p.texto, { palavrasExtras: PALAVRAS_EXTRAS_DO_ACEITE }))
+      ) {
+        return false;
+      }
+      const primeira = Math.min(...seqsPendentes);
+      const transcricaoDaConversa = await conversas.transcricao(empresaId, conversaId);
       const horas = new Map(
-        (await conversas.transcricao(empresaId, conversaId))
-          .filter((m) => m.autor === "cliente")
-          .map((m) => [m.seq, m.criadaEm]),
+        transcricaoDaConversa.filter((m) => m.autor === "cliente").map((m) => [m.seq, m.criadaEm]),
       );
-      return pendentes.every((p) => {
-        const chegou = horas.get(p.seq);
-        return (
-          chegou !== undefined &&
-          chegou.getTime() > enviadoEm.getTime() &&
-          ehSimClaro(p.texto, { palavrasExtras: PALAVRAS_EXTRAS_DO_ACEITE })
-        );
-      });
+      const depoisDoEnvio = enviadoEm.getTime() - TOLERANCIA_DA_ENTREGA_MS;
+      if (
+        !pendentes.every((p) => {
+          const chegou = horas.get(p.seq);
+          return chegou !== undefined && chegou.getTime() > enviadoEm.getTime();
+        })
+      ) {
+        return false;
+      }
+      const mostrada = transcricaoDaConversa
+        .filter(
+          (m) =>
+            m.autor === "secretaria" &&
+            m.seq < primeira &&
+            m.criadaEm.getTime() >= depoisDoEnvio &&
+            valoresCitados(m.texto).includes(valor),
+        )
+        .at(-1);
+      if (mostrada === undefined) {
+        return false;
+      }
+      if (!seqsPendentes.every((s) => s > mostrada.seq)) {
+        return false;
+      }
+      if (
+        transcricaoDaConversa.some(
+          (m) => m.autor === "cliente" && m.seq > mostrada.seq && m.seq < primeira,
+        )
+      ) {
+        return false;
+      }
+      const aberta = await agenda.propostaAberta(ctx);
+      if (aberta !== null && aberta.expiraEm.getTime() > Date.now()) {
+        return false;
+      }
+      aceiteDoTurno = true;
+      return true;
     };
 
     const ambiente = {

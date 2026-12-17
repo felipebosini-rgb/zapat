@@ -404,8 +404,9 @@ export interface OrcamentosDoAmbiente {
    */
   readonly ligados: boolean;
   /**
-   * R5 aplicada ao aceite: a última mensagem do cliente veio DEPOIS do envio do valor
-   * (`enviadoEm`) e é um "sim" claro (`ehSimClaro` com `PALAVRAS_EXTRAS_DO_ACEITE`).
+   * R5 aplicada ao aceite: a secretária MOSTROU o valor depois do envio (mensagem dela nesta conversa
+   * com o valor em reais), as mensagens tratadas agora são as primeiras do cliente depois dela e são um
+   * "sim" claro (`ehSimClaro` com `PALAVRAS_EXTRAS_DO_ACEITE`), e um "sim" aceita um orçamento só por turno.
    */
   readonly conferirAceite: (orcamento: OrcamentoDoCliente) => Promise<boolean>;
 }
