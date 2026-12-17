@@ -50,8 +50,17 @@ export function ehSimClaro(texto: string, opcoes: OpcoesSim = {}): boolean {
     return false;
   }
   // Numa proposta de CANCELAR, "pode cancelar" é o sim: "cancelar" também é uma palavra permitida.
-  const permitidas =
-    opcoes.tipo === "cancelar" ? new Set([...PALAVRAS_DO_SIM, "cancelar"]) : PALAVRAS_DO_SIM;
+  // "remarcar" só vale numa proposta de remarcar e "marca" numa de marcar: "quero remarcar" numa
+  // proposta de cancelar não é sim.
+  const extra =
+    opcoes.tipo === "cancelar"
+      ? ["cancelar"]
+      : opcoes.tipo === "remarcar"
+        ? ["remarcar"]
+        : opcoes.tipo === "marcar"
+          ? ["marca"]
+          : [];
+  const permitidas = extra.length > 0 ? new Set([...PALAVRAS_DO_SIM, ...extra]) : PALAVRAS_DO_SIM;
   if (!palavrasDe(n).every((p) => permitidas.has(p))) {
     return false;
   }

@@ -281,8 +281,6 @@ export const TERMOS_CONECTORES = [
   "bem",
   "senhor",
   "senhora",
-  "marca",
-  "remarcar",
   "🙏",
   "😀",
   "😃",

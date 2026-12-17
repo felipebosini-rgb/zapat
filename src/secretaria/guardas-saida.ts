@@ -96,7 +96,7 @@ const CONTEXTO_DE_PRECO = new RegExp(
 );
 // A palavra imediatamente antes do número que mostra hora, dia ou ordem ("às 15", "dia 20").
 const PALAVRA_ANTES_QUE_NAO_E_PRECO =
-  /(?:^|\s)(?:dia|dias|as|das|pelas|hora|horas|mes|ano|numero|n|ha)\s+$/u;
+  /(?:^|\s)(?:dia|dias|as|das|pelas|hora|horas|mes|ano|numero|n|ha|pra|para|domingo|segunda|terca|quarta|quinta|sexta|sabado)\s+$/u;
 // O que vem logo depois do número e mostra que não é dinheiro: unidade de tempo, data, razão, telefone.
 const DEPOIS_QUE_NAO_E_PRECO =
   /^\s*(?:h(?![a-z])|hs(?![a-z])|hr(?![a-z])|hrs(?![a-z])|horas?(?![a-z])|min(?![a-z])|mins(?![a-z])|minutos?(?![a-z])|seg(?![a-z])|segundos?(?![a-z])|dias?(?![a-z])|semanas?(?![a-z])|mes(?![a-z])|meses(?![a-z])|anos?(?![a-z])|vezes(?![a-z])|x(?![a-z])|(?:horarios?|vagas?|opcoes|opcao|servicos?|profissionais|pessoas?|lugares?|clientes?|agendamentos?|sessoes|sessao|unidades?)(?![a-z])|%|:|\/|-\s*\d|de\s+(?:janeiro|fevereiro|marco|abril|maio|junho|julho|agosto|setembro|outubro|novembro|dezembro)(?![a-z]))/u;
@@ -287,7 +287,11 @@ function textoTemHora(normalizado: string, bruto: string, hh: string, mm: string
     formas.push(`${dois}h${mm}`, `${h}h${mm}`);
   }
   const minusculo = bruto.toLowerCase();
-  return formas.some((f) => minusculo.includes(f) || normalizado.includes(f));
+  // Borda: "9h" não pode casar dentro de "19h".
+  return formas.some((f) => {
+    const re = new RegExp(`(?<![\\d:])${f}(?![\\d])`, "u");
+    return re.test(minusculo) || re.test(normalizado);
+  });
 }
 
 /** O texto mostra a hora e o dia da proposta (todas as horas e dias do resumo canônico)? */
@@ -312,7 +316,10 @@ export function textoMostraAProposta(texto: string, resumo: string): boolean {
     const m = String(Number(mm));
     const formas = [`${d}/${m}`, `${dd.padStart(2, "0")}/${mm.padStart(2, "0")}`];
     const texto0 = texto.replaceAll(/\s+/g, "");
-    const mostraData = formas.some((f) => texto0.includes(f));
+    // Borda: "1/2" não pode casar dentro de "21/2" nem de "1/12".
+    const mostraData = formas.some((f) =>
+      new RegExp(`(?<![\\d/])${f}(?![\\d/])`, "u").test(texto0),
+    );
     const diaSemana = DIAS_SEMANA_NO_TEXTO.find((s) => contemTermo(resumoNormal, s));
     const mostraSemana = diaSemana !== undefined && normalizado.includes(diaSemana);
     if (!mostraData && !mostraSemana) {

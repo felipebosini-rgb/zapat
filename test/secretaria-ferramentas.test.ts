@@ -129,7 +129,12 @@ describe("P3 ferramentas: leitura (ver_servicos, ver_horarios, meus_agendamentos
     const r = await executarFerramenta(t.amb, "ver_servicos", {});
     const servicos = json(r).servicos as Array<{ preco: string }>;
     expect(servicos[0]?.preco).toBe("o estabelecimento informa");
-    expect(r.conteudo).not.toContain("50");
+    // Os uuids do conteúdo podem conter "50" por acaso: tirá-los antes de procurar o valor.
+    const semIds = r.conteudo.replaceAll(
+      /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g,
+      "",
+    );
+    expect(semIds).not.toContain("50");
   });
 
   it("ver_horarios devolve só horários livres, com a hora local, e some o que está ocupado", async () => {
