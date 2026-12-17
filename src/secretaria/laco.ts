@@ -60,7 +60,7 @@ import {
   modeloTemPreco,
 } from "./precos.ts";
 import {
-  blocoDoCliente,
+  blocosDoCliente,
   linhaDeContexto,
   montarParteDaEmpresa,
   montarSistema,
@@ -258,7 +258,9 @@ export function criarLaco(o: OpcoesLaco): Secretaria {
     const linha = linhaDeContexto(dados.agoraLocal, dados.fusoHorario);
     await anexar("user", [
       ...reparos,
-      ...pendentes.map((p): BlocoOpaco => ({ type: "text", text: blocoDoCliente(linha, p.texto) })),
+      ...pendentes.flatMap((p): BlocoOpaco[] =>
+        blocosDoCliente(linha, p.texto).map((text): BlocoOpaco => ({ type: "text", text })),
+      ),
     ]);
 
     // --- Contadores.
