@@ -164,9 +164,15 @@ export interface EstruturaDaMensagem {
   readonly criadaEm: Date;
 }
 
+/**
+ * O papel de uma mensagem do histórico. `system` é o aviso das guardas de saída (a API aceita
+ * `{role: "system"}` dentro de `messages` no Haiku 5.5 e no Sonnet 5.5).
+ */
+export type PapelHistorico = "user" | "assistant" | "system";
+
 export interface BlocoHistorico {
   readonly seq: number;
-  readonly papel: "user" | "assistant";
+  readonly papel: PapelHistorico;
   /** O JSON dos blocos de conteúdo, exatamente como foi anexado (nunca alterado). */
   readonly blocos: readonly unknown[];
 }
@@ -311,7 +317,7 @@ export interface SecretariaConversas {
   /** Acrescenta ao histórico (só cresce), com a vez. Devolve o `seq`. */
   anexarHistorico(
     vez: Vez,
-    papel: "user" | "assistant",
+    papel: PapelHistorico,
     blocos: readonly unknown[],
   ): Promise<{ readonly seq: number }>;
   /**
@@ -1020,7 +1026,7 @@ export function criarSecretariaConversas({
         async (tx) => {
           const { rows } = await tx.query<{
             seq: number;
-            papel: "user" | "assistant";
+            papel: PapelHistorico;
             blocos: Buffer;
           }>(
             `SELECT seq, papel, blocos FROM public.historico_modelo
@@ -1048,7 +1054,7 @@ export function criarSecretariaConversas({
 
     async anexarHistorico(vez, papel, blocos) {
       if (
-        (papel !== "user" && papel !== "assistant") ||
+        (papel !== "user" && papel !== "assistant" && papel !== "system") ||
         !Array.isArray(blocos) ||
         blocos.length === 0
       ) {

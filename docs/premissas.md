@@ -146,6 +146,8 @@ A etapa 1 do MVP (atende e agenda) foi quebrada em fatias de uma sessão cada. A
 
 Dependência externa: a fatia 1.4 precisa do Meta Business da Axiordos verificado.
 
+Nota (17/12/2026): a 1.5 foi dividida, e a 1.5a (secretária testada pelo simulador do painel) veio antes da 1.4. Ver seção 18.
+
 ## 8. Testes, implantação e desenvolvimento com IA
 
 **Testes**
@@ -368,3 +370,91 @@ Código: `src/web/rotas/link-marcacao.ts` (rotas), `src/web/link-pagina.ts` (pe�
 | Testes existentes | Além de `plataforma-catalogo` e `link-fronteira` (PR A), só ganharam itens novos: F4 (campo `dia` na lista de campos do corpo), `web-protecao` (PX1) e `web-limite-ip` (L2). Nenhuma asserção foi afrouxada | Lista fechada |
 | Fronteira da plataforma | `Executor`, `ErroPlataforma` e `ErroEmpresaInexistente` saíram para `src/db/erros-plataforma.ts` (que não importa nada do projeto; `plataforma.ts` reexporta). Assim o cofre e os clientes não importam mais `plataforma.ts`, e o F4 (nenhuma `plataforma.ts` no grafo da rota) vale inteiro, sem afrouxar | O plano pedia F4 estrito e, ao mesmo tempo, que a marcação usasse cofre e clientes |
 
+## 17. Roteamento de modelos (decidido em 16/12/2026)
+
+Base: seção "Trocar de modelo no meio da conversa" do briefing da 1.5a e quatro artigos enviados pelo Felipe em 16/12: (1) [OpenRouter](https://openrouter.ai/blog/tutorials/model-routing-for-support-bots-cheap-first-faq-handling/), (2) [Khimananda Oli](https://khimananda.com/blog/llm-model-routing-and-cascading-cut-cost-without-cutting-quality), (3) [Prompt20](https://blog.prompt20.com/posts/llm-routing-and-model-cascades-complete-guide/), (4) [Explore Agentic](https://www.exploreagentic.ai/insights/claude-haiku-vs-sonnet/). Preços e fatos da API são os verificados em dezembro de 2026, não os dos artigos.
+
+### 17.1 O conceito
+
+**Roteamento** é escolher o modelo *antes* de responder, olhando só a pergunta: uma chamada por mensagem. **Cascata** é deixar o modelo barato responder, conferir a resposta e, se ela não passar, refazer no modelo forte: a mensagem que sobe paga duas chamadas e demora mais. Os dois economizam pelo mesmo motivo: a maior parte das mensagens é simples ("que horas abre?") e o Haiku 5.5 custa 20 vezes menos que o Sonnet 5.5 (US$ 0,10/0,50 contra 2/10 por milhão de tokens).
+
+**O risco principal é o barato errar calado.** Uma resposta errada não gera erro técnico; ela só sai errada, e o painel de custos mostra economia enquanto a qualidade cai. No nosso caso, a diferença entre os modelos é de centavos por conversa, e um horário marcado errado custa um cliente ao dono. Por isso a economia nunca pode depender de o modelo acertar sozinho: quem garante a agenda é o backend.
+
+A proposta é um meio-termo: a conversa começa no barato e **sobe por sinais observados pelo backend**, sem gerar cada resposta duas vezes.
+
+### 17.2 Premissas propostas
+
+Origem: **Consenso** = várias fontes independentes; **Comercial** = fonte que vende roteamento ou plataforma; **Nossa/API** = decisão nossa ou fato da API.
+
+| # | Premissa | Motivo | Origem |
+| --- | --- | --- | --- |
+| M1 | Toda conversa começa no Haiku 5.5. | É 20 vezes mais barato e mais rápido; a maioria das mensagens é simples. | Consenso (barato primeiro) + Nossa/API (preço) |
+| M2 | A conversa sobe para o Sonnet 5.5 quando: o backend recusa 2 ferramentas seguidas; a mesma ferramenta é repetida com argumentos idênticos; passam 8 trocas sem resolver; o cliente repete a pergunta ou mostra irritação; o Haiku chama `pedir_reforco`. | São sinais de que o modelo está se enrolando. A fonte 4 relata que o Haiku se perde em conversas longas e aceita erro de ferramenta sem notar. | Nossa/API; gatilhos de repetição e de 8 trocas apoiados por fonte Comercial (4), sem dados mostrados |
+| M3 | `pedir_reforco` é sinal auxiliar, nunca o único. | A confiança que o modelo declara sobre si mesmo não é confiável até ser medida contra acertos reais. | Consenso (1, 3) |
+| M4 | Quem decide a subida é o backend, por regras determinísticas. Não há classificador por LLM na primeira versão. | Regras são baratas, explicáveis e não mudam sozinhas; um classificador exige dados rotulados que ainda não temos. | Consenso (1, 2, 3) |
+| M5 | Depois de subir, a conversa fica no Sonnet até o fim da janela de 24 h. Ela sobe no máximo uma vez e não desce sozinha. | O cache é por modelo: cada troca paga as instruções de novo (escrita a 1,25x). O vai-e-volta sai caro. | Nossa/API; apoiada pela fonte 3 |
+| M6 | Nenhuma ação que grava na agenda depende do modelo. As travas (R1, R3, R4, R5) são do backend e valem igual para qualquer modelo. | A verificação por programa é a única que pega o erro calado. Trocar de modelo não muda o que é permitido. | Consenso (1, 3, 4) + Nossa/API |
+| M7 | Erro técnico ou recusa de segurança do Haiku faz o backend tentar uma vez no Sonnet. Se falhar de novo, a ação final é sempre `chamar_dono`. | O Haiku 5.5 não tem troca automática no servidor. As fontes separam "queda por erro" de "subida por qualidade" e pedem uma ação final definida, para não haver laço. | Nossa/API + Consenso (1, 3) |
+| M8 | O teto é R$ 0,50 por conversa. Em R$ 0,40 o sistema registra alerta. Ao atingir o teto, a secretária chama o dono e para de responder sozinha naquela conversa; ela nunca some sem avisar. | Estourar o teto indica laço ou abuso, não conversa normal. Nenhum artigo trata de teto por conversa. | Nossa/API |
+| M9 | Cada chamada registra: modelo, tokens (entrada, saída, cache), custo em reais e motivo da subida. Cada conversa registra o desfecho (resolveu, chamou o dono). A taxa de subida é acompanhada. | Sem isso não se sabe se a economia é real nem se a qualidade caiu. Na subida, somam-se as duas chamadas. | Consenso (1, 2, 3, 4) |
+| M10 | Antes de decidir, a suíte de conversas compara só Haiku, só Sonnet e Haiku com subida, em acerto e custo. Em produção, uma amostra de conversas do Haiku é revisada periodicamente. A suíte roda de novo a cada troca de modelo ou de prompt, com a versão do modelo fixada em configuração. | A subida só se justifica onde transforma erro em acerto a custo aceitável. A amostra pega a queda silenciosa de qualidade. | Consenso (1, 2, 3) |
+| M11 | Não usamos cascata clássica (gerar duas vezes cada mensagem). Mede-se o tempo do turno inteiro, da mensagem do cliente até a resposta. | A cascata soma a ida e volta do barato a cada subida, o que pesa em conversa ao vivo. A espera de "digitação" absorve a subida ocasional. | Consenso (1, 2, 3) |
+| M12 | Ficam fora: outro provedor (ex.: Gemini), intermediários de roteamento e roteador treinado. A ferramenta *advisor* (beta, conselho cifrado e não auditável) e a troca de esforço (*effort*, beta, não perde o cache) entram só como experimento na suíte. | A premissa da seção 4 é a API da Anthropic. Menos peças, tudo auditável. | Nossa/API |
+
+### 17.3 Números dos artigos
+
+Nenhum número abaixo vem de atendimento por WhatsApp nem dos modelos atuais.
+
+| Número | Fonte | Base mostrada? |
+| --- | --- | --- |
+| 95 % da qualidade do modelo forte mandando só cerca de 14 % das perguntas a ele; economia de 85 %, 45 % e 35 % conforme o teste | Estudo acadêmico RouteLLM, citado por (2) e (3) | Sim, mas em testes de laboratório com modelos de 2024 |
+| "Até 98 %", "mais de 50 %" de economia; "até 40 %" menos chamadas ao forte | Estudos acadêmicos FrugalGPT, AutoMix e Hybrid LLM, citados por (3) | Sim, em testes de laboratório; "até" é o melhor caso |
+| 85 % do tráfego é simples | (2), consultor que vende o serviço | Não: suposição do exemplo |
+| 70 % das respostas do Haiku são aceitáveis; 33 a 35 % sobem | (3) | Não: suposição declarada; o autor manda trocar pela medida própria |
+| Haiku conclui 80 % das tarefas; Haiku primeiro custa 40 a 60 % menos que só Sonnet | (4), comercial | Não: um caso sem nome, sem dados; preços antigos |
+| 70 a 80 % das mensagens ficam no barato | Verboo (briefing), comercial | Não |
+| Nenhum percentual | (1), comercial | O artigo só diz que "pode reduzir" o custo |
+
+Conclusão: os nossos "80 % no Haiku" e "R$ 0,12 por conversa" são hipótese até a suíte medir (M10).
+
+### 17.4 Pontos em aberto para o Felipe
+
+1. **Aprovar Haiku 5.5 como padrão com subida para o Sonnet 5.5 (M1, M2, M5)?** Recomendado: sim, condicionado ao resultado da suíte. Se o Haiku errar demais, a alternativa é só Sonnet.
+2. **O que fazer ao atingir o teto (M8)?** Recomendado: chamar o dono, em vez de cortar o cliente ou descer de modelo.
+3. **Acrescentar o gatilho "mesma ferramenta repetida" e tratar `pedir_reforco` como auxiliar (M2, M3)?** Recomendado: sim.
+4. **Testar a troca de esforço como quarto modo na suíte (M12)?** Recomendado: sim, porque não perde o cache. O *advisor* fica para depois.
+
+### 17.5 Decisões do Felipe (16/12/2026, 22:12)
+
+1. Aprovado: Haiku 5.5 padrão com subida para o Sonnet 5.5 (M1, M2, M5), condicionado à suíte.
+2. Teto de R$ 0,50 por conversa: chamar o dono, sem cobrar a empresa (é custo interno da Axiordos). Cota do plano (R11), decidido em card: ao passar de 100 %, a secretária continua atendendo, o dono é avisado em 80 % e em 100 %, e o excedente fica registrado para a fatura seguinte (cobrança manual, já que a cobrança automática está fora da v1).
+3. Aprovado: gatilho "mesma ferramenta repetida" e `pedir_reforco` só auxiliar (M2, M3).
+4. Aprovado: troca de esforço como quarto modo na suíte (M12).
+
+## 18. Decisões da fatia 1.5a (secretária com simulador, 17/12/2026)
+
+A 1.5 foi dividida: a 1.5a (secretária conversando, testada pelo simulador do painel) veio antes da 1.4 (WhatsApp), que depende do Meta Business. Plano técnico aprovado pelo Felipe em 17/12/2026 com as 14 recomendações, entregue em 3 PRs: A banco e regras (PR 14), B cérebro (PR 15), C telas e suíte. Detalhes técnicos em `docs/banco.md`, seção "Secretária (fatia 1.5a)".
+
+| Tema | Decisão | Motivo |
+| --- | --- | --- |
+| Ordem | 1.5a antes da 1.4; a secretária recebe e devolve texto por uma porta de canal (`src/secretaria/canal.ts`) | A 1.4 depende do Meta Business; a 1.4 só liga o WhatsApp na porta |
+| Modelos | Haiku 5.5 padrão, sobe para o Sonnet 5.5 pelos gatilhos da seção 17 (M2), uma vez, até o fim da janela de 24 h | Seção 17 |
+| SDK | `@anthropic-ai/sdk` 1.22.0 fixo; só `modelo-anthropic.ts` importa o SDK | Fronteira única, auditável |
+| Quem grava | O backend é a trava: R1, R3, R4, R5 conferidas no banco e no código, nunca pelo modelo (M6) | O modelo erra calado |
+| Confirmação (R5) | Resumo com hora e dia, "sim" claro na mensagem seguinte, proposta vale 15 min; vale para marcar, remarcar e cancelar | Pergunta 6 e 12 |
+| Limite por telefone | Até 4 agendamentos futuros pela secretária; acima, chama o dono | Pergunta 11 |
+| Orçamento e desconto | Não faz; chama o dono | R4 e D5 |
+| Chamar o dono (R8 parcial) | Conversa fica "precisa do dono" e calada até o dono liberar; a caixa de conversas fica para depois | Pergunta 5 |
+| R7 | Fixa no prompt e na guarda de saída; o dono não desliga | Premissa R7 |
+| Agendamentos do simulador | Reais, com selo "teste"; telefone fictício `+99900...` | Pergunta 4 |
+| Histórico ao modelo | Conversa inteira da janela de 24 h, limite de 40 mensagens do cliente; histórico só cresce | Pergunta 7 (cache e raciocínio preservado) |
+| Aviso das guardas | Vai como mensagem `system` no meio da conversa (aprovado pelo Felipe em 17/12). A resposta barrada não entra no histórico; o turno que termina com o aviso por último fecha com a mensagem entregue ao cliente (ou com "(resposta anterior não enviada)" se nada foi entregue) | Regra da API: `system` só depois de `user`; a mensagem de sistema é o canal do operador, que o cliente não forja |
+| LGPD no simulador | Aviso fixo: "As mensagens deste teste são enviadas ao Claude, da Anthropic, nos Estados Unidos, para gerar as respostas. Não escreva dados reais de clientes." | Pergunta 8 |
+| Limite do simulador | 100 mensagens de teste por empresa por dia, mais o teto de R$ 0,50 por conversa; não conta na cota do plano | Pergunta 9 |
+| Cota do plano (R11) | Mecanismo pronto (contagem, avisos de 80 % e 100 %, excedente); a tela da cota vem na 1.6 | Pergunta 10 |
+| Recusa do Sonnet | Fallback do servidor só no Sonnet; recusa de novo chama o dono | Pergunta 13 |
+| Custo | Nano-dólar e microcentavo, sempre inteiros (R13); em reais com 4 casas só para o administrador atuando; o dono recebe 404 nas telas de custo | Pergunta 14 |
+| Telas | Configuração (nome, tom, preços, informações do negócio), simulador, avisos, contagem no início do painel, selo "pela secretária" na agenda; só dono ou administrador atuando (funcionário 403) | Plano, seção 12 |
+| Suíte real | `pnpm secretaria:suite`, 22 roteiros, modos `so_haiku`, `so_sonnet`, `haiku_com_subida`; flags `--esforco` e `--aviso` para comparar esforço e aviso; nunca roda no CI | M10 |
+| Pendente | Modo `haiku_esforco` (troca de esforço por mensagem, aprovado em 17.5 item 4) ainda não implementado: entra depois da primeira medição real | O PR C mede primeiro com esforço fixo por conversa |
+| Testes existentes alterados | PR B: o teste de fronteira do PR A (aprovado). PR C: 3 testes que afirmavam que `system` era papel inválido passaram a usar `tool` como inválido e o aviso como `system` (consequência direta da decisão aprovada) | Lista fechada |

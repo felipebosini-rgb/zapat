@@ -82,6 +82,8 @@ export interface OpcoesSecretaria {
   readonly log?: LogSecretaria;
   /** Relógio do turno em milissegundos (testes injetam). */
   readonly relogio?: () => number;
+  /** Como o aviso das guardas volta ao modelo (padrão `system`; `user` só para a suíte comparar). */
+  readonly avisoDasGuardas?: "system" | "user";
 }
 
 const SEM_LOG: LogSecretaria = { info: () => {}, warn: () => {}, error: () => {} };
@@ -106,6 +108,7 @@ export function criarSecretaria(opcoes: OpcoesSecretaria): Secretaria {
     configEmpresa,
     log: opcoes.log ?? SEM_LOG,
     agora: opcoes.relogio ?? Date.now,
+    ...(opcoes.avisoDasGuardas === undefined ? {} : { avisoDasGuardas: opcoes.avisoDasGuardas }),
   });
 }
 

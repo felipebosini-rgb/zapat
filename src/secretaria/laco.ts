@@ -48,6 +48,7 @@ import {
   ErroModelo,
   type MensagemModelo,
   type ModeloConversa,
+  type PapelMensagem,
   type PedidoModelo,
   type RespostaModelo,
   USO_ZERO,
@@ -62,7 +63,8 @@ import {
 import {
   blocosDoCliente,
   linhaDeContexto,
-  montarParteDaEmpresa,
+  MENSAGEM_FIXA,
+  montarContextoDaConversa,
   montarSistema,
   VERSAO_DO_PROMPT,
 } from "./prompt.ts";
@@ -93,17 +95,26 @@ export interface OpcoesLaco {
   readonly log: LogSecretaria;
   /** Milissegundos desde qualquer origem fixa (o turno desiste aos 150 s). */
   readonly agora: () => number;
+  /**
+   * Como o aviso das guardas volta ao modelo. `system` (padrão): mensagem `{role: "system"}` logo
+   * depois da última mensagem `user`, SEM a resposta barrada no histórico. `user`: o comportamento
+   * do PR B (a resposta barrada fica no histórico e o aviso vai como `user` com o prefixo "[aviso
+   * do sistema]"); existe só para a suíte comparar os dois.
+   */
+  readonly avisoDasGuardas?: "system" | "user";
 }
 
 /** O turno inteiro desiste aos 150 s (menos que os 3 minutos da vez). */
 export const TURNO_MAX_MS = 150_000;
 
-const MENSAGEM_FIXA: Readonly<Record<Tom, string>> = {
-  informal:
-    "Vou chamar o responsável para continuar com você, tá? Ele te responde por aqui em breve.",
-  formal:
-    "Vou chamar o responsável para dar continuidade ao seu atendimento. Ele responderá por aqui em breve.",
-};
+export { MENSAGEM_FIXA };
+
+/**
+ * O que entra no histórico quando o turno anterior acabou com o aviso `system` por último e o
+ * cliente NÃO recebeu a mensagem fixa (queda do processo, vez perdida). Neutro: não afirma nada
+ * ao cliente nem ao modelo sobre o que foi dito.
+ */
+export const TEXTO_RESPOSTA_NAO_ENVIADA = "(resposta anterior não enviada)";
 
 const RESUMOS_DO_SISTEMA: Readonly<Record<string, string>> = {
   teto_custo: "A conversa atingiu o teto de custo; a secretária parou de responder.",
@@ -227,6 +238,8 @@ export function criarLaco(o: OpcoesLaco): Secretaria {
       chamadas: 0,
       ferramentas: 0,
     };
+    // Respostas barradas neste turno (cada uma deixa um aviso `system` no histórico).
+    let barradas = 0;
     const turno = { chamouDono: false, resumoDaProposta: null as string | null };
     const chamadasDeFerramenta: ChamadaDeFerramenta[] = [];
 
@@ -237,10 +250,21 @@ export function criarLaco(o: OpcoesLaco): Secretaria {
       blocos: h.blocos as BlocoOpaco[],
     }));
 
-    const anexar = async (papel: "user" | "assistant", blocos: readonly BlocoOpaco[]) => {
+    const anexar = async (papel: PapelMensagem, blocos: readonly BlocoOpaco[]) => {
       await conversas.anexarHistorico(vez, papel, blocos);
       mensagens.push({ papel, blocos });
     };
+
+    // Um aviso `system` não pode ser seguido por `user` (a API pede `assistant` depois dele, ou
+    // nada). Se o turno anterior acabou com o aviso por último (a segunda tentativa nem chegou, ou
+    // o processo caiu), fecha com um texto neutro: o cliente NÃO recebeu nada (a mensagem fixa só
+    // entra no histórico por `encerrarComDono`, que a entrega).
+    const fecharAvisoPendente = async (texto: string): Promise<void> => {
+      if (mensagens.at(-1)?.papel === "system") {
+        await anexar("assistant", [{ type: "text", text: texto }]);
+      }
+    };
+    await fecharAvisoPendente(TEXTO_RESPOSTA_NAO_ENVIADA);
 
     const ultima = mensagens.at(-1);
     const reparos: BlocoOpaco[] =
@@ -297,7 +321,17 @@ export function criarLaco(o: OpcoesLaco): Secretaria {
           turno.chamouDono = true;
         }
       }
-      await entregar(MENSAGEM_FIXA[await tomDaEmpresa(empresaId)]);
+      const fixa = MENSAGEM_FIXA[await tomDaEmpresa(empresaId)];
+      await entregar(fixa);
+      // O cliente recebeu a mensagem fixa: se o turno barrou alguma resposta (há aviso `system` no
+      // histórico), ela entra como `assistant` (só cresce), salvo se o último item já é uma
+      // `assistant`; isso também fecha o aviso pendente. Sem aviso, o histórico fica como está.
+      if (
+        mensagens.at(-1)?.papel !== "assistant" &&
+        (barradas > 0 || mensagens.at(-1)?.papel === "system")
+      ) {
+        await anexar("assistant", [{ type: "text", text: fixa }]);
+      }
     };
 
     const subir = async (motivo: MotivoSubida): Promise<boolean> => {
@@ -584,16 +618,15 @@ export function criarLaco(o: OpcoesLaco): Secretaria {
     };
 
     // --- O laço de chamadas.
-    let barradas = 0;
     for (;;) {
       const obtida = await obterResposta();
       if (obtida.tipo === "encerrado") {
         break;
       }
       const { resposta } = obtida;
-      await anexar("assistant", resposta.blocos);
 
       if (resposta.paradaPor === "tool_use") {
+        await anexar("assistant", resposta.blocos);
         const usos = usosDeFerramenta(resposta.blocos);
         const resultados: BlocoOpaco[] = [];
         let estouro = false;
@@ -653,9 +686,13 @@ export function criarLaco(o: OpcoesLaco): Secretaria {
       }
 
       // end_turn: guardas de saída, gravação e entrega.
+      // A resposta só entra no histórico depois das guardas: a barrada NÃO fica nele (o aviso
+      // `system` não pode seguir uma `assistant`) e o histórico continua só crescendo.
+      const avisoComoSystem = (o.avisoDasGuardas ?? "system") === "system";
       const texto = textoDosBlocos(resposta.blocos);
       if (texto === "") {
         // Só possível depois de chamar o dono: o cliente ainda precisa ouvir algo.
+        await anexar("assistant", resposta.blocos);
         await entregar(MENSAGEM_FIXA[await tomDaEmpresa(empresaId)]);
         break;
       }
@@ -668,8 +705,12 @@ export function criarLaco(o: OpcoesLaco): Secretaria {
         resumoDaProposta: turno.resumoDaProposta,
       });
       if (guardas.ok) {
+        await anexar("assistant", resposta.blocos);
         await entregar(guardas.texto);
         break;
+      }
+      if (!avisoComoSystem) {
+        await anexar("assistant", resposta.blocos);
       }
       barradas += 1;
       o.log.warn(
@@ -680,12 +721,17 @@ export function criarLaco(o: OpcoesLaco): Secretaria {
         await encerrarComDono("nao_sei_responder", "guarda");
         break;
       }
-      await anexar("user", [
-        { type: "text", text: `[aviso do sistema] ${AVISO_AO_MODELO[guardas.motivo]}` },
-      ]);
+      const aviso = AVISO_AO_MODELO[guardas.motivo];
+      if (avisoComoSystem) {
+        await anexar("system", [{ type: "text", text: aviso }]);
+      } else {
+        await anexar("user", [{ type: "text", text: `[aviso do sistema] ${aviso}` }]);
+      }
     }
 
-    // --- Fim do turno.
+    // --- Fim do turno. Todo caminho que sai com o aviso por último já avisou o cliente com a
+    // mensagem fixa (`encerrarComDono`, que a grava como `assistant`); isto é só rede de segurança.
+    await fecharAvisoPendente(TEXTO_RESPOSTA_NAO_ENVIADA);
     await conversas.marcarProcessadas(vez, idsPendentes);
     return { parar: turno.chamouDono };
   }
@@ -717,16 +763,7 @@ export function criarLaco(o: OpcoesLaco): Secretaria {
       telefone: m.telefone,
       ...(m.iniciadaPor === undefined ? {} : { iniciadaPor: m.iniciadaPor }),
       modeloInicial: modeloInicial(config),
-      contextoEmpresa: montarParteDaEmpresa({
-        nomeNegocio: dados.nome,
-        nomeAtendente: configEmpresa.nomeAtendente,
-        tom: configEmpresa.tom,
-        endereco: dados.endereco,
-        fusoHorario: dados.fusoHorario,
-        antecedenciaMin: dados.antecedenciaMin,
-        informarPrecos: configEmpresa.informarPrecos,
-        informacoesNegocio: configEmpresa.informacoesNegocio,
-      }),
+      contextoEmpresa: montarContextoDaConversa(dados, configEmpresa, configEmpresa.nomeAtendente),
       versaoPrompt: VERSAO_DO_PROMPT,
     });
     if (!aberta.ok) {

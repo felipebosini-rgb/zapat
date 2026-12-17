@@ -1,6 +1,7 @@
-import type { ConfigPainel } from "../config.ts";
+import type { ConfigAmbienteSecretaria, ConfigPainel } from "../config.ts";
 import type { Plataforma } from "../db/plataforma.ts";
 import type { EnviadorEmail } from "../email/enviador.ts";
+import type { Secretaria } from "../secretaria/canal.ts";
 import type { BuscarSessao } from "./sessao.ts";
 
 /** O que as rotas precisam do mundo de fora. Injetado em criarServidor, acessível por `app.painel`. */
@@ -10,6 +11,14 @@ export interface ContextoPainel {
   readonly buscarSessao: BuscarSessao;
   /** Acesso ao schema `plataforma` (login, sessão, redefinição, administração). */
   readonly plataforma: Plataforma;
+  /**
+   * A secretária pronta (porta de canal). `null` = desligada neste ambiente (sem
+   * `ANTHROPIC_API_KEY`): o simulador mostra "A secretária está desligada neste ambiente." e nada
+   * chama o modelo. Os testes injetam uma com o modelo falso.
+   */
+  readonly secretaria: Secretaria | null;
+  /** Configuração da secretária (modelo inicial, limite diário do simulador...), só para ler. */
+  readonly configSecretaria: ConfigAmbienteSecretaria;
   /**
    * Tarefas que rodam DEPOIS de a resposta HTTP sair (ex.: pedido de redefinição e envio do e-mail,
    * para o tempo da resposta não revelar se o e-mail existe). Os testes aguardam por

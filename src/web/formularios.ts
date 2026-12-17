@@ -47,6 +47,8 @@ export interface OpcoesAreaTexto {
   readonly ajuda?: string;
   readonly obrigatorio?: boolean;
   readonly maximo?: number;
+  /** Altura em linhas (atributo rows). Padrão: 3. */
+  readonly linhas?: number;
 }
 
 /** Campo de texto de várias linhas (textarea) com rótulo, ajuda e erro acessíveis. */
@@ -55,7 +57,7 @@ export function campoAreaTexto(op: OpcoesAreaTexto): HtmlSeguro {
   const idAjuda = `ajuda-${op.nome}`;
   const descricao = [op.erro ? idErro : "", op.ajuda ? idAjuda : ""].filter(Boolean).join(" ");
   return html`<label class="ax-campo"><span>${op.rotulo}</span>
-<textarea name="${op.nome}" rows="3"${op.maximo ? html` maxlength="${op.maximo}"` : ""}${op.obrigatorio ? html` required` : ""}${op.erro ? html` aria-invalid="true"` : ""}${descricao ? html` aria-describedby="${descricao}"` : ""}>${op.valor ?? ""}</textarea>
+<textarea name="${op.nome}" rows="${op.linhas ?? 3}"${op.maximo ? html` maxlength="${op.maximo}"` : ""}${op.obrigatorio ? html` required` : ""}${op.erro ? html` aria-invalid="true"` : ""}${descricao ? html` aria-describedby="${descricao}"` : ""}>${op.valor ?? ""}</textarea>
 ${op.ajuda ? html`<span class="pn-ajuda" id="${idAjuda}">${op.ajuda}</span>` : ""}
 ${op.erro ? html`<span class="pn-erro-campo" id="${idErro}">${op.erro}</span>` : ""}
 </label>`;
