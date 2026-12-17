@@ -47,6 +47,9 @@ async function main(): Promise<number> {
     }
     throw erro;
   }
+  // Cópia de antes da troca: a trava do preparo compara as URLs de teste com as de verdade, e depois
+  // da troca abaixo elas seriam iguais (a suíte recusava rodar).
+  const envOriginal = { ...process.env };
   // Tudo o que a aplicação lê (pool, cofre) passa a apontar para o banco de testes.
   process.env.DATABASE_URL_APP = process.env.DATABASE_URL_APP_TESTE ?? "";
   process.env.DATABASE_URL_OWNER = process.env.DATABASE_URL_OWNER_TESTE ?? "";
@@ -54,7 +57,7 @@ async function main(): Promise<number> {
   process.env.CHAVE_MESTRA ||= randomBytes(32).toString("base64");
 
   process.stdout.write(`Preparando o banco de testes "${banco}" (zerado e migrado do zero)...\n`);
-  await prepararBancoDaSuite(process.env);
+  await prepararBancoDaSuite(envOriginal);
 
   const { criarModeloAnthropic } = await import("../src/secretaria/modelo-anthropic.ts");
   const { abrirAmbiente, fecharAmbiente } = await import("../test/ajudantes/agenda.ts");
