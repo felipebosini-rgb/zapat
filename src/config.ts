@@ -389,6 +389,20 @@ export function lerConfigSecretaria(env: Ambiente = process.env): ConfigAmbiente
 }
 
 /**
+ * A pasta das fotos de orçamento (fatia 2.1a). `FOTOS_DIR` define; sem ela, fora de produção vale
+ * `./dados/fotos` (pasta ignorada pelo git) e, em produção (AMBIENTE=producao), `null`: não há
+ * armazenamento configurado e a foto é recusada com mensagem clara (o Object Storage entra na 1.6,
+ * atrás da mesma porta). As fotos já vão cifradas para lá.
+ */
+export function lerFotosDir(env: Ambiente = process.env): string | null {
+  const v = env.FOTOS_DIR?.trim();
+  if (v) {
+    return v;
+  }
+  return env.AMBIENTE?.trim() === "producao" ? null : "./dados/fotos";
+}
+
+/**
  * A chave da API da Anthropic, lida à parte (como a CHAVE_MESTRA). Ausente ou vazia: `null` e a
  * secretária fica desligada (o resto do sistema sobe). Nunca é registrada nem devolvida em erro.
  */

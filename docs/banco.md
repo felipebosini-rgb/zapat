@@ -599,7 +599,7 @@ A migração só adiciona (tabelas, funções, triggers). O bloco `down` é vazi
 
 ### Financeiro, telas do dia a dia (fatia 2.5b-1)
 
-Migração `20261226000001_financeiro_pedido.sql` (só acrescenta). Código novo ou alterado: `src/db/financeiro.ts` (ajustes e motivos), `src/db/financeiro-dia.ts`, `src/dominio/financeiro.ts` (`somarMeses`), `src/web/guarda-financeiro.ts` e `src/web/financeiro-comum.ts` (peças das telas), `src/web/rotas/financeiro*.ts` (as 15 rotas). Decisões e regras de negócio: `docs/premissas.md`, seção 20.
+Migração `20261227000001_financeiro_pedido.sql` (só acrescenta). Código novo ou alterado: `src/db/financeiro.ts` (ajustes e motivos), `src/db/financeiro-dia.ts`, `src/dominio/financeiro.ts` (`somarMeses`), `src/web/guarda-financeiro.ts` e `src/web/financeiro-comum.ts` (peças das telas), `src/web/rotas/financeiro*.ts` (as 15 rotas). Decisões e regras de negócio: `docs/premissas.md`, seção 20.
 
 **Coluna `pedido` e índice único.** `lancamentos.pedido` (uuid, anulável) guarda o número único que cada formulário de "Entrou dinheiro" e "Saiu dinheiro" leva. O CHECK `lancamentos_pedido_so_manual` só aceita `pedido` em lançamento manual que não seja estorno; o índice único parcial `lancamentos_pedido_key (empresa_id, pedido) WHERE pedido IS NOT NULL` recusa o segundo toque (23505). O serviço devolve `ja_lancado` (a tela mostra "foi guardado uma vez só"); um `pedido` que não é UUID devolve o motivo `pedido`; sem `pedido` (campo opcional no serviço) não há proteção contra toque duplo, e a tela sempre o envia. O estorno não copia o `pedido`. Não muda nenhum privilégio: o `GRANT SELECT, INSERT` da tabela já cobre a coluna, e a tabela segue sem UPDATE. O código antigo continua valendo (deixa a coluna nula).
 
@@ -631,6 +631,73 @@ Também viram aviso calmo, não erro (303 com aviso informativo): `ja_recebido`,
 **Para testes.** `test/ajudantes/financeiro-web.ts` (`abrirAmbienteFinanceiroWeb`, `recomecarFinanceiroWeb`, `fecharAmbienteFinanceiroWeb`, `textoVisivel`, `valorDoCampo`, `opcaoMarcada`, `avisosDe`, `palavraProibidaEm`). Arquivos: `test/financeiro-servico-limites.test.ts` (FL1 a FL7), `test/financeiro-guarda.test.ts` (G1 a G7), `test/financeiro-painel-{inicio,receber,lancar,pagar,mes,resultado}.test.ts` e `test/financeiro-textos.test.ts` (funções puras e a varredura de palavras proibidas, `<script` e `style="` em todas as telas, com banco).
 
 **Reversão.** Sem conversão de dados. Reverter o código deixa a coluna e o índice (anuláveis, inofensivos, ignorados pelo código anterior); os ajustes do Paguei e do Recebido voltam ao comportamento da 2.5a.
+
+## Orçamentos (fatia 2.1a)
+
+Migração `db/migracoes/20261226000001_orcamentos.sql` (depois do financeiro). Só acrescenta; nada é apagado nem renomeado. A secretária pode pedir orçamento de serviço "a partir de" ou "sob orçamento", dar desconto pela regra do dono e marcar horário com o valor de um orçamento aceito; o dono aprova, não orça ou cancela pelo painel.
+
+### Tabelas e privilégios (todas com RLS + FORCE, `app.exigir_ator()` e chave estrangeira composta `(empresa_id, x_id)`)
+
+| Tabela | O app tem | Observação |
+|---|---|---|
+| `regras_orcamento` (uma linha por empresa) | `SELECT`, `INSERT`, `UPDATE` em `desconto_maximo_pct`, `limite_dono_centavos`, `validade_dias` | sem linha = padrão (0 %, sem limite, 7 dias); a secretária nunca grava (`secretaria_config_ator`); auditada |
+| `orcamentos` | `SELECT`, `INSERT`, `UPDATE` só nas 11 colunas de estado, valor, validade, envio, aprovação, entrega, resposta e cancelamento | nunca `DELETE` (nem para o dono do banco: o trigger recusa); linha inteira auditada |
+| `fotos_orcamento` | `SELECT`, `INSERT`, `UPDATE (orcamento_id)` | só liga a um orçamento, uma vez; sem `DELETE`; sem auditoria (volume) |
+
+Colunas novas: `servicos.tipo_preco` (`fixo` por padrão, `a_partir_de`, `sob_orcamento`), `servicos.desconto_maximo_pct` (nulo = usa o da empresa), `servicos.perguntas_orcamento` (até 5, em claro: é texto do negócio); `conversas.orcamentos_ligados` (congelado na abertura, sem `UPDATE` para o app); `propostas_agendamento.orcamento_id` (só em `marcar`, definido na criação, imutável); `avisos_dono.orcamento_id`.
+
+### Transições (`app.orcamentos_transicao`, SECURITY INVOKER, `search_path = pg_catalog`)
+
+Quem faz é sempre o ator da sessão: o link (`...0001`) nunca; a secretária (`...0002`); "pessoa" é qualquer outro (o dono ou o administrador atuando, sempre por si).
+
+| De | Para | Quem | Recusa |
+|---|---|---|---|
+| (nasce) | `esperando_dono` | secretária | pessoa e link: `42501` |
+| (nasce) | `enviado` | secretária, só desconto dentro da regra (o banco confere de novo: serviço ativo, fixo, mesmo preço, percentual até o máximo efetivo, valor até o limite, validade no futuro) | `23514 desconto_fora_da_regra` |
+| `esperando_dono` | `enviado` | só pessoa, com `aprovado_por` = ela mesma | secretária `42501 so_uma_pessoa_aprova`; validade no passado `23514` |
+| `esperando_dono` | `cancelado` ("não vou orçar") | só pessoa | secretária `42501` |
+| `enviado` | `aceito` ou `recusado` | só a secretária (é o cliente respondendo) | pessoa `42501`; aceitar depois do prazo `23514 orcamento_vencido` |
+| `enviado` | `vencido` | qualquer ator menos o link, só depois do prazo | antes: `23514 orcamento_ainda_valido` |
+| `enviado` ou `aceito` | `cancelado` | pessoa; a secretária só no desconto pela regra que está sendo substituído, sem motivo | `42501 so_uma_pessoa_cancela` |
+
+`recusado`, `vencido` e `cancelado` são finais (`23514 orcamento_estado_final`); repetir o estado é `orcamento_sem_transicao`; o resto da linha (serviço, telefone, descrição, preço de tabela, origem) é imutável (`orcamento_imutavel`); valor, validade, envio e aprovação só mudam na passagem para `enviado` (`orcamento_so_muda_ao_enviar`). Recusa por "quem" é `42501`; por "o que", `23514`. O trigger grava `enviado_em`, `respondido_em` e `cancelado_em` com o relógio do banco.
+
+CHECK que compara coluna anulável traz `IS NOT NULL` explícito (um CHECK que dá `NULL` passa). `orcamentos_desconto_coerente`: `valor = preço - piso(preço × percentual / 100)` em `bigint` (R$ 1.000.000,00 com 100 % não estoura).
+
+### Aviso novo para o dono: `avisos_dono.tipo = 'orcamento'`
+
+Não reaproveita `precisa_do_dono` porque esse tipo tem o índice "um aberto por conversa" e é resolvido em bloco por `liberarConversa`: um segundo orçamento na mesma conversa bateria no índice, e liberar a conversa resolveria o aviso sem o dono ter dado o valor. O tipo novo exige `conversa_id`, `orcamento_id` e motivo `orcamento` ou `desconto`; há um aviso por orçamento (`avisos_dono_um_por_orcamento_idx`). Os CHECK `avisos_dono_tipo_valido` e `avisos_dono_forma_do_tipo` foram recriados **com os mesmos nomes** (a ordem alfabética dos CHECK, que o teste S1 confere, não muda). A lista do painel de avisos filtra `tipo <> 'orcamento'`: orçamento tem a tela própria.
+
+### Travas (ordem e por quê)
+
+`7301` cliente, `7302` conversa (`mensagens:<conversa>`, `historico_modelo:<conversa>`: o `seq`), `7303` cota, **`7304` orçamentos do telefone** (`orc:<empresa>:<índice hex>`: o limite de 3 pedidos esperando o dono e a troca de desconto). Ordem do turno da secretária: linha da conversa (a vez, `FOR NO KEY UPDATE`), depois `7304`, depois as linhas de `orcamentos`. Aprovar, não orçar e cancelar pelo painel: linha do orçamento (`FOR UPDATE`) e só então `7302` (para o `seq` da mensagem ao cliente); nunca a linha da conversa nem a `7304`, e por isso não há ciclo. `proximoSeqNaTransacao` (em `secretaria-conversas.ts`) é a mesma conta e a mesma trava de sempre, exportada para o painel e para a mensagem com foto.
+
+### Cifra
+
+Campos novos em `CampoCifrado`: `orcamentos.descricao`, `orcamentos.respostas` (JSON com a pergunta copiada), `orcamentos.motivo_cancelamento` e `fotos_orcamento.arquivo`. A foto é cifrada **antes** de sair do processo, com `cifrarBytes`/`decifrarBytes` (mesmo formato: byte `0x01`, versão, nonce, tag, AES-256-GCM, o campo na AAD; 33 bytes a mais). Para não quebrar quem monta um `CifradorEmpresa` só de texto, os dois métodos ficam em `CifradorEmpresaComBytes` (o que `criarCifrador` devolve) e `exigirBytes(cifrador)` falha com `ErroCifra("formato_invalido")` se faltarem. O arquivo cifrado mora fora do banco, em `src/armazenamento/fotos.ts` (`<FOTOS_DIR>/<empresa>/<uuid>`; padrão `./dados/fotos` fora de produção, `dados/` no `.gitignore`; em produção sem `FOTOS_DIR` o armazenamento é `null` e a foto é recusada, até o Object Storage da 1.6 entrar atrás da mesma porta). Nome sempre UUID v4, nunca sobrescreve, permissão `0600`/`0700`. A linha do banco guarda tipo (conferido pelo conteúdo: JPEG, PNG ou WebP), tamanho (até 5 MB), 5 por conversa e `expira_em` = 12 meses depois (a leitura já recusa a foto vencida; a limpeza do arquivo vem depois).
+
+### Vencimento e validade
+
+Preguiçosos: nada roda em segundo plano. `enviado` com `valido_ate <= clock_timestamp()` é lido como `vencido` em toda consulta e é gravado como `vencido` por `vencerOrcamentos` (chamada pela lista do painel e antes de trocar um desconto). A validade é em **dias inteiros no fuso da empresa**, calculada só no PostgreSQL: `((clock_timestamp() AT TIME ZONE fuso)::date + dias + 1)::timestamp AT TIME ZONE fuso`, exclusivo (o primeiro instante em que **não** vale mais); o rótulo "DD/MM" é o último dia em que vale (`valido_ate - 1 dia`, no fuso). Aprovado em 17/12 com 7 dias vale até o fim de 24/12.
+
+### Quem escreve o quê
+
+`src/db/secretaria-orcamentos.ts` (secretária; sempre `ATOR_SECRETARIA`) e `src/db/orcamentos-painel.ts` (dono; sempre a conta da sessão; ator de sistema como conta é `ErroOrcamentosPainel("ator_invalido")`). Nenhum dos dois lê `.message` de erro do banco, usa `SELECT *`, escreve em log ou lê o ambiente. A guarda de valor (R4) é `valoresLiberados`: só valores de orçamento do **mesmo telefone** (lido do banco), da mesma empresa, `enviado` dentro do prazo ou `aceito`; percentual só de desconto dado pela regra.
+
+### Limites conhecidos
+
+- A foto de 12 meses atrás deixa de ser servida, mas o arquivo só sai do armazenamento na rotina de limpeza (1.6).
+- Orçamento aceito é usado por uma marcação confirmada só (índice único `propostas_orcamento_usado_idx`); duas confirmações simultâneas do mesmo orçamento em conversas diferentes do mesmo telefone bateriam nesse índice (`23505`) sem tratamento próprio; a conversa por telefone é única enquanto a janela está aberta, então só SQL arbitrário chega aqui.
+- `servicosDaSecretaria` ainda devolve o preço interno de serviço "sob orçamento"; a tela e o modelo devem usar `regrasDePreco`, que nunca o expõe.
+- O dono do banco pode desligar o trigger de transição (como nas fatias anteriores); os testes só o fazem para envelhecer um orçamento.
+
+### Para testes
+
+`test/ajudantes/orcamentos.ts` (`orcamentosDe`, `cenaOrcamentos`, `mundoOrcamentos`, `semearServicoOrc`, `definirRegras`, `definirConfig`, `semearPedido`, `aprovarComoDono`, `vencerPrazo`, `envelhecerOrcamento`, `auditoriaDe`, `mensagensDe`, `pngDe`, `rotuloDeHoje`). Arquivos: `test/orcamentos-dominio.test.ts` (OA24), `-banco` (OA1 a OA8), `-secretaria` (OA10 a OA16), `-painel-banco` (OA17 a OA21, pool de 12), `-cifra` (OA22), `-link` (OA23) e `-fronteira` (OA25).
+
+### Reversão
+
+A migração só adiciona; o bloco `down` é vazio. Não reverter o código mantendo orçamentos `enviado` ou `aceito`: o código antigo não conhece o tipo de aviso `orcamento` nem o preço vindo do orçamento. Em desenvolvimento, recriar o banco.
 
 ## Migrações
 

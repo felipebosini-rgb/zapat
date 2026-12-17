@@ -489,7 +489,7 @@ Segunda fatia do financeiro: as telas que o dono usa todo dia, sobre o serviço 
 
 As três decisões do Felipe:
 
-1. **Toque duplo em "Entrou dinheiro" e "Saiu dinheiro":** chave do pedido no banco. Cada formulário leva um número único e o banco recusa o repetido (migração `20261226000001_financeiro_pedido.sql`). Só o banco garante contra toques simultâneos e contra o reinício do servidor.
+1. **Toque duplo em "Entrou dinheiro" e "Saiu dinheiro":** chave do pedido no banco. Cada formulário leva um número único e o banco recusa o repetido (migração `20261227000001_financeiro_pedido.sql`). Só o banco garante contra toques simultâneos e contra o reinício do servidor.
 2. **O ajuste do Recebido contradizia um teste antigo:** mudou-se só a data do atendimento semeado nesse teste (de hoje para ontem). Ele continua provando "valor corrigido e data informada". Foi a única linha alterada em teste existente.
 3. **Recebido de um atendimento de outro dia ("ver outro dia"):** a data vem marcada com o dia do atendimento. O dinheiro conta no dia em que entrou (regime de caixa); com "hoje", um atendimento de 31/12 marcado em 02/01 cairia em janeiro. O dono pode trocar a data.
 

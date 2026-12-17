@@ -60,7 +60,8 @@ export async function servicosDoLink(
       preco_centavos: number | null;
     }>(
       `SELECT s.id, s.nome, s.duracao_min,
-              CASE WHEN $2::boolean THEN s.preco_centavos END AS preco_centavos
+              CASE WHEN $2::boolean AND s.tipo_preco = 'fixo' THEN s.preco_centavos END
+                AS preco_centavos
          FROM public.servicos s
         WHERE s.empresa_id = $1::uuid AND s.ativo
           AND EXISTS (

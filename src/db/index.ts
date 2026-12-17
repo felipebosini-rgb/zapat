@@ -64,6 +64,24 @@ export type {
 } from "./financeiro-dia.ts";
 export { criarFinanceiroDia } from "./financeiro-dia.ts";
 export type {
+  DadosAprovacao,
+  DadosRegrasDoServico,
+  FiltroOrcamentos,
+  FotoDoOrcamento,
+  FotoLida,
+  OpcoesOrcamentosPainel,
+  OrcamentoDaLista,
+  OrcamentoDetalhe,
+  OrcamentosPainel,
+  RegrasDeOrcamento,
+  RespostaDoOrcamento,
+  ResultadoAprovacao,
+  ResultadoDecisao,
+  ResultadoRegrasDoServico,
+  ResultadoSalvarRegras,
+} from "./orcamentos-painel.ts";
+export { criarOrcamentosPainel, ErroOrcamentosPainel } from "./orcamentos-painel.ts";
+export type {
   AbrirSessaoEntrada,
   Credencial,
   CriarContaEntrada,
@@ -135,3 +153,19 @@ export type {
   Vez,
 } from "./secretaria-conversas.ts";
 export { contextoDe, criarSecretariaConversas, ErroSecretaria } from "./secretaria-conversas.ts";
+export type {
+  DadosPedidoOrcamento,
+  FotoRecebida,
+  NovidadeDeOrcamento,
+  OpcoesSecretariaOrcamentos,
+  OrcamentoDoCliente,
+  RegraDePreco,
+  ResultadoDesconto,
+  ResultadoMensagemComFoto,
+  ResultadoPedidoOrcamento,
+  ResultadoResposta,
+  SecretariaOrcamentos,
+  SituacaoDaNovidade,
+  ValoresLiberados,
+} from "./secretaria-orcamentos.ts";
+export { criarSecretariaOrcamentos, ErroSecretariaOrcamentos } from "./secretaria-orcamentos.ts";
