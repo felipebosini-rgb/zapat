@@ -1,7 +1,7 @@
-import type { FastifyRequest, preHandlerAsyncHookHandler } from "fastify";
+import type { FastifyReply, FastifyRequest, preHandlerAsyncHookHandler } from "fastify";
 import type { EmpresaId } from "../dominio/empresa-id.ts";
 import type { Papel } from "../dominio/papel.ts";
-import { paginaErro } from "./layout.ts";
+import { paginaErro, paginaNaoEncontrada } from "./layout.ts";
 import {
   carregarSessao,
   empresaEfetiva,
@@ -98,4 +98,12 @@ export function empresaDaConfiguracao(req: FastifyRequest): EmpresaId {
     throw new Error("empresaDaConfiguracao chamado sem exigirConfigurador na rota");
   }
   return empresaId;
+}
+
+/**
+ * Responde o 404 do sistema (o MESMO de um endereço que não existe): status 404, HTML e o corpo de
+ * `paginaNaoEncontrada()`. Usado para esconder do funcionário as rotas do financeiro.
+ */
+export function responderNaoEncontrada(reply: FastifyReply): FastifyReply {
+  return reply.code(404).type("text/html; charset=utf-8").send(paginaNaoEncontrada());
 }

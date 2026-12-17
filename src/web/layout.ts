@@ -76,6 +76,15 @@ export function paginaErro(status: number, titulo: string, mensagem: string): st
   });
 }
 
+/**
+ * O 404 do sistema: o MESMO texto do endereço que não existe e das rotas do financeiro negadas ao
+ * funcionário (com 403 ele descobriria que a página existe). Quem responde 404 chama esta função,
+ * nunca monta o texto por conta própria: assim as duas respostas saem iguais byte a byte.
+ */
+export function paginaNaoEncontrada(): string {
+  return paginaErro(404, "Página não encontrada", "O endereço não existe ou foi movido.");
+}
+
 export interface OpcoesPaginaPublica {
   /** Nome do negócio: é o <title> e o título (h1) da página. Nada da Axiordos aparece aqui. */
   readonly negocio: string;

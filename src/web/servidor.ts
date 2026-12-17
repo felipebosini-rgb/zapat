@@ -4,7 +4,7 @@ import fastifyCookie from "@fastify/cookie";
 import fastifyFormbody from "@fastify/formbody";
 import fastifyHelmet from "@fastify/helmet";
 import fastifyStatic from "@fastify/static";
-import Fastify, { type FastifyInstance } from "fastify";
+import Fastify, { type FastifyInstance, type RouteOptions } from "fastify";
 import {
   type ConfigAmbienteSecretaria,
   type ConfigPainel,
@@ -15,7 +15,7 @@ import type { EnviadorEmail } from "../email/enviador.ts";
 import type { Secretaria } from "../secretaria/canal.ts";
 import { aquecerHashFicticio } from "../seguranca/senha-hash.ts";
 import "./contexto.ts";
-import { paginaErro } from "./layout.ts";
+import { paginaErro, paginaNaoEncontrada } from "./layout.ts";
 import { criarLimiteIp, type LimiteIp } from "./limite-ip.ts";
 import { registrarProtecao } from "./protecao.ts";
 import { registrarAcesso } from "./rotas/acesso.ts";
@@ -23,6 +23,7 @@ import { registrarAdmin } from "./rotas/admin.ts";
 import { registrarAgenda } from "./rotas/agenda.ts";
 import { registrarBloqueios } from "./rotas/bloqueios.ts";
 import { registrarConfiguracao } from "./rotas/configuracao.ts";
+import { registrarFinanceiro } from "./rotas/financeiro.ts";
 import { registrarLinkMarcacao } from "./rotas/link-marcacao.ts";
 import { registrarLinkPainel } from "./rotas/link-painel.ts";
 import { registrarLinkPublico } from "./rotas/link-publico.ts";
@@ -60,6 +61,12 @@ export interface OpcoesServidor {
   readonly configSecretaria?: ConfigAmbienteSecretaria;
   /** Registra rotas adicionais depois da proteção global (CSRF/Origin) e antes do 404. */
   readonly registrarRotas?: (app: FastifyInstance) => void | Promise<void>;
+  /**
+   * Só para testes: é chamada para TODA rota registrada (inclusive as de plugins encapsulados e os
+   * HEAD automáticos), com as opções da rota (método, url, preHandler...). Serve para varrer as
+   * rotas e conferir que cada uma tem a sua guarda. Não muda nada no servidor.
+   */
+  readonly aoRegistrarRota?: (rota: RouteOptions) => void;
 }
 
 const REDACT = [
@@ -175,6 +182,11 @@ export async function criarServidor(opcoes: OpcoesServidor): Promise<FastifyInst
     },
   });
 
+  // Antes de qualquer `register`, para ver as rotas de todos os plugins.
+  if (opcoes.aoRegistrarRota) {
+    app.addHook("onRoute", opcoes.aoRegistrarRota);
+  }
+
   app.decorate("painel", {
     config,
     enviador,
@@ -247,6 +259,7 @@ export async function criarServidor(opcoes: OpcoesServidor): Promise<FastifyInst
   registrarLinkPainel(app);
   registrarSecretaria(app);
   registrarSecretariaSimulador(app);
+  registrarFinanceiro(app);
   // O MESMO limite de visitas vale para a grade e para as rotas de marcar (60 a cada 5 minutos).
   const limiteVisitas = opcoes.limiteLink ?? criarLimiteIp();
   registrarLinkPublico(app, limiteVisitas);
@@ -258,10 +271,7 @@ export async function criarServidor(opcoes: OpcoesServidor): Promise<FastifyInst
   await opcoes.registrarRotas?.(app);
 
   app.setNotFoundHandler((_req, reply) => {
-    reply
-      .code(404)
-      .type("text/html; charset=utf-8")
-      .send(paginaErro(404, "Página não encontrada", "O endereço não existe ou foi movido."));
+    reply.code(404).type("text/html; charset=utf-8").send(paginaNaoEncontrada());
   });
 
   app.setErrorHandler((erro, req, reply) => {
