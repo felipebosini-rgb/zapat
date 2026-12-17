@@ -26,6 +26,8 @@ export default defineConfig({
       CHAVE_MESTRA: process.env.CHAVE_MESTRA,
       // Rotação só nos testes que a exercitam; um valor do ambiente do desenvolvedor não vale.
       CHAVE_MESTRA_ANTERIOR: "",
+      // O CI nunca chama a API da Anthropic: sem chave, a secretária real não é montada.
+      ANTHROPIC_API_KEY: "",
     },
   },
 });

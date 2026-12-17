@@ -1,3 +1,6 @@
+import { LIMITE_MENSAGENS_SIMULADOR_POR_DIA } from "./dominio/secretaria.ts";
+import { MODELO_HAIKU, MODELO_SONNET, modeloTemPreco } from "./secretaria/precos.ts";
+
 export interface Config {
   /** Conexão do papel zapat_app (nunca o dono). */
   readonly databaseUrlApp: string;
@@ -236,4 +239,160 @@ export function lerConfigPainel(env: Ambiente = process.env): ConfigPainel {
     cookieSessao: { nome: nomeCookie, seguro },
     cookiePre: { nome: nomePre },
   };
+}
+
+// ---------------------------------------------------------------------------------------------
+// Configuração da secretária (fatia 1.5a, PR B). A chave da API NÃO entra aqui: ela é lida à parte
+// por `lerChaveAnthropic`, como a CHAVE_MESTRA, e nunca aparece em `ConfigPainel`, em log nem em erro.
+// ---------------------------------------------------------------------------------------------
+
+export const ESTRATEGIAS_SECRETARIA = ["haiku_com_subida", "so_haiku", "so_sonnet"] as const;
+export type EstrategiaSecretaria = (typeof ESTRATEGIAS_SECRETARIA)[number];
+
+const ESFORCOS_SECRETARIA = ["low", "medium", "high"] as const;
+type EsforcoSecretaria = (typeof ESFORCOS_SECRETARIA)[number];
+
+/** Um centavo de real tem 1.000.000 de microcentavos (R13: tudo inteiro). */
+const MICROCENTAVOS_POR_CENTAVO = 1_000_000n;
+
+export interface ConfigAmbienteSecretaria {
+  readonly modeloPadrao: string;
+  readonly modeloReforco: string;
+  readonly esforcoPadrao: EsforcoSecretaria;
+  readonly esforcoReforco: EsforcoSecretaria;
+  readonly maxTokens: number;
+  readonly cambioCentavosPorDolar: number;
+  /** Teto de custo por conversa em microcentavos (M8): ao atingir, chama o dono. */
+  readonly tetoMicrocentavos: bigint;
+  /** Alerta de custo por conversa em microcentavos (M8). Sempre menor que o teto. */
+  readonly alertaMicrocentavos: bigint;
+  readonly estrategia: EstrategiaSecretaria;
+  /** Mensagens de teste do simulador por empresa por dia (pergunta 9). */
+  readonly simuladorPorDia: number;
+}
+
+function lerInteiroNaFaixa(
+  nome: string,
+  bruto: string | undefined,
+  padrao: number,
+  min: number,
+  max: number,
+): number {
+  const v = bruto?.trim();
+  if (!v) {
+    return padrao;
+  }
+  const n = /^\d+$/.test(v) ? Number(v) : Number.NaN;
+  if (!Number.isSafeInteger(n) || n < min || n > max) {
+    throw new ConfigInvalidaError(`${nome} deve ser um inteiro entre ${min} e ${max}`);
+  }
+  return n;
+}
+
+function lerOpcao<const L extends readonly string[]>(
+  nome: string,
+  bruto: string | undefined,
+  padrao: L[number],
+  opcoes: L,
+): L[number] {
+  const v = bruto?.trim();
+  if (!v) {
+    return padrao;
+  }
+  if (!(opcoes as readonly string[]).includes(v)) {
+    throw new ConfigInvalidaError(`${nome} deve ser ${opcoes.join(", ")}`);
+  }
+  return v as L[number];
+}
+
+function lerModelo(nome: string, bruto: string | undefined, padrao: string): string {
+  const v = bruto?.trim() || padrao;
+  // Modelo sem preço na tabela: a aplicação não sobe (nunca se adivinha preço).
+  if (!modeloTemPreco(v)) {
+    throw new ConfigInvalidaError(`${nome} não tem preço na tabela (src/secretaria/precos.ts)`);
+  }
+  return v;
+}
+
+/**
+ * Lê a configuração da secretária (todos os campos têm padrão). Valores fora da faixa, modelo sem
+ * preço na tabela ou alerta que não é menor que o teto: `ConfigInvalidaError`, sem valores de
+ * segredo na mensagem. A chave da API fica de fora (veja `lerChaveAnthropic`).
+ */
+export function lerConfigSecretaria(env: Ambiente = process.env): ConfigAmbienteSecretaria {
+  const teto = lerInteiroNaFaixa(
+    "SECRETARIA_TETO_CENTAVOS",
+    env.SECRETARIA_TETO_CENTAVOS,
+    50,
+    1,
+    10_000,
+  );
+  const alerta = lerInteiroNaFaixa(
+    "SECRETARIA_ALERTA_CENTAVOS",
+    env.SECRETARIA_ALERTA_CENTAVOS,
+    40,
+    1,
+    10_000,
+  );
+  if (alerta >= teto) {
+    throw new ConfigInvalidaError("SECRETARIA_ALERTA_CENTAVOS deve ser menor que o teto");
+  }
+  return {
+    modeloPadrao: lerModelo("SECRETARIA_MODELO_PADRAO", env.SECRETARIA_MODELO_PADRAO, MODELO_HAIKU),
+    modeloReforco: lerModelo(
+      "SECRETARIA_MODELO_REFORCO",
+      env.SECRETARIA_MODELO_REFORCO,
+      MODELO_SONNET,
+    ),
+    esforcoPadrao: lerOpcao(
+      "SECRETARIA_ESFORCO_PADRAO",
+      env.SECRETARIA_ESFORCO_PADRAO,
+      "medium",
+      ESFORCOS_SECRETARIA,
+    ),
+    esforcoReforco: lerOpcao(
+      "SECRETARIA_ESFORCO_REFORCO",
+      env.SECRETARIA_ESFORCO_REFORCO,
+      "medium",
+      ESFORCOS_SECRETARIA,
+    ),
+    maxTokens: lerInteiroNaFaixa(
+      "SECRETARIA_MAX_TOKENS",
+      env.SECRETARIA_MAX_TOKENS,
+      4096,
+      1024,
+      16_000,
+    ),
+    cambioCentavosPorDolar: lerInteiroNaFaixa(
+      "SECRETARIA_CAMBIO_CENTAVOS_POR_DOLAR",
+      env.SECRETARIA_CAMBIO_CENTAVOS_POR_DOLAR,
+      550,
+      100,
+      2000,
+    ),
+    tetoMicrocentavos: BigInt(teto) * MICROCENTAVOS_POR_CENTAVO,
+    alertaMicrocentavos: BigInt(alerta) * MICROCENTAVOS_POR_CENTAVO,
+    estrategia: lerOpcao(
+      "SECRETARIA_ESTRATEGIA",
+      env.SECRETARIA_ESTRATEGIA,
+      "haiku_com_subida",
+      ESTRATEGIAS_SECRETARIA,
+    ),
+    simuladorPorDia: lerInteiroNaFaixa(
+      "SECRETARIA_SIMULADOR_POR_DIA",
+      env.SECRETARIA_SIMULADOR_POR_DIA,
+      LIMITE_MENSAGENS_SIMULADOR_POR_DIA,
+      1,
+      100_000,
+    ),
+  };
+}
+
+/**
+ * A chave da API da Anthropic, lida à parte (como a CHAVE_MESTRA). Ausente ou vazia: `null` e a
+ * secretária fica desligada (o resto do sistema sobe). Nunca é registrada nem devolvida em erro.
+ */
+export function lerChaveAnthropic(env: Ambiente = process.env): string | null {
+  const v = env.ANTHROPIC_API_KEY?.trim();
+  return v ? v : null;
 }
