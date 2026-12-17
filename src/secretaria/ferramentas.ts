@@ -584,6 +584,10 @@ async function executar(
       if (servicoId === null || profissionalId === null || inicio === null) {
         return recusa("dado_invalido");
       }
+      const semAceite = await exigeAceiteParaSobOrcamento(amb, servicoId);
+      if (semAceite !== null) {
+        return semAceite;
+      }
       const seq = (await amb.conversas.ultimasSeqs(ctx.empresaId, ctx.conversaId)).cliente;
       const r = await agenda.proporMarcacao(
         ctx,
@@ -977,6 +981,37 @@ async function executarOrcamento(
       return recusa("erro_interno");
     }
   }
+}
+
+/**
+ * Regra "sob orçamento exige aceite" (isolada de propósito, para sair com um commit só se o
+ * responsável decidir diferente). Numa conversa de orçamentos ligados, marcar um serviço "sob
+ * orçamento" só passa com um orçamento ACEITO, do mesmo telefone e do mesmo serviço, ainda não usado
+ * por um agendamento confirmado. O tipo do serviço e o orçamento vêm do banco (nunca do modelo), e
+ * qualquer falha de leitura fecha (recusa). "A partir de" e "fixo" não mudam; sem orçamentos ligados,
+ * nada muda. Devolve `null` quando pode seguir, ou a recusa pronta.
+ */
+async function exigeAceiteParaSobOrcamento(
+  amb: AmbienteFerramentas,
+  servicoId: string,
+): Promise<ResultadoFerramenta | null> {
+  const orc = amb.orcamentos;
+  if (orc === undefined || !orc.ligados) {
+    return null;
+  }
+  const regra = (await orc.modulo.regrasDePreco(amb.ctx)).find((r) => r.servicoId === servicoId);
+  if (regra === undefined || regra.tipoPreco !== "sob_orcamento") {
+    return null;
+  }
+  const lista = await orc.modulo.orcamentosDoCliente(amb.ctx);
+  const aceito = lista.some((o) => o.servicoId === servicoId && o.estado === "aceito" && !o.usado);
+  if (aceito) {
+    return null;
+  }
+  return recusa(
+    "precisa_orcamento_aceito",
+    "Este serviço é sob orçamento: faça as perguntas e use pedir_orcamento; só marque depois que o cliente aceitar o valor.",
+  );
 }
 
 async function recusaDaProposta(
