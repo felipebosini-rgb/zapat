@@ -1057,27 +1057,34 @@ export function criarSecretariaOrcamentos({
               ORDER BY o.criado_em, o.id`,
             [ctx.empresaId, conversa.telefoneIndice, desde, ATOR_SECRETARIA],
           );
-          return rows.map((l): NovidadeDeOrcamento => {
-            const situacao: SituacaoDaNovidade =
-              l.estado === "esperando_dono"
-                ? "esperando_o_responsavel"
-                : l.estado === "cancelado"
-                  ? l.valor_centavos === null
-                    ? "nao_orcado"
-                    : "cancelado"
-                  : l.estado === "aceito"
-                    ? "aceito"
-                    : "enviado";
+          // Só o que o modelo pode repetir ao cliente: "enviado" vale só se ainda estiver na
+          // validade (o estado efetivo já resolve isso no banco); `vencido` e `recusado` saem da
+          // lista, sem valor, e qualquer estado desconhecido também (nunca cai em "enviado").
+          const novidades: NovidadeDeOrcamento[] = [];
+          for (const l of rows) {
+            let situacao: SituacaoDaNovidade;
+            if (l.estado === "esperando_dono") {
+              situacao = "esperando_o_responsavel";
+            } else if (l.estado === "cancelado") {
+              situacao = l.valor_centavos === null ? "nao_orcado" : "cancelado";
+            } else if (l.estado === "aceito") {
+              situacao = "aceito";
+            } else if (l.estado === "enviado") {
+              situacao = "enviado";
+            } else {
+              continue;
+            }
             const mostraValor = situacao === "enviado" || situacao === "aceito";
-            return {
+            novidades.push({
               orcamentoId: l.id,
               servico: l.servico,
               situacao,
               valorCentavos: mostraValor ? l.valor_centavos : null,
               validoAteRotulo: mostraValor ? l.rotulo : null,
               entregue: l.entregue,
-            };
-          });
+            });
+          }
+          return novidades;
         },
         false,
       );

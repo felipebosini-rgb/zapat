@@ -593,7 +593,7 @@ describe("OA19. validade em dias inteiros no fuso da empresa", () => {
     expect(r.ok && linha[0]?.rotulo).toBe(r.ok ? r.validoAteRotulo : "");
   });
 
-  it("com um dia de validade vale até o fim de hoje; com 90, até o fim do nonagésimo dia", async () => {
+  it("com um dia de validade vale até o fim de amanhã (hoje + 1); com 90, até o fim de hoje + 90", async () => {
     const c = await cena();
     const um = await pedirMechas(c);
     const noventa = await pedirMechas(c);

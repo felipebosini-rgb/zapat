@@ -289,14 +289,64 @@ function lerErroPg(erro: unknown): ErroPg {
   };
 }
 
+/** O que identifica o orçamento aceito: por cliente e serviço (proposta) ou por id e valor (confirmação). */
+interface FiltroAceito {
+  readonly id: string | null;
+  readonly telefoneIndice: Buffer | null;
+  readonly servicoId: string | null;
+  readonly valorCentavos: number | null;
+  /** Na proposta, o orçamento já usado numa confirmação não serve; na confirmação o índice único decide. */
+  readonly semConfirmada: boolean;
+  /** Na confirmação, trava o orçamento (FOR SHARE) até o fim da transação: o cancelamento espera. */
+  readonly travar: boolean;
+}
+
+/** A única leitura de orçamentos da agenda: o aceito mais recente que bate com o filtro. */
+async function lerOrcamentoAceito(
+  tx: Transacao,
+  empresaId: EmpresaId,
+  filtro: FiltroAceito,
+): Promise<{ id: string; valor_centavos: number } | undefined> {
+  const { rows } = await tx.query<{ id: string; valor_centavos: number }>(
+    `SELECT o.id, o.valor_centavos
+       FROM public.orcamentos o
+      WHERE o.empresa_id = $1 AND o.estado = 'aceito'
+        AND ($2::uuid IS NULL OR o.id = $2)
+        AND ($3::bytea IS NULL OR o.telefone_indice = $3)
+        AND ($4::uuid IS NULL OR o.servico_id = $4)
+        AND ($5::int IS NULL OR o.valor_centavos = $5)
+        AND (NOT $6::boolean OR NOT EXISTS (SELECT 1 FROM public.propostas_agendamento p
+                                             WHERE p.empresa_id = o.empresa_id
+                                               AND p.orcamento_id = o.id
+                                               AND p.estado = 'confirmada'))
+      ORDER BY o.respondido_em DESC, o.id DESC
+      LIMIT 1
+      ${filtro.travar ? "FOR SHARE OF o" : ""}`,
+    [
+      empresaId,
+      filtro.id,
+      filtro.telefoneIndice,
+      filtro.servicoId,
+      filtro.valorCentavos,
+      filtro.semConfirmada,
+    ],
+  );
+  return rows[0];
+}
+
 /**
  * O erro do banco é uma recusa de regra (vira "indisponível") e não um defeito? `23P01` (restrição
  * de exclusão ou trigger) e `23514` SEM restrição (erro lançado por trigger). `23514` com restrição
- * é uma `CHECK` violada: bug do código, não recusa.
+ * é uma `CHECK` violada: bug do código, não recusa. Também o orçamento já usado por outra
+ * confirmação (`23505` no índice `propostas_orcamento_usado_idx`).
  */
 function ehRecusaDoBanco(erro: unknown): boolean {
   const { code, constraint } = lerErroPg(erro);
-  return code === "23P01" || (code === "23514" && constraint === undefined);
+  return (
+    code === "23P01" ||
+    (code === "23514" && constraint === undefined) ||
+    (code === "23505" && constraint === "propostas_orcamento_usado_idx")
+  );
 }
 
 const DIA_MS = 24 * 60 * 60 * 1000;
@@ -947,19 +997,14 @@ export function criarSecretariaAgenda({
           }
           // O valor vem do serviço, ou do orçamento ACEITO deste cliente para este serviço (o
           // backend escolhe: o modelo não tem campo de preço, de desconto nem de orçamento).
-          const { rows: aceitos } = await tx.query<{ id: string; valor_centavos: number }>(
-            `SELECT o.id, o.valor_centavos
-               FROM public.orcamentos o
-              WHERE o.empresa_id = $1 AND o.telefone_indice = $2 AND o.servico_id = $3
-                AND o.estado = 'aceito'
-                AND NOT EXISTS (SELECT 1 FROM public.propostas_agendamento p
-                                 WHERE p.empresa_id = o.empresa_id AND p.orcamento_id = o.id
-                                   AND p.estado = 'confirmada')
-              ORDER BY o.respondido_em DESC, o.id DESC
-              LIMIT 1`,
-            [ctx.empresaId, ctx.telefoneIndice, servicoId],
-          );
-          const aceito = aceitos[0];
+          const aceito = await lerOrcamentoAceito(tx, ctx.empresaId, {
+            id: null,
+            telefoneIndice: ctx.telefoneIndice,
+            servicoId,
+            valorCentavos: null,
+            semConfirmada: true,
+            travar: false,
+          });
           const gravada = await gravarProposta(tx, ctx, seqCliente, {
             tipo: "marcar",
             servicoId,
@@ -1064,11 +1109,12 @@ export function criarSecretariaAgenda({
             preco_centavos: number | null;
             agendamento_alvo_id: string | null;
             agendamento_id: string | null;
+            orcamento_id: string | null;
             vencida: boolean;
           }>(
             `SELECT pr.id, pr.tipo, pr.estado, pr.servico_id, pr.profissional_id, pr.inicio,
                     pr.duracao_min, pr.preco_centavos, pr.agendamento_alvo_id, pr.agendamento_id,
-                    pr.expira_em <= clock_timestamp() AS vencida
+                    pr.orcamento_id, pr.expira_em <= clock_timestamp() AS vencida
                FROM public.propostas_agendamento pr
               WHERE pr.empresa_id = $1 AND pr.id = $2 AND pr.conversa_id = $3
                 FOR UPDATE`,
@@ -1164,6 +1210,23 @@ export function criarSecretariaAgenda({
               await tx.query("SELECT 1 FROM public.profissionais WHERE id = $1 FOR UPDATE", [
                 profissionalId,
               ]);
+              // O preço congelado veio de um orçamento aceito: ele precisa continuar aceito, com
+              // o mesmo valor (o dono pode ter cancelado entre a proposta e o "sim"). Travado
+              // aqui, o cancelamento espera esta transação terminar.
+              if (p.orcamento_id !== null) {
+                const vivo = await lerOrcamentoAceito(tx, ctx.empresaId, {
+                  id: p.orcamento_id,
+                  telefoneIndice: null,
+                  servicoId: null,
+                  valorCentavos: p.preco_centavos,
+                  semConfirmada: false,
+                  travar: true,
+                });
+                if (vivo === undefined) {
+                  await tx.query("ROLLBACK TO SAVEPOINT confirmacao_secretaria");
+                  return recusar("indisponivel");
+                }
+              }
               const servico = await servicoDoProfissionalNaTransacao(tx, servicoId, profissionalId);
               if (
                 servico === null ||

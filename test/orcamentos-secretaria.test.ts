@@ -1006,6 +1006,41 @@ describe("OA14. novidadesParaOModelo", () => {
     expect(lista[0]?.valorCentavos).toBeNull();
   });
 
+  it("com `desde`: orçamento aprovado e depois vencido, ou recusado, não aparece nem com valor", async () => {
+    const c = await cena();
+    const antes = new Date(Date.now() - 3_600_000);
+    const vigente = await pedirMechas(c);
+    const vencido = await pedirMechas(c);
+    const recusado = await pedirMechas(c);
+    for (const id of [vigente, vencido, recusado]) {
+      await aprovarComoDono(a, c.empresa, id, c.conta, { valor: 21_000 });
+    }
+    // Só o prazo passa (enviado_em continua depois de `antes`): o orçamento ainda casa com o filtro.
+    await comoDonoAtor(a.dono, c.empresa, ATOR_SECRETARIA, async (cx) => {
+      await cx.query("ALTER TABLE public.orcamentos DISABLE TRIGGER orcamentos_1_transicao");
+      await cx.query(
+        `UPDATE public.orcamentos
+            SET enviado_em = clock_timestamp() - interval '2 minutes',
+                valido_ate = clock_timestamp() - interval '1 minute'
+          WHERE id = $1`,
+        [vencido],
+      );
+      await cx.query("ALTER TABLE public.orcamentos ENABLE TRIGGER orcamentos_1_transicao");
+    });
+    await o.sec.responderOrcamento(
+      ctxDe(c.conv),
+      await vezDe(s, c.conv),
+      recusado,
+      "recusado",
+      false,
+    );
+    const lista = await o.sec.novidadesParaOModelo(ctxDe(c.conv), antes);
+    expect(lista.map((n) => n.orcamentoId)).toEqual([vigente]);
+    expect(lista[0]).toMatchObject({ situacao: "enviado", valorCentavos: 21_000 });
+    expect(JSON.stringify(lista)).not.toContain(vencido);
+    expect(JSON.stringify(lista)).not.toContain(recusado);
+  });
+
   it("não traz texto do pedido, respostas nem telefone: só o que a secretária precisa", async () => {
     const c = await cena();
     await pedirMechas(c);
@@ -1296,6 +1331,61 @@ describe("OA15. proposta de marcação com orçamento", () => {
     expect((e as { code?: string }).code).toBeDefined();
     // Confirmada, o índice único impede uma segunda confirmada com o mesmo orçamento.
     expect((await confirmar(s, c.conv, propostaId)).ok).toBe(true);
+    const confirmadas = await lerComoDono<{ n: number }>(
+      a,
+      c.empresa,
+      "SELECT count(*)::int AS n FROM public.propostas_agendamento WHERE orcamento_id = $1 AND estado = 'confirmada'",
+      [orc],
+    );
+    expect(confirmadas[0]?.n).toBe(1);
+  });
+
+  it("orçamento aceito cancelado pelo dono entre a proposta e o 'sim': a confirmação é recusada e nada é agendado", async () => {
+    const c = await cena();
+    const orc = await aceitarMechas(c, 35_000);
+    const { propostaId } = await proporOk(s, c, c.conv, dia(), "10:00", opcoes(c, c.mechas));
+    expect((await o.painel.cancelarOrcamento(c.empresa, orc, c.conta, "Erro no valor")).ok).toBe(
+      true,
+    );
+    const r = await confirmar(s, c.conv, propostaId);
+    expect(r).toEqual({ ok: false, motivo: "indisponivel" });
+    expect(await agendamentosDe(a, c.empresa)).toHaveLength(0);
+    expect((await propostasDe(a, c.empresa)).find((x) => x.id === propostaId)?.estado).toBe(
+      "indisponivel",
+    );
+    const estado = await lerComoDono<{ estado: string }>(
+      a,
+      c.empresa,
+      "SELECT estado FROM public.orcamentos WHERE id = $1",
+      [orc],
+    );
+    expect(estado[0]?.estado).toBe("cancelado");
+  });
+
+  it("orçamento já usado por outra confirmação: o índice único vira 'indisponivel', sem agendamento a mais", async () => {
+    const c = await cena();
+    const orc = await aceitarMechas(c, 35_000);
+    const um = await proporOk(s, c, c.conv, dia(), "10:00", opcoes(c, c.mechas));
+    expect((await confirmar(s, c.conv, um.propostaId)).ok).toBe(true);
+    // Uma segunda proposta aberta com o mesmo orçamento (a corrida que o código normal não
+    // cria: ele só liga orçamento ainda não usado), inserida direto como a secretária.
+    const copia = await comoDonoAtor(a.dono, c.empresa, ATOR_SECRETARIA, (cx) =>
+      cx.query<{ id: string }>(
+        `INSERT INTO public.propostas_agendamento
+           (empresa_id, conversa_id, tipo, seq_mensagem_cliente, orcamento_id, inicio,
+            duracao_min, preco_centavos, servico_id, profissional_id, cliente_nome)
+         SELECT empresa_id, conversa_id, tipo, seq_mensagem_cliente + 1, orcamento_id,
+                inicio + interval '1 day', duracao_min, preco_centavos, servico_id,
+                profissional_id, cliente_nome
+           FROM public.propostas_agendamento WHERE id = $1
+         RETURNING id`,
+        [um.propostaId],
+      ),
+    );
+    const segundaId = copia.rows[0]?.id as string;
+    const r = await confirmar(s, c.conv, segundaId);
+    expect(r).toEqual({ ok: false, motivo: "indisponivel" });
+    expect(await agendamentosDe(a, c.empresa)).toHaveLength(1);
     const confirmadas = await lerComoDono<{ n: number }>(
       a,
       c.empresa,
