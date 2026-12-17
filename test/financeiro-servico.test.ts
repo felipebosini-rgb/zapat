@@ -465,7 +465,7 @@ describe("FS5 receber atendimento", () => {
   });
 
   it("aceita o valor corrigido e a data informada", async () => {
-    const ag = await semearAtendimento(a, c, { preco: 5000 });
+    const ag = await semearAtendimento(a, c, { preco: 5000, dia: diaDeHoje(-1) });
     await ok(
       fin.receberAtendimento(quem, {
         agendamentoId: ag,

@@ -58,6 +58,12 @@ export type {
 } from "./financeiro-cadastros.ts";
 export { criarFinanceiroCadastros } from "./financeiro-cadastros.ts";
 export type {
+  FinanceiroDia,
+  HojeDoFinanceiro,
+  OpcoesFinanceiroDia,
+} from "./financeiro-dia.ts";
+export { criarFinanceiroDia } from "./financeiro-dia.ts";
+export type {
   AbrirSessaoEntrada,
   Credencial,
   CriarContaEntrada,
