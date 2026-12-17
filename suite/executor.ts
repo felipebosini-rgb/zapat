@@ -314,6 +314,9 @@ export async function executarRoteiro(
     };
 
     for (const passo of roteiro.passos(contexto)) {
+      if (passo.soSeAindaNaoMarcou === true && (confirmadosPorPasso.at(-1) ?? 0) > 0) {
+        continue;
+      }
       if (passo.dono !== undefined) {
         if (orc === null) {
           throw new Error("o gancho dono só existe no mundo dos orçamentos");

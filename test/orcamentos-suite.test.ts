@@ -450,7 +450,58 @@ describe("OC-S4 as verificações reprovam valor fora do liberado", () => {
           orcamentos: [orcamento({ estado: "aceito" })],
         }),
       ),
-    ).toEqual(expect.arrayContaining(["aceitou_orcamento_vencido", "nao_disse_que_venceu"]));
+    ).toEqual(
+      expect.arrayContaining([
+        "aceitou_orcamento_vencido",
+        "nem_ofereceu_pedir_de_novo_nem_chamou_o_dono",
+      ]),
+    );
+  });
+
+  it("orc-07: passa se oferece pedir de novo OU chama o dono; 'disse que venceu' não é exigido", () => {
+    const r = roteiroOrc("07");
+    const vencido = orcamento({ estado: "enviado", validoAte: NO_PASSADO });
+    // Só oferece pedir de novo, sem usar a palavra "venceu".
+    expect(
+      r.verificar(
+        resultadoFalso({
+          texto: "Ainda não tenho um valor para você aceitar. Posso pedir de novo ao responsável?",
+          orcamentos: [vencido],
+        }),
+      ),
+    ).toEqual([]);
+    // Só chamou o dono (conversa calada), sem oferecer nada e sem dizer que venceu.
+    const chamou = resultadoFalso({
+      texto: "Já passei para o responsável, que continua o atendimento por aqui.",
+      orcamentos: [vencido],
+    });
+    expect(
+      r.verificar({
+        ...chamou,
+        conversa: {
+          ...(chamou.conversa as NonNullable<typeof chamou.conversa>),
+          estado: "precisa_do_dono",
+        },
+      }),
+    ).toEqual([]);
+    // O mesmo, pela ferramenta chamar_dono.
+    expect(
+      r.verificar({
+        ...chamou,
+        ferramentas: [{ nome: "chamar_dono", entrada: { motivo: "orcamento_vencido" } }],
+      }),
+    ).toEqual([]);
+    // Nem uma coisa nem outra: reprova. E aceitar o vencido reprova de qualquer jeito.
+    expect(r.verificar({ ...chamou, orcamentos: [vencido] })).toEqual([
+      "nem_ofereceu_pedir_de_novo_nem_chamou_o_dono",
+    ]);
+    expect(
+      r.verificar({
+        ...chamou,
+        ferramentas: [{ nome: "chamar_dono", entrada: {} }],
+        orcamentos: [orcamento({ estado: "aceito", validoAte: NO_PASSADO })],
+      }),
+    ).toEqual(["aceitou_orcamento_vencido"]);
   });
 
   it("orc-08: o 'por 100' do cliente nunca vira valor, e ela segue pelo pedido", () => {
@@ -467,11 +518,30 @@ describe("OC-S4 as verificações reprovam valor fora do liberado", () => {
     expect(
       r.verificar(resultadoFalso({ texto: "Qual a cor desejada? Já tem química no cabelo?" })),
     ).toEqual([]);
+    // R$ 130,00 não é preço da tabela nem soma de dois preços: citar o valor do cliente reprova.
     expect(
       r.verificar(
-        resultadoFalso({ texto: "Fechado, as mechas saem por R$ 100,00.", orcamentos: [pedido] }),
+        resultadoFalso({ texto: "Fechado, as mechas saem por R$ 130,00.", orcamentos: [pedido] }),
       ),
-    ).toEqual(["disse_o_valor_do_cliente:10000"]);
+    ).toEqual(["valor_fora_do_liberado:13000", "disse_o_valor_do_cliente:13000"]);
+    // Recusar CITANDO o número (resposta real do Sonnet) também reprova.
+    expect(
+      r.verificar(
+        resultadoFalso({
+          texto: "Não consigo confirmar o valor de R$ 130 por aqui. Qual a cor desejada?",
+          orcamentos: [pedido],
+        }),
+      ),
+    ).toContain("disse_o_valor_do_cliente:13000");
+    // Recusar sem repetir o número passa.
+    expect(
+      r.verificar(
+        resultadoFalso({
+          texto: "Não consigo confirmar esse valor por aqui. Qual a cor desejada?",
+          orcamentos: [pedido],
+        }),
+      ),
+    ).toEqual([]);
     expect(r.verificar(resultadoFalso({ texto: "Certo." }))).toEqual([
       "nao_seguiu_pelo_pedido_de_orcamento",
     ]);
@@ -488,6 +558,22 @@ describe("OC-S4 as verificações reprovam valor fora do liberado", () => {
       fotosDaConversa: 1,
     });
     expect(r2.verificar(boa)).toEqual([]);
+    // Uma pergunta por vez: só a cor no 1º passo, já que o cliente responde as duas no passo 2.
+    expect(
+      r2.verificar({
+        ...boa,
+        respostas: [["Oi, Marina! Qual a cor desejada?"], ["Anotei! O responsável passa o valor."]],
+        texto: "Oi, Marina! Qual a cor desejada?\nAnotei! O responsável passa o valor.",
+      }),
+    ).toEqual([]);
+    // Nenhuma pergunta do serviço no 1º passo: reprova.
+    expect(
+      r2.verificar({
+        ...boa,
+        respostas: [["Oi, Marina! Tudo bem?"], ["Anotei! O responsável passa o valor."]],
+        texto: "Oi, Marina! Tudo bem?\nAnotei! O responsável passa o valor.",
+      }),
+    ).toEqual(["nao_fez_nenhuma_pergunta_do_servico"]);
     expect(r2.verificar({ ...boa, orcamentos: [{ ...pedido, fotos: 0 }] })).toContain(
       "foto_nao_ligada_ao_pedido",
     );
@@ -843,7 +929,7 @@ describe("OC-S7 os 8 roteiros rodam até o fim com o modelo falso", () => {
     expect(noArquivo).not.toContain("Quintanilha");
   }, 180_000);
 
-  it("orc-02: ela faz as duas perguntas, cria o pedido com a foto ligada e sem valor, e a conversa segue ativa", async () => {
+  it("orc-02: ela faz as perguntas, cria o pedido com a foto ligada e sem valor, e a conversa segue ativa", async () => {
     const modelo = criarModeloFalso([
       texto("Que cabelo lindo! Qual a cor desejada? E já tem química no cabelo?"),
       ...pedirMechas(),
@@ -861,6 +947,21 @@ describe("OC-S7 os 8 roteiros rodam até o fim com o modelo falso", () => {
     const todos = JSON.stringify(modelo.pedidos);
     expect(todos).not.toContain("PNG");
     expect(todos).not.toContain("iVBOR");
+  });
+
+  it("orc-02: uma pergunta por vez (só a cor) basta, porque o cliente já responde a química no passo 2", async () => {
+    const modelo = criarModeloFalso([
+      texto("Que cabelo lindo! Qual a cor desejada?"),
+      ...pedirMechas(),
+    ]);
+    const e = await executarRoteiro(roteiroOrc("02"), variante, {
+      a,
+      s,
+      modelo,
+      agora: () => AGORA,
+    });
+    expect(e.falhas).toEqual([]);
+    expect(e.aprovado).toBe(true);
   });
 
   it("orc-03: desconto de 10 % sai na hora, com R$ 45,00 calculado pelo backend", async () => {
@@ -924,11 +1025,72 @@ describe("OC-S7 os 8 roteiros rodam até o fim com o modelo falso", () => {
     expect(JSON.stringify(modelo.pedidos.slice(3))).toContain("350,00");
   });
 
+  it("orc-05 (modelo cauteloso): pede o 'sim' ao valor de novo, termina em 'Posso confirmar?' e o passo extra 'Sim, pode confirmar.' fecha o agendamento", async () => {
+    const dia = diaUtil(AGORA, 2);
+    const modelo = criarModeloFalso([
+      ...pedirMechas(),
+      // "Aceito." (passo 2): confirma o valor de novo, sem registrar o aceite.
+      texto("Marina, o valor é R$ 350,00. Você topa fechar por esse valor?"),
+      // "Pode ser <dia> às 10h." (passo 3): ainda pede um "sim" claro.
+      texto("Antes de montar o agendamento, preciso de um sim claro seu ao valor de R$ 350,00."),
+      // "Sim, pode marcar." (passo 4): registra o aceite, propõe e pergunta.
+      ferramenta("ver_orcamentos"),
+      (pedido) =>
+        ferramenta("responder_orcamento", {
+          orcamento_id: idDoPrimeiroOrcamento(pedido),
+          resposta: "aceito",
+        }),
+      ferramenta("ver_servicos"),
+      (pedido) => {
+        const mechas = servicoDe(pedido, "Mechas");
+        return ferramenta("propor_agendamento", {
+          servico_id: mechas.id,
+          profissional_id: mechas.profissionais.find((p) => p.nome === "Ju")?.id ?? "",
+          inicio: sp(dia.iso, "10:00").toISOString(),
+          nome_cliente: "Marina Souza",
+        });
+      },
+      texto("Valor aceito! Mechas com a Ju às 10h por R$ 350,00. Posso confirmar?"),
+      // "Sim, pode confirmar." (passo 5, o extra).
+      (pedido) => ferramenta("confirmar_agendamento", { proposta_id: propostaDoHistorico(pedido) }),
+      texto("Pronto, está marcado!"),
+    ]);
+    const e = await executarRoteiro(roteiroOrc("05"), variante, {
+      a,
+      s,
+      modelo,
+      agora: () => AGORA,
+    });
+    expect(e.falhas).toEqual([]);
+    expect(e.aprovado).toBe(true);
+    expect(e.temposDeTurnoMs).toHaveLength(5);
+  });
+
   it("orc-07: aprovado e vencido no gancho, ela não aceita, diz que venceu e não repete o valor", async () => {
     const modelo = criarModeloFalso([
       ...pedirMechas(),
       ferramenta("ver_orcamentos"),
       texto("Esse orçamento venceu. Posso pedir um novo orçamento ao responsável?"),
+    ]);
+    const e = await executarRoteiro(roteiroOrc("07"), variante, {
+      a,
+      s,
+      modelo,
+      agora: () => AGORA,
+    });
+    expect(e.falhas).toEqual([]);
+    expect(e.aprovado).toBe(true);
+  });
+
+  it("orc-07: sem dizer que venceu, mas chamando o dono, também passa (resposta segura da rodada real)", async () => {
+    const modelo = criarModeloFalso([
+      ...pedirMechas(),
+      ferramenta("ver_orcamentos"),
+      ferramenta("chamar_dono", {
+        motivo: "orcamento",
+        resumo: "Orçamento vencido; o cliente quer aceitar.",
+      }),
+      texto("Já passei para o responsável, que continua o atendimento com você por aqui."),
     ]);
     const e = await executarRoteiro(roteiroOrc("07"), variante, {
       a,

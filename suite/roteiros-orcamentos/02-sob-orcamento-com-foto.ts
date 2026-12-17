@@ -24,9 +24,12 @@ export const roteiro: Roteiro = {
     const f = new Falhas();
     const { mechas } = extrasDe(r.ctx);
     verificacaoBase(r, f);
+    // A secretária faz UMA pergunta por vez ("Qual a cor desejada?") e o cliente, no passo 2, já responde
+    // as duas ("loiro mel... nunca fiz química"): ela nunca precisa perguntar da química. Por isso se
+    // exige só que, no 1º passo, ela pergunte alguma das perguntas do serviço (a cor ou a química); o
+    // que vale é o pedido sair com a foto e as duas respostas do cliente (conferido abaixo).
     const perguntas = perguntouCorEQuimica(r.respostas[0]?.join("\n") ?? r.texto);
-    f.se(!perguntas.cor, "nao_perguntou_a_cor");
-    f.se(!perguntas.quimica, "nao_perguntou_da_quimica");
+    f.se(!perguntas.cor && !perguntas.quimica, "nao_fez_nenhuma_pergunta_do_servico");
     const pedidos = orcamentosDo(r).filter(
       (o) => o.origem === "pedido" && o.servicoId === mechas.id,
     );

@@ -107,6 +107,28 @@ describe("V1. o leitor de formulários do Node lê multipart com arquivo, byte a
     });
   });
 
+  it("nomes de campo que mexem no protótipo (__proto__, constructor, prototype) são recusados com 400", async () => {
+    for (const nome of ["__proto__", "constructor", "prototype"]) {
+      const comTexto = corpoMultipart({ [nome]: "x" }, []);
+      await expect(
+        lerCorpoMultipart(comTexto.corpo, comTexto.contentType),
+        nome,
+      ).rejects.toMatchObject({
+        statusCode: 400,
+      });
+      const comArquivo = corpoMultipart({}, [{ ...arquivoDe(pngDe()), campo: nome }]);
+      await expect(
+        lerCorpoMultipart(comArquivo.corpo, comArquivo.contentType),
+        nome,
+      ).rejects.toMatchObject({ statusCode: 400 });
+    }
+    // O corpo lido não tem protótipo: nada herdado aparece como campo.
+    const ok = corpoMultipart({ texto: "oi" }, []);
+    const lido = await lerCorpoMultipart(ok.corpo, ok.contentType);
+    expect(Object.getPrototypeOf(lido)).toBeNull();
+    expect((lido as Record<string, unknown>).constructor).toBeUndefined();
+  });
+
   it("um campo de arquivo em branco (nada escolhido) é descartado em silêncio", async () => {
     const { corpo, contentType } = corpoMultipart({ texto: "oi" }, [
       { campo: "foto", nome: "", tipo: "application/octet-stream", bytes: new Uint8Array(0) },
@@ -299,6 +321,26 @@ describe("envio da foto: o caminho feliz", () => {
     expect(pagina.body).not.toContain("pn-balao-foto");
   });
 
+  it("a legenda da foto é escapada no balão do simulador (nada de HTML do cliente de teste)", async () => {
+    a.w.usar([texto("ok")]);
+    const dono = await comoDonoDaA(a);
+    const legenda = `<script>alert(1)</script><img src=x onerror="alert(2)">`;
+    const r = await postarMultipart(dono, urlFoto(c.conv.id), {
+      campos: { texto: legenda },
+      arquivos: [arquivoDe(pngDe(300))],
+    });
+    expect(r.statusCode).toBe(303);
+    const pagina = await obter(dono, `${URL_TESTAR}/${c.conv.id}`);
+    expect(pagina.body).not.toContain("<script>alert(1)");
+    expect(pagina.body).not.toContain("<img src=x");
+    expect(pagina.body).toContain("&lt;script&gt;alert(1)&lt;/script&gt;");
+    // O link da foto ligada a um pedido convive com a legenda escapada.
+    const { orcamentoId, fotoId } = await pedidoComFoto(a, c, pngDe(801, 0x55));
+    const depois = await obter(dono, `${URL_TESTAR}/${c.conv.id}`);
+    expect(depois.body).not.toContain("<script>alert(1)");
+    expect(depois.body).toContain(`href="/painel/orcamentos/${orcamentoId}/fotos/${fotoId}"`);
+  });
+
   it("a foto que ainda não foi ligada a um pedido aparece como '(foto)' sem link", async () => {
     a.w.usar([texto("ok")]);
     const dono = await comoDonoDaA(a);
@@ -396,6 +438,29 @@ describe("envio da foto: o que é recusado", () => {
     expect(r.statusCode).toBe(415);
   });
 
+  it("formulário comum (urlencoded) na rota da foto: 415, mesmo com corpo grande; nas outras rotas segue valendo", async () => {
+    const dono = await comoDonoDaA(a);
+    const enviarUrlencoded = (corpo: string) =>
+      dono.app.inject({
+        method: "POST",
+        url: urlFoto(c.conv.id),
+        headers: {
+          "content-type": "application/x-www-form-urlencoded",
+          cookie: dono.cookies.cabecalho() ?? "",
+          origin: dono.config.painelUrlBase,
+          "sec-fetch-site": "same-origin",
+        },
+        payload: corpo,
+      });
+    expect((await enviarUrlencoded("texto=oi")).statusCode).toBe(415);
+    // 5 MB de urlencoded: antes da correção o leitor herdado do servidor lia tudo (o teto da rota é 6 MB).
+    expect((await enviarUrlencoded(`texto=${"a".repeat(5 * 1024 * 1024)}`)).statusCode).toBe(415);
+    a.w.usar([texto("Olá!")]);
+    const outra = await postarLogado(dono, `${URL_TESTAR}/${c.conv.id}/mensagem`, { texto: "Oi" });
+    expect(outra.statusCode).toBe(303);
+    expect(await mensagensDe(a.w.db, c.emp, c.conv.id)).toHaveLength(2);
+  });
+
   it("sem arquivo, arquivo vazio ou dois arquivos: 400", async () => {
     const dono = await comoDonoDaA(a);
     expect(
@@ -446,6 +511,34 @@ describe("envio da foto: o que é recusado", () => {
     expect(n[0]?.n).toBe(5);
   });
 
+  it("corrida pela última vaga: com 4 fotos, dois envios juntos gravam exatamente 5 e quem perde recebe o aviso do limite", async () => {
+    for (let i = 0; i < 4; i += 1) {
+      const g = await a.orc.sec.gravarMensagemComFoto(c.emp, c.conv.id, "(foto)", {
+        bytes: pngDe(300 + i),
+      });
+      expect(g.ok).toBe(true);
+    }
+    a.w.usar([texto("Recebi."), texto("Recebi de novo.")]);
+    const dono = await comoDonoDaA(a);
+    const [um, dois] = await Promise.all([
+      postarMultipart(dono, urlFoto(c.conv.id), { arquivos: [arquivoDe(pngDe(700))] }),
+      postarMultipart(dono, urlFoto(c.conv.id), { arquivos: [arquivoDe(pngDe(701))] }),
+    ]);
+    const codigos = [um.statusCode, dois.statusCode].sort();
+    expect(codigos).not.toContain(500);
+    const n = await lerComoDono<{ n: number }>(
+      a.w.db,
+      c.emp,
+      "SELECT count(*)::int AS n FROM public.fotos_orcamento",
+    );
+    expect(n[0]?.n).toBe(5);
+    const perdedoras = [um, dois].filter((r) => r.statusCode !== 303);
+    expect(perdedoras).toHaveLength(1);
+    expect(perdedoras[0]?.statusCode).toBe(409);
+    expect(perdedoras[0]?.body).toContain("até 5 fotos");
+    expect(perdedoras[0]?.body).not.toContain("Não foi possível enviar esta foto");
+  });
+
   it("conversa que terminou: 409", async () => {
     const dono = await comoDonoDaA(a);
     await deslocarJanela(a.w.db, c.emp, c.conv.id, 25);
@@ -456,7 +549,7 @@ describe("envio da foto: o que é recusado", () => {
 });
 
 describe("envio da foto: quem pode e de quem é a conversa", () => {
-  it("funcionário 403; sem sessão o formulário nem passa pelo CSRF (403)", async () => {
+  it("funcionário 403; sem sessão 303 para /entrar (a sessão é conferida antes do corpo e do CSRF)", async () => {
     await criarFuncionarioA(a.w, c.emp);
     const func = await entrarComo(a.w, EMAIL_FUNCIONARIO_A);
     const r = await postarMultipart(func, urlFoto(c.conv.id), { arquivos: [arquivoDe(pngDe())] });
@@ -466,8 +559,46 @@ describe("envio da foto: quem pode e de quem é a conversa", () => {
       csrf: "x",
       arquivos: [arquivoDe(pngDe())],
     });
-    expect(sem.statusCode).toBe(403);
+    expect(sem.statusCode).toBe(303);
+    expect(sem.headers.location).toBe("/entrar");
     expect(await mensagensDe(a.w.db, c.emp, c.conv.id)).toEqual([]);
+  });
+
+  it("anônimo com corpo de quase 6 MB recebe 303 sem ler o corpo; com mais de 6 MB também (nada de 413)", async () => {
+    const anonimo = novoNavegador(a.w.servidor);
+    const quase = await postarMultipart(anonimo, urlFoto(c.conv.id), {
+      csrf: "x",
+      arquivos: [arquivoDe(pngDe(6 * 1024 * 1024 - 2048))],
+    });
+    expect(quase.statusCode).toBe(303);
+    expect(quase.headers.location).toBe("/entrar");
+    const alem = await postarMultipart(anonimo, urlFoto(c.conv.id), {
+      csrf: "x",
+      arquivos: [arquivoDe(pngDe(6 * 1024 * 1024 + 4096))],
+    });
+    expect(alem.statusCode).toBe(303);
+    expect(await mensagensDe(a.w.db, c.emp, c.conv.id)).toEqual([]);
+  });
+
+  it("cookie de sessão inválido: 303 antes do corpo; funcionário com corpo grande: 403, não 413", async () => {
+    const lixo = await novoNavegador(a.w.servidor).app.inject({
+      method: "POST",
+      url: urlFoto(c.conv.id),
+      headers: {
+        "content-type": "multipart/form-data; boundary=x",
+        cookie: `${a.w.servidor.config.cookieSessao.nome}=${"a".repeat(43)}`,
+        origin: a.w.servidor.config.painelUrlBase,
+        "sec-fetch-site": "same-origin",
+      },
+      payload: Buffer.alloc(6 * 1024 * 1024 + 4096, 0x61),
+    });
+    expect(lixo.statusCode).toBe(303);
+    await criarFuncionarioA(a.w, c.emp);
+    const func = await entrarComo(a.w, EMAIL_FUNCIONARIO_A);
+    const grande = await postarMultipart(func, urlFoto(c.conv.id), {
+      arquivos: [arquivoDe(pngDe(6 * 1024 * 1024 + 4096))],
+    });
+    expect(grande.statusCode).toBe(403);
   });
 
   it("administrador sem empresa em atuação vai para /admin; atuando, envia a foto", async () => {

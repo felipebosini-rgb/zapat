@@ -178,6 +178,7 @@ describe("quem acessa", () => {
       `${BASE}/${id}/nao-orcar`,
       `${BASE}/${id}/cancelar`,
       `${BASE}/regras`,
+      `${BASE}/regras/servico/${c.orcMundo.mechas}`,
     ]) {
       const semToken = await postarForm(dono, url, campos("350,00"));
       expect(semToken.statusCode, url).toBe(403);
@@ -575,7 +576,7 @@ describe("a foto servida pelo painel", () => {
     expect(r.headers["content-type"]).toBe("image/jpeg");
     expect(r.headers["x-content-type-options"]).toBe("nosniff");
     expect(r.headers["cache-control"]).toBe("private, no-store");
-    expect(r.headers["content-security-policy"]).toBe("default-src 'none'");
+    expect(r.headers["content-security-policy"]).toBe("default-src 'none'; sandbox");
     expect(r.headers["content-disposition"]).toBe("inline");
   });
 
@@ -801,6 +802,63 @@ describe("as regras de orçamento e desconto", () => {
       perguntas: "",
     });
     expect(ruim.statusCode).toBe(404);
+  });
+
+  it("serviço inativo: 404 também com dado válido, e nada é gravado", async () => {
+    const dono = await comoDonoDaA(a);
+    await lerComoDono(a.w.db, c.emp, "UPDATE public.servicos SET ativo = false WHERE id = $1", [
+      c.orcMundo.progressiva,
+    ]);
+    const url = `${BASE}/regras/servico/${c.orcMundo.progressiva}`;
+    const valido = await postarLogado(dono, url, {
+      tipo_preco: "sob_orcamento",
+      desconto: "5",
+      perguntas: "Qual o comprimento?",
+    });
+    expect(valido.statusCode).toBe(404);
+    const ruim = await postarLogado(dono, url, { tipo_preco: "xx", desconto: "", perguntas: "" });
+    expect(ruim.statusCode).toBe(404);
+    const serv = await lerComoDono<{ tipo_preco: string }>(
+      a.w.db,
+      c.emp,
+      "SELECT tipo_preco FROM public.servicos WHERE id = $1",
+      [c.orcMundo.progressiva],
+    );
+    expect(serv[0]?.tipo_preco).not.toBe("sob_orcamento");
+  });
+
+  it("o que o dono digitou e volta no 400 é escapado (nome do serviço, perguntas, regras da empresa)", async () => {
+    const dono = await comoDonoDaA(a);
+    await lerComoDono(a.w.db, c.emp, "UPDATE public.servicos SET nome = $2 WHERE id = $1", [
+      c.orcMundo.mechas,
+      "Mechas <script>alert(7)</script>",
+    ]);
+    const pagina = await obter(dono, `${BASE}/regras`);
+    expect(pagina.body).not.toContain("<script>alert(7)");
+    expect(pagina.body).toContain("Mechas &lt;script&gt;alert(7)&lt;/script&gt;");
+
+    const ruim = await postarLogado(dono, `${BASE}/regras/servico/${c.orcMundo.mechas}`, {
+      tipo_preco: "gratis",
+      desconto: `"><script>alert(8)</script>`,
+      perguntas: `</textarea><script>alert(9)</script>`,
+    });
+    expect(ruim.statusCode).toBe(400);
+    for (const n of ["alert(7)", "alert(8)", "alert(9)"]) {
+      expect(ruim.body).not.toContain(`<script>${n}`);
+    }
+    expect(ruim.body).not.toContain("</textarea><script>");
+    expect(ruim.body).toContain("&lt;script&gt;alert(9)&lt;/script&gt;");
+
+    const regras = await postarLogado(dono, `${BASE}/regras`, {
+      desconto: `"><script>alert(10)</script>`,
+      limite: `<script>alert(11)</script>`,
+      validade: `<script>alert(12)</script>`,
+    });
+    expect(regras.statusCode).toBe(400);
+    for (const n of ["alert(10)", "alert(11)", "alert(12)"]) {
+      expect(regras.body).not.toContain(`<script>${n}`);
+    }
+    expect(regras.body).toContain("&lt;script&gt;alert(11)&lt;/script&gt;");
   });
 
   it("pôr um serviço como sob orçamento pelas regras liga os orçamentos da empresa", async () => {

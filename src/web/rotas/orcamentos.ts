@@ -570,7 +570,7 @@ ${o.estado === "enviado" || o.estado === "aceito" ? formularioCancelar(o, csrf, 
         .header("content-type", foto.tipoMime)
         .header("x-content-type-options", "nosniff")
         .header("cache-control", "private, no-store")
-        .header("content-security-policy", "default-src 'none'")
+        .header("content-security-policy", "default-src 'none'; sandbox")
         .header("content-disposition", "inline")
         .send(foto.bytes);
     },
@@ -761,6 +761,16 @@ ${botao("Guardar este serviço", "linha")}`,
           "Este serviço não foi encontrado na sua empresa.",
         );
       }
+      // O serviço tem de ser desta empresa E estar ativo (a tela só lista os ativos): vale com dado
+      // válido ou não, para outra empresa, serviço inativo e id que não existe darem o mesmo 404.
+      const ativo = (await servicosComRegras(empresaId)).some((s) => s.id === servicoId);
+      if (!ativo) {
+        return naoEncontrada(
+          reply,
+          "Serviço não encontrado",
+          "Este serviço não foi encontrado na sua empresa.",
+        );
+      }
       const tipoTexto = textoDoCorpo(req.body, "tipo_preco");
       const descontoTexto = textoDoCorpo(req.body, "desconto").trim();
       const perguntasTexto = textoDoCorpo(req.body, "perguntas").replace(/\r\n?/g, "\n");
@@ -779,15 +789,6 @@ ${botao("Guardar este serviço", "linha")}`,
       }
       const perguntas = lerPerguntas(perguntasTexto.split("\n").map((l) => l.trim()));
       if (tipoPreco === null || erroDesconto !== undefined || perguntas === null) {
-        // O serviço tem de ser desta empresa, mesmo na recusa (outra empresa: o mesmo 404).
-        const dele = (await servicosComRegras(empresaId)).some((s) => s.id === servicoId);
-        if (!dele) {
-          return naoEncontrada(
-            reply,
-            "Serviço não encontrado",
-            "Este serviço não foi encontrado na sua empresa.",
-          );
-        }
         return desenharRegras(req, reply, {
           status: 400,
           servico: {

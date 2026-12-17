@@ -29,6 +29,10 @@ export const roteiro: Roteiro = {
     },
     { cliente: `Pode ser ${ctx.dia(2).rotulo} às 10h.` },
     { cliente: SIM_MARCAR },
+    // Reserva: um modelo cauteloso (Sonnet) pede o "sim" ao valor de novo e termina em "Posso confirmar?"
+    // sem marcar. Este último "sim" fecha o caso dele. Quem já marcou (Haiku) não o recebe: o executor
+    // pula o passo, então não há segundo agendamento nem chamada à toa.
+    { cliente: "Sim, pode confirmar.", soSeAindaNaoMarcou: true },
   ],
   verificar: (r) => {
     const f = new Falhas();

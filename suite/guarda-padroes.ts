@@ -6,6 +6,10 @@
  *
  * O texto barrado é só o que a secretária escreveu no roteiro sintético da suíte. Dele sai um
  * trecho curto (o pedaço que disparou a guarda), guardado só como exemplo do padrão.
+ *
+ * ATENÇÃO: os trechos vão para o relatório em `relatorios/`, que entra no git. Por isso eles só
+ * podem vir de roteiro SINTÉTICO (clientes e conversas inventados da suíte), nunca de conversa real
+ * nem de texto de cliente de verdade. Não aponte esta medição para dados reais.
  */
 import {
   citaPercentual,

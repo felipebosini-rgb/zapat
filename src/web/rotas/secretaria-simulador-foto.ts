@@ -103,6 +103,14 @@ function tratarErro(erro: FastifyError, req: FastifyRequest, reply: FastifyReply
 
 export function registrarSecretariaSimuladorFoto(app: FastifyInstance): void {
   app.register(async (sub) => {
+    // O plugin herda os leitores do servidor (só o de formulário comum, com 16 KB). Com o `bodyLimit` de
+    // 6 MB da rota, esse leitor herdado aceitaria até 6 MB de `application/x-www-form-urlencoded` antes
+    // de qualquer conferência: aqui só entra multipart. Qualquer outro leitor herdado cai fora também.
+    for (const tipo of ["application/x-www-form-urlencoded", "application/json", "text/plain"]) {
+      if (sub.hasContentTypeParser(tipo)) {
+        sub.removeContentTypeParser(tipo);
+      }
+    }
     registrarLeitorMultipart(sub);
     sub.setErrorHandler(tratarErro);
 
@@ -121,9 +129,29 @@ export function registrarSecretariaSimuladorFoto(app: FastifyInstance): void {
       });
     }
 
+    const paginaDeLimite = (
+      req: FastifyRequest,
+      reply: FastifyReply,
+      conversaId: string,
+    ): FastifyReply =>
+      paginaDeErro(
+        req,
+        reply,
+        409,
+        conversaId,
+        `Cada conversa de teste recebe até ${FOTOS_POR_CONVERSA_MAX} fotos. Comece uma nova conversa para enviar mais.`,
+      );
+
     sub.post<{ Params: { conversaId: string } }>(
       `${URL_TESTAR}/:conversaId/foto`,
-      { preHandler: exigirConfigurador, bodyLimit: CORPO_FOTO_MAX_BYTES },
+      {
+        // Sessão e papel ANTES de ler o corpo (o corpo tem até 6 MB): anônimo recebe 303 para /entrar e
+        // funcionário 403 sem que nada do corpo seja lido. O preHandler repete a guarda (a varredura de
+        // guardas olha o preHandler e ele é a garantia de que `sessaoDaRequisicao` vale no handler).
+        onRequest: exigirConfigurador,
+        preHandler: exigirConfigurador,
+        bodyLimit: CORPO_FOTO_MAX_BYTES,
+      },
       async (req, reply) => {
         const empresaId = empresaDaConfiguracao(req);
         const sessao = sessaoDaRequisicao(req);
@@ -222,13 +250,7 @@ export function registrarSecretariaSimuladorFoto(app: FastifyInstance): void {
         // Aviso amigável do limite; quem garante o limite de verdade é o banco, na mesma transação.
         const fotos = await fotosDaConversa(empresaId, conversa.id);
         if (fotos.length >= FOTOS_POR_CONVERSA_MAX) {
-          return paginaDeErro(
-            req,
-            reply,
-            409,
-            conversa.id,
-            `Cada conversa de teste recebe até ${FOTOS_POR_CONVERSA_MAX} fotos. Comece uma nova conversa para enviar mais.`,
-          );
+          return paginaDeLimite(req, reply, conversa.id);
         }
 
         const telefone = await telefoneDaConversa(empresaId, conversa.id);
@@ -274,7 +296,13 @@ export function registrarSecretariaSimuladorFoto(app: FastifyInstance): void {
                 );
               case "duplicada":
                 return paginaDeErro(req, reply, 409, conversa.id, "Esta mensagem já foi recebida.");
-              case "dado_invalido":
+              case "dado_invalido": {
+                // O banco recusa a foto de além do limite na mesma transação e a secretária devolve só
+                // "dado inválido": quem perdeu uma corrida pela última vaga recebe o aviso do limite.
+                const agora = await fotosDaConversa(empresaId, conversa.id);
+                if (agora.length >= FOTOS_POR_CONVERSA_MAX) {
+                  return paginaDeLimite(req, reply, conversa.id);
+                }
                 return paginaDeErro(
                   req,
                   reply,
@@ -282,6 +310,7 @@ export function registrarSecretariaSimuladorFoto(app: FastifyInstance): void {
                   conversa.id,
                   "Não foi possível enviar esta foto. Confira o arquivo e tente de novo. Se continuar, o envio de fotos pode não estar disponível neste ambiente.",
                 );
+              }
               default: {
                 const _exaustivo: never = r.motivo;
                 return _exaustivo;

@@ -49,13 +49,15 @@ function corpoInvalido(): Error {
   });
 }
 
+const NOMES_PROIBIDOS: ReadonlySet<string> = new Set(["__proto__", "constructor", "prototype"]);
+
 export function ehArquivoRecebido(v: unknown): v is ArquivoRecebido {
   return typeof v === "object" && v !== null && (v as { tipo?: unknown }).tipo === "arquivo";
 }
 
 /**
  * Lê um corpo multipart já em memória. Recusa (400): corpo que não é multipart de verdade, campo
- * repetido, campo demais, texto grande demais e arquivo demais. Um campo de arquivo sem arquivo
+ * repetido, campo chamado `__proto__`/`constructor`/`prototype`, campo demais, texto grande demais e arquivo demais. Um campo de arquivo sem arquivo
  * escolhido (o navegador manda uma parte vazia) é descartado em silêncio.
  */
 export async function lerCorpoMultipart(
@@ -69,12 +71,16 @@ export async function lerCorpoMultipart(
   } catch {
     throw corpoInvalido();
   }
-  const saida: Record<string, CampoMultipart> = {};
+  // Objeto sem protótipo, e nomes que mexem no protótipo são recusados (400): o nome do campo vem do cliente.
+  const saida: Record<string, CampoMultipart> = Object.create(null) as Record<
+    string,
+    CampoMultipart
+  >;
   let campos = 0;
   let arquivos = 0;
   for (const [nome, valor] of dados.entries()) {
     campos += 1;
-    if (campos > limites.maxCampos || Object.hasOwn(saida, nome)) {
+    if (campos > limites.maxCampos || NOMES_PROIBIDOS.has(nome) || Object.hasOwn(saida, nome)) {
       throw corpoInvalido();
     }
     if (typeof valor === "string") {

@@ -117,6 +117,12 @@ export interface PassoRoteiro {
   readonly antes?: (e: ApoioDoRoteiro) => Promise<void>;
   readonly dono?: (e: ApoioDoDono) => Promise<void>;
   readonly foto?: FotoDoPasso;
+  /**
+   * Passo de reserva: o executor o PULA se o cliente já tem agendamento confirmado depois do passo
+   * anterior (ele só serve a quem ainda pediu mais uma confirmação). Assim a mensagem extra nunca
+   * pode gerar um segundo agendamento nem custar uma chamada à toa.
+   */
+  readonly soSeAindaNaoMarcou?: boolean;
 }
 
 /** O que um passo pode pedir ao executor. */
