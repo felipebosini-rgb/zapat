@@ -191,7 +191,7 @@ export function criarSecretariaPainel({
              FROM public.avisos_dono a
              LEFT JOIN public.conversas c
                     ON c.empresa_id = a.empresa_id AND c.id = a.conversa_id
-            WHERE a.empresa_id = $1 AND a.resolvido_em IS NULL
+            WHERE a.empresa_id = $1 AND a.resolvido_em IS NULL AND a.tipo <> 'orcamento'
             ORDER BY a.criado_em DESC, a.id DESC`,
           [empresaId],
         );

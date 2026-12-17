@@ -119,7 +119,7 @@ export const ESTADOS_PROPOSTA = [
 ] as const;
 export type EstadoProposta = (typeof ESTADOS_PROPOSTA)[number];
 
-export const TIPOS_AVISO = ["precisa_do_dono", "cota_80", "cota_100"] as const;
+export const TIPOS_AVISO = ["precisa_do_dono", "cota_80", "cota_100", "orcamento"] as const;
 export type TipoAviso = (typeof TIPOS_AVISO)[number];
 
 export const ESFORCOS = ["low", "medium", "high"] as const;
