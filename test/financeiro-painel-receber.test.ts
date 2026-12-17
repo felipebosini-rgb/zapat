@@ -454,6 +454,42 @@ describe("R7 taxa do cartão: conferir antes de gravar", () => {
     ]);
   });
 
+  it("atendimento de ontem no cartão: a data de ontem atravessa GET, conferência e Confirmar (e o segundo Confirmar não duplica)", async () => {
+    await comTaxa();
+    const s = await f.entrarComoDono();
+    const ontem = diaDeHoje(-1);
+    const ag = await semearAtendimento(f.w.db, f.cenario(), { dia: ontem, preco: 10000 });
+    const tela = await obter(s, `${RECEBER(ag)}?dia=${ontem}`);
+    expect(tela.statusCode).toBe(200);
+    expect(valorDoCampo(tela.body, "data")).toBe(ontem);
+    const corpo = {
+      dia: ontem,
+      valor: "100,00",
+      forma: "cartao_credito",
+      data: ontem,
+    };
+    const conferencia = await postarLogado(s, RECEBER(ag), corpo);
+    expect(conferencia.statusCode).toBe(200);
+    expect(textoVisivel(conferencia.body)).toContain("A maquininha fica com R$ 4,99.");
+    expect(valorDoCampo(conferencia.body, "data")).toBe(ontem);
+    expect(await lancamentosDe(f.w.db, f.empresaA())).toHaveLength(0);
+    const confirmar = await postarLogado(s, RECEBER(ag), { ...corpo, acao: "confirmar" });
+    expect(confirmar.statusCode).toBe(303);
+    expect(localizacao(confirmar)).toBe(`/painel/financeiro?dia=${ontem}&ok=recebido_com_taxa`);
+    const linhas = await lancamentosDe(f.w.db, f.empresaA());
+    expect(linhas.map((l) => [l.tipo, l.valor_centavos, l.origem, l.data])).toEqual([
+      ["entrou", 10000, "atendimento", ontem],
+      ["saiu", 499, "taxa_cartao", ontem],
+    ]);
+    const repetido = await postarLogado(s, RECEBER(ag), { ...corpo, acao: "confirmar" });
+    expect(repetido.statusCode).toBe(303);
+    expect(localizacao(repetido)).toBe(`/painel/financeiro?dia=${ontem}&ok=ja_recebido`);
+    const depois = await lancamentosDe(f.w.db, f.empresaA());
+    expect(depois.filter((l) => l.tipo === "entrou")).toHaveLength(1);
+    expect(depois.filter((l) => l.origem === "taxa_cartao")).toHaveLength(1);
+    expect(depois).toHaveLength(2);
+  });
+
   it("Pix e taxa em branco não passam pela conferência", async () => {
     await comTaxa();
     const s = await f.entrarComoDono();

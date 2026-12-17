@@ -43,7 +43,12 @@ function dados(perfil: Perfil): DadosSessao {
 }
 
 const sessoes = new Map<string, DadosSessao>();
-const coletadas: { method: string; url: string; preHandler: RouteOptions["preHandler"] }[] = [];
+const coletadas: {
+  method: string;
+  url: string;
+  preHandler: RouteOptions["preHandler"];
+  rota: RouteOptions;
+}[] = [];
 let s: ServidorDeTeste;
 
 beforeAll(async () => {
@@ -51,7 +56,7 @@ beforeAll(async () => {
     buscarSessao: async (tokenHash) => sessoes.get(tokenHash.toString("hex")) ?? null,
     aoRegistrarRota: (rota) => {
       for (const method of [rota.method].flat()) {
-        coletadas.push({ method, url: rota.url, preHandler: rota.preHandler });
+        coletadas.push({ method, url: rota.url, preHandler: rota.preHandler, rota });
       }
     },
     registrarRotas: (app: FastifyInstance) => {
@@ -96,7 +101,12 @@ function comUuid(url: string): string {
 }
 
 /** As rotas do financeiro, sem repetição, como `{ método, url }` (HEAD automático fica de fora). */
-function rotasDoFinanceiro(): { method: string; url: string; preHandler: unknown }[] {
+function rotasDoFinanceiro(): {
+  method: string;
+  url: string;
+  preHandler: unknown;
+  rota: RouteOptions;
+}[] {
   return coletadas.filter((r) => /financeiro/i.test(r.url) && r.method !== "HEAD");
 }
 
@@ -120,6 +130,16 @@ describe("G1 toda rota do financeiro tem a guarda", () => {
     expect(rotas.filter((r) => r.method === "POST")).toHaveLength(6);
     for (const r of rotas) {
       expect([r.preHandler].flat(), `${r.method} ${r.url}`).toContain(exigirFinanceiro);
+    }
+  });
+
+  it("a guarda é o PRIMEIRO preHandler e nenhuma rota tem gancho próprio que rode antes dela", () => {
+    for (const r of rotasDoFinanceiro()) {
+      const rotulo = `${r.method} ${r.url}`;
+      expect([r.preHandler].flat()[0], `${rotulo}: primeiro preHandler`).toBe(exigirFinanceiro);
+      expect(r.rota.onRequest, `${rotulo}: onRequest próprio`).toBeUndefined();
+      expect(r.rota.preParsing, `${rotulo}: preParsing próprio`).toBeUndefined();
+      expect(r.rota.preValidation, `${rotulo}: preValidation próprio`).toBeUndefined();
     }
   });
 

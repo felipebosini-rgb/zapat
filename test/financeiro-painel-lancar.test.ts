@@ -518,6 +518,23 @@ describe("a taxa da maquininha: conferência sem JavaScript", () => {
     expect(Number(entradaGravada?.valor_centavos)).toBe(10000);
   });
 
+  it("campos forjados taxa=0 e taxaCentavos=0 no Confirmar são ignorados: a taxa gravada é a do servidor", async () => {
+    const s = await f.entrarComoDono();
+    const pedido = await abrir(s, ENTROU);
+    const r = await postarLogado(
+      s,
+      ENTROU,
+      credito(pedido, { acao: "confirmar", taxa: "0", taxaCentavos: "0" }),
+    );
+    expect(r.statusCode).toBe(303);
+    expect(lerLocation(r)).toBe("/painel/financeiro?ok=entrou_com_taxa");
+    const todas = await linhas();
+    expect(todas).toHaveLength(2);
+    const taxa = todas.find((l) => l.origem === "taxa_cartao");
+    expect(Number(taxa?.valor_centavos)).toBe(499);
+    expect(taxa?.taxa_bp).toBe(499);
+  });
+
   it("toque duplo no Confirmar: continua uma entrada e uma taxa", async () => {
     const s = await f.entrarComoDono();
     const pedido = await abrir(s, ENTROU);

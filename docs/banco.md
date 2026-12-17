@@ -626,6 +626,8 @@ Também viram aviso calmo, não erro (303 com aviso informativo): `ja_recebido`,
 
 **Outros limites registrados.** Se a taxa da maquininha mudar entre a conferência e o Confirmar, o banco grava a vigente no Confirmar (a mensagem final é genérica). Atendimento remarcado depois de recebido segue podendo ser recebido de novo (limite da 2.5a; o aviso fica para a 2.5b-2).
 
+**Limites conhecidos das rotas (revisão de segurança).** (a) Para o funcionário, um POST com tipo de corpo não aceito (JSON, multipart) numa rota do financeiro dá 415, em vez do 403 de um endereço inexistente: revela só que a rota existe, sem dado nenhum; corrigir exigiria mudar o tratamento global de corpos (decisão futura). (b) Pedido repetido com conteúdo diferente (a resposta se perdeu e o dono mudou o valor na mesma página) é tratado como toque duplo: o índice único de `pedido` mantém o valor do primeiro envio e a tela avisa "guardado uma vez só".
+
 **Para testes.** `test/ajudantes/financeiro-web.ts` (`abrirAmbienteFinanceiroWeb`, `recomecarFinanceiroWeb`, `fecharAmbienteFinanceiroWeb`, `textoVisivel`, `valorDoCampo`, `opcaoMarcada`, `avisosDe`, `palavraProibidaEm`). Arquivos: `test/financeiro-servico-limites.test.ts` (FL1 a FL7), `test/financeiro-guarda.test.ts` (G1 a G7), `test/financeiro-painel-{inicio,receber,lancar,pagar,mes,resultado}.test.ts` e `test/financeiro-textos.test.ts` (funções puras e a varredura de palavras proibidas, `<script` e `style="` em todas as telas, com banco).
 
 **Reversão.** Sem conversão de dados. Reverter o código deixa a coluna e o índice (anuláveis, inofensivos, ignorados pelo código anterior); os ajustes do Paguei e do Recebido voltam ao comportamento da 2.5a.

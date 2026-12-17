@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ComEmpresa } from "../src/db/com-empresa.ts";
 import { ErroFinanceiro } from "../src/db/financeiro.ts";
 import { criarFinanceiroDia } from "../src/db/financeiro-dia.ts";
@@ -180,6 +180,46 @@ describe("FL2 'mês atual' no fuso da empresa", () => {
     expect(await fin.pagarContaFixa(q, pagamento(fx, depois))).toEqual({
       ok: false,
       motivo: "mes_adiantado",
+    });
+  });
+
+  describe("com o relógio do Node longe do presente", () => {
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it("o mês atual vem do banco: +1 passa, +2 é mes_adiantado, sem mês grava o do banco", async () => {
+      const empresa = await semearEmpresa(a, { fuso: "America/Sao_Paulo" });
+      const q = donoDe(a, empresa);
+      const fx = await semearContaFixa(a, empresa, { inicioMes: "2026-01-01" });
+      const { hoje } = await comoDonoAtor(a.dono, empresa, a.ator, async (cx) => {
+        const { rows } = await cx.query<{ hoje: string }>(
+          `SELECT to_char((clock_timestamp() AT TIME ZONE e.fuso_horario)::date, 'YYYY-MM-DD') AS hoje
+             FROM public.empresas e WHERE e.id = $1`,
+          [empresa],
+        );
+        return rows[0] ?? { hoje: "" };
+      });
+      const atual = `${hoje.slice(0, 7)}-01`;
+      // Só o `Date` do Node vai para 2031 (timers e I/O do driver pg seguem reais). Se o código
+      // lesse o mês do relógio do Node, o mês do banco + 1 seria recusado como conta_nao_comecou
+      // ou aceito o errado.
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime("2031-06-15T12:00:00Z");
+      expect(new Date().getUTCFullYear()).toBe(2031);
+      expect(
+        (await fin.pagarContaFixa(q, pagamento(fx, somarMeses(atual, 1).slice(0, 7)))).ok,
+      ).toBe(true);
+      expect(await fin.pagarContaFixa(q, pagamento(fx, somarMeses(atual, 2).slice(0, 7)))).toEqual({
+        ok: false,
+        motivo: "mes_adiantado",
+      });
+      const r = await fin.pagarContaFixa(q, { contaFixaId: fx, valorCentavos: 1000, forma: "pix" });
+      expect(r.ok).toBe(true);
+      vi.useRealTimers();
+      const ls = await lancamentosDe(a, empresa);
+      expect(ls).toHaveLength(2);
+      expect(ls.map((l) => l.referencia_mes).sort()).toEqual([atual, somarMeses(atual, 1)].sort());
     });
   });
 
