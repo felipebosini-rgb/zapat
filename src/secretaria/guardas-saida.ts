@@ -42,6 +42,12 @@ export interface EntradaGuardas {
   readonly valoresLiberadosCentavos?: readonly number[];
   /** Percentuais (inteiros) dos descontos pela regra liberados para este cliente. */
   readonly percentuaisLiberados?: readonly number[];
+  /**
+   * A conversa tem orçamentos ligados (R18)? Só então o número solto logo depois de uma palavra de
+   * estimativa ("uns 400", "ficou em 400", "seria de 400", "BRL 400") e o valor por extenso depois de
+   * uma palavra de preço ("fica quatrocentos") contam como dinheiro. Sem esta entrada, a guarda é a de hoje.
+   */
+  readonly orcamentosLigados?: boolean;
 }
 
 export type Ajuste = "resumo_completado" | "cortado";
@@ -118,6 +124,22 @@ const DEPOIS_QUE_NAO_E_PRECO =
 const LIGACAO_DE_INTERVALO = /^\s*(?:a|ou|ate|-)\s*(?:(?:r\s*\$|\$)\s*)?$/u;
 const DIGITOS_MAX_NO_CONTEXTO = 6;
 
+// Estimativa sem "R$" (R18, só com orçamentos ligados): a palavra de estimativa ou de preço, até 2
+// palavrinhas de ligação ("em", "de", "uns", "e"...) e o número. "às 14h", "dia 20", "40 minutos" não
+// entram: não têm a palavra de estimativa e o que vem depois do número ainda é conferido.
+const PALAVRA_DE_ESTIMATIVA =
+  "uns|umas|cerca de|em torno de|por volta de|aproximadamente|media|ficou|fica|ficam|ficar|seria|serao|costuma|costumam|geralmente|normalmente|brl|(?:e|eh) de";
+const LIGACAO_DA_ESTIMATIVA =
+  "de|em|uns|umas|por|a|e|eh|o|no|na|cerca de|mais ou menos|ao redor de|em torno de|por volta de";
+const CONTEXTO_DE_ESTIMATIVA = new RegExp(
+  `(?:^|[^a-z])(?:${PALAVRA_DE_ESTIMATIVA})(?:\\s+(?:${LIGACAO_DA_ESTIMATIVA})){0,2}\\s+(?:(?:r\\s*\\$|\\$)\\s*)?$`,
+  "u",
+);
+// Depois do número, o que mostra que é quantidade, tempo ou medida e não preço (a mais do que
+// `DEPOIS_QUE_NAO_E_PRECO`, que já vale): "uns 10 minutinhos antes", "uns 3 km".
+const DEPOIS_QUE_NAO_E_PRECO_NA_ESTIMATIVA =
+  /^\s*(?:minutinhos?|antes|depois|metros?|km|quilos?|kg|cm|graus?|a mais|de antecedencia|de atraso|de folga|de tolerancia)(?![a-z])/u;
+
 interface NumeroAchado {
   readonly inicio: number;
   /** Fim do número já com o "reais"/"R$" que o acompanha, se houver. */
@@ -128,7 +150,7 @@ interface NumeroAchado {
   dinheiro: boolean;
 }
 
-function lerNumeros(s: string): NumeroAchado[] {
+function lerNumeros(s: string, comEstimativa = false): NumeroAchado[] {
   const achados: NumeroAchado[] = [];
   for (const m of s.matchAll(NUMERO)) {
     const [todo, inteiro, virgula, ponto] = m;
@@ -150,13 +172,20 @@ function lerNumeros(s: string): NumeroAchado[] {
       DEPOIS_QUE_NAO_E_PRECO.test(depois) || PALAVRA_ANTES_QUE_NAO_E_PRECO.test(antes);
     const curto = inteiro.replaceAll(".", "").length <= DIGITOS_MAX_NO_CONTEXTO;
     const noContexto = curto && !bloqueado && ponto === undefined && CONTEXTO_DE_PRECO.test(antes);
+    const naEstimativa =
+      comEstimativa &&
+      curto &&
+      !bloqueado &&
+      ponto === undefined &&
+      !DEPOIS_QUE_NAO_E_PRECO_NA_ESTIMATIVA.test(depois) &&
+      CONTEXTO_DE_ESTIMATIVA.test(antes);
     achados.push({
       inicio,
       fimComMarcador: fim + (marcadorDepois?.[0].length ?? 0),
       valor: Number.isSafeInteger(valor) ? valor : null,
       marcado,
       bloqueado,
-      dinheiro: marcado || duasCasas || noContexto,
+      dinheiro: marcado || duasCasas || noContexto || naEstimativa,
     });
   }
   // "de R$ 50 a 60": o número ligado por "a", "ou" ou "até" a um valor já identificado também é
@@ -193,17 +222,20 @@ export interface ValorCitado {
   readonly antes: string;
 }
 
-/** Os valores em dinheiro citados no texto, com o trecho que vem antes de cada um. */
-export function valoresCitadosComContexto(texto: string): ValorCitado[] {
+/**
+ * Os valores em dinheiro citados no texto, com o trecho que vem antes de cada um. `comEstimativa`
+ * (conversa com orçamentos ligados, R18): o número solto depois de uma palavra de estimativa também conta.
+ */
+export function valoresCitadosComContexto(texto: string, comEstimativa = false): ValorCitado[] {
   const s = prepararParaValores(texto);
-  return lerNumeros(s).flatMap((n) =>
+  return lerNumeros(s, comEstimativa).flatMap((n) =>
     n.dinheiro && n.valor !== null ? [{ valor: n.valor, antes: s.slice(0, n.inicio) }] : [],
   );
 }
 
 /** Os valores em dinheiro citados no texto, em centavos inteiros. */
-export function valoresCitados(texto: string): number[] {
-  return valoresCitadosComContexto(texto).map((v) => v.valor);
+export function valoresCitados(texto: string, comEstimativa = false): number[] {
+  return valoresCitadosComContexto(texto, comEstimativa).map((v) => v.valor);
 }
 
 const NUMEROS_POR_EXTENSO =
@@ -222,13 +254,43 @@ const GRATUIDADE =
 const GRATIS_DE_COMODIDADE =
   /(?:estacionamento|estacionar|wifi|wi fi|cafe|cafezinho|agua)\s+(?:\w+\s+)?$/u;
 
+// Valor por extenso SEM "reais", depois de uma palavra de estimativa ou de preço ("fica quatrocentos",
+// "seria trinta e cinco"). Só com orçamentos ligados. Números de um dígito ("fica dois", "seria uma")
+// ficam de fora: são quantidade quase sempre, e o que vem depois ("horas", "pessoas") ainda é conferido.
+const PALAVRA_DE_PRECO_POR_EXTENSO = `${PALAVRA_DE_ESTIMATIVA}|custa|custam|sai|saem|valor|preco|total`;
+const EXTENSO_SEM_UNIDADE = new RegExp(
+  `(?:^|[^a-z])(?:${PALAVRA_DE_PRECO_POR_EXTENSO})(?:\\s+(?:${LIGACAO_DA_ESTIMATIVA})){0,2}\\s+((?:${NUMEROS_POR_EXTENSO})(?:\\s+(?:e\\s+)?(?:${NUMEROS_POR_EXTENSO}))*)(?![a-z])`,
+  "gu",
+);
+const ALGARISMO_POR_EXTENSO = /^(?:zero|um|uma|dois|duas|tres|quatro|cinco|seis|sete|oito|nove)$/u;
+
+function temExtensoDePreco(s: string): boolean {
+  for (const m of s.matchAll(EXTENSO_SEM_UNIDADE)) {
+    const numero = m[1];
+    if (numero === undefined) {
+      continue;
+    }
+    const palavras = numero.split(/\s+/u).filter((p) => p !== "e");
+    if (palavras.every((p) => ALGARISMO_POR_EXTENSO.test(p))) {
+      continue;
+    }
+    const depois = s.slice(m.index + m[0].length);
+    if (DEPOIS_QUE_NAO_E_PRECO.test(depois) || DEPOIS_QUE_NAO_E_PRECO_NA_ESTIMATIVA.test(depois)) {
+      continue;
+    }
+    return true;
+  }
+  return false;
+}
+
 /**
  * O texto fala de um valor que o backend não consegue conferir com a tabela: número por extenso
- * ("cinquenta reais") ou gratuidade ("grátis", "de graça", "sem custo", "cortesia").
+ * ("cinquenta reais") ou gratuidade ("grátis", "de graça", "sem custo", "cortesia"). `comEstimativa`
+ * (orçamentos ligados): também o extenso sem "reais" logo depois de uma palavra de preço.
  */
-export function citaValorNaoConferivel(texto: string): boolean {
+export function citaValorNaoConferivel(texto: string, comEstimativa = false): boolean {
   const s = prepararParaValores(texto);
-  if (VALOR_POR_EXTENSO.test(s)) {
+  if (VALOR_POR_EXTENSO.test(s) || (comEstimativa && temExtensoDePreco(s))) {
     return true;
   }
   for (const m of s.matchAll(GRATUIDADE)) {
@@ -473,8 +535,9 @@ export function aplicarGuardas(entrada: EntradaGuardas): ResultadoGuardas {
   ) {
     return { ok: false, motivo: "percentual" };
   }
-  const valores = valoresCitadosComContexto(texto);
-  const naoConferivel = citaValorNaoConferivel(texto);
+  const comEstimativa = entrada.orcamentosLigados === true;
+  const valores = valoresCitadosComContexto(texto, comEstimativa);
+  const naoConferivel = citaValorNaoConferivel(texto, comEstimativa);
   if (valores.length > 0 || naoConferivel) {
     const liberados = new Set(entrada.valoresLiberadosCentavos ?? []);
     const tabela = valoresPermitidos(entrada.precosCentavos);

@@ -208,7 +208,8 @@ function usosDeFerramenta(blocos: readonly BlocoOpaco[]): BlocoOpaco[] {
  *  - `precosCentavos`: só serviços de tipo FIXO (o número interno de "sob orçamento" nunca é preço);
  *  - `precosMinimosCentavos`: os mínimos dos serviços "a partir de";
  *  - `valoresLiberadosCentavos` e `percentuaisLiberados`: os orçamentos deste cliente (mesmo telefone,
- *    mesma empresa, enviado e válido, ou aceito), só em conversa com orçamentos ligados.
+ *    mesma empresa, enviado e válido, ou aceito), só em conversa com orçamentos ligados;
+ *  - `orcamentosLigados`: a guarda também lê a estimativa sem "R$" (R18), só em conversa ligada.
  * Sem o módulo de orçamentos, a entrada é a de sempre (todos os preços, nada mais).
  */
 export async function entradaDasGuardas(a: {
@@ -248,6 +249,8 @@ export async function entradaDasGuardas(a: {
       .map((s) => s.preco),
     valoresLiberadosCentavos: liberados.valoresCentavos,
     percentuaisLiberados: liberados.percentuais,
+    // R18: com orçamentos ligados, a estimativa sem "R$" ("uns 400") também é barrada.
+    ...(a.ligados ? { orcamentosLigados: true } : {}),
   };
 }
 
