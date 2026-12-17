@@ -242,6 +242,24 @@ export const TERMOS_RECUSA = [
   "na verdade",
 ] as const;
 
+/**
+ * Ressalvas: palavras que mostram que o cliente não está só aceitando ("sim, mas..."). Acrescentadas
+ * pelo PR B à lista de recusa do plano, na mesma regra: com qualquer uma, não é um "sim" claro
+ * (prefere-se perguntar duas vezes a gravar sem certeza).
+ */
+export const TERMOS_RESSALVA = [
+  "mas",
+  "porem",
+  "tambem",
+  "antes",
+  "depois",
+  "talvez",
+  "so que",
+] as const;
+
+/** Um "sim" claro é curto: acima disso (em palavras) a secretária pergunta de novo. */
+export const SIM_MAX_PALAVRAS = 6;
+
 // ---------------------------------------------------------------------------------------------
 // Contexto da conversa (o que as funções de agenda recebem; nunca vem do modelo)
 // ---------------------------------------------------------------------------------------------
@@ -258,3 +276,56 @@ export interface ContextoConversa {
   /** O cliente do telefone, se já existe; `null` até a primeira confirmação. */
   readonly clienteId: string | null;
 }
+
+// ---------------------------------------------------------------------------------------------
+// Irritação do cliente (gatilho de subida do modelo, M2; plano 9.3)
+// ---------------------------------------------------------------------------------------------
+
+/**
+ * Termos de irritação, já normalizados (minúsculas, sem acento, sem pontuação), procurados como
+ * palavra ou expressão inteira. Lista fechada, para o Felipe ajustar sem mexer no laço. Além dela,
+ * valem três ou mais "?" ou "!" seguidos e mensagem quase toda em maiúsculas (veja `roteamento.ts`).
+ */
+export const TERMOS_IRRITACAO = [
+  "absurdo",
+  "ridiculo",
+  "ja falei",
+  "ja disse",
+  "ja expliquei",
+  "nao entende",
+  "nao entendeu",
+  "voce nao entende",
+  "voce nao entendeu",
+  "pessimo",
+  "horrivel",
+  "que saco",
+  "saco",
+  "palhacada",
+  "inutil",
+  "incompetente",
+  "vergonha",
+  "descaso",
+  "desrespeito",
+  "cansei",
+  "porra",
+  "merda",
+  "bosta",
+  "caralho",
+  "droga",
+  "puta que pariu",
+  "pqp",
+  "lixo",
+] as const;
+
+/** Mensagens repetidas: a fração mínima de palavras em comum e o mínimo de palavras (plano 9.3). */
+export const REPETICAO_FRACAO_MINIMA = 0.8;
+export const REPETICAO_PALAVRAS_MINIMAS = 4;
+/** Quantas mensagens anteriores do cliente entram na comparação. */
+export const REPETICAO_JANELA = 3;
+/** Trocas sem resolver que sobem a conversa para o modelo de reforço. */
+export const TROCAS_SEM_RESOLVER_PARA_SUBIR = 8;
+/** Recusas seguidas das ferramentas que sobem a conversa. */
+export const RECUSAS_SEGUIDAS_PARA_SUBIR = 2;
+
+/** Tamanho máximo do texto de uma resposta entregue ao cliente, em caracteres. */
+export const RESPOSTA_MAX_CARACTERES = 1500;
