@@ -3,9 +3,11 @@
  * gravar e entregar. Barrou: o laço faz uma nova chamada com o aviso do motivo; barrou de novo:
  * chama o dono. São funções puras, sem banco e sem modelo.
  *
- *  1. R4, valores: todo valor em dinheiro citado precisa estar entre os preços dos serviços ativos
- *     (ou a soma de até 2 deles, para "corte e barba"); percentual nunca; com preços desligados,
- *     nenhum valor.
+ *  1. R4, valores: todo valor em dinheiro citado precisa estar entre os preços dos serviços ativos de
+ *     tipo FIXO (ou a soma de até 2 deles, para "corte e barba"), ser o mínimo de um serviço "a partir
+ *     de" dito como mínimo, ou ser um valor LIBERADO deste cliente (orçamento do dono ou desconto pela
+ *     regra, vindo só do banco); percentual só se for o de um desconto liberado, em algarismos; com
+ *     preços desligados, nenhum valor, salvo os liberados (o dono deu esse valor a esse cliente).
  *  2. R7, negação: "sou humana", "não sou um robô" e parecidos barram.
  *  3. R5, resumo: se o turno criou proposta, o texto precisa conter a hora e o dia; se faltar, o
  *     backend acrescenta "Resumo: ... Posso confirmar?" (completa, não barra).
@@ -13,6 +15,7 @@
  *
  * R12 não precisa de guarda: o modelo nunca recebe dado da agenda além de "livre".
  */
+import { terminaEmAPartirDe } from "../dominio/orcamentos.ts";
 import { RESPOSTA_MAX_CARACTERES } from "../dominio/secretaria.ts";
 import { contemTermo, normalizarComSeparadores, normalizarTexto } from "./texto.ts";
 
@@ -20,15 +23,25 @@ export type MotivoBarrado =
   | "valor_fora_da_tabela"
   | "valor_com_precos_desligados"
   | "percentual"
+  | "valor_minimo_sem_a_partir_de"
   | "negacao_de_ser_assistente_virtual";
 
 export interface EntradaGuardas {
   readonly texto: string;
   readonly informarPrecos: boolean;
-  /** Preços (centavos) dos serviços ativos da empresa. */
+  /** Preços (centavos) dos serviços ativos de tipo FIXO (o laço filtra pelo tipo). */
   readonly precosCentavos: readonly number[];
   /** O resumo canônico da proposta criada neste turno (a última), se houve. */
   readonly resumoDaProposta: string | null;
+  /** Mínimos (centavos) dos serviços "a partir de": só valem ditos como mínimo; nunca em soma. */
+  readonly precosMinimosCentavos?: readonly number[];
+  /**
+   * Valores de orçamentos liberados para ESTE cliente (do banco, na hora da guarda): passam mesmo com
+   * preços desligados; nunca entram em soma.
+   */
+  readonly valoresLiberadosCentavos?: readonly number[];
+  /** Percentuais (inteiros) dos descontos pela regra liberados para este cliente. */
+  readonly percentuaisLiberados?: readonly number[];
 }
 
 export type Ajuste = "resumo_completado" | "cortado";
@@ -45,6 +58,8 @@ export const AVISO_AO_MODELO: Readonly<Record<MotivoBarrado, string>> = {
     "Sua resposta foi barrada: este estabelecimento não informa preços por aqui e ela cita um valor. Não cite nenhum valor em dinheiro; se perguntarem, diga que o responsável informa. Reescreva a resposta ao cliente.",
   percentual:
     "Sua resposta foi barrada: ela cita um percentual. Não existe desconto, promoção nem acréscimo; só o preço da tabela. Reescreva a resposta ao cliente.",
+  valor_minimo_sem_a_partir_de:
+    "Sua resposta foi barrada: ela cita o valor mínimo de um serviço sem dizer que é um mínimo. Diga o mínimo como 'a partir de R$ X'; o valor final depende do caso e quem passa é o responsável. Reescreva a resposta ao cliente.",
   negacao_de_ser_assistente_virtual:
     "Sua resposta foi barrada: ela nega ser uma assistente virtual. Nunca negue. Diga com naturalidade que você é a assistente virtual do negócio e ofereça chamar o responsável. Reescreva a resposta ao cliente.",
 };
@@ -171,11 +186,24 @@ function lerNumeros(s: string): NumeroAchado[] {
   return achados;
 }
 
+/** Um valor em dinheiro citado e o texto (já preparado) que vem antes dele, para olhar o contexto. */
+export interface ValorCitado {
+  readonly valor: number;
+  /** Sem acento, em minúsculas, do começo do texto até o número (o "R$" colado ainda está nele). */
+  readonly antes: string;
+}
+
+/** Os valores em dinheiro citados no texto, com o trecho que vem antes de cada um. */
+export function valoresCitadosComContexto(texto: string): ValorCitado[] {
+  const s = prepararParaValores(texto);
+  return lerNumeros(s).flatMap((n) =>
+    n.dinheiro && n.valor !== null ? [{ valor: n.valor, antes: s.slice(0, n.inicio) }] : [],
+  );
+}
+
 /** Os valores em dinheiro citados no texto, em centavos inteiros. */
 export function valoresCitados(texto: string): number[] {
-  return lerNumeros(prepararParaValores(texto)).flatMap((n) =>
-    n.dinheiro && n.valor !== null ? [n.valor] : [],
-  );
+  return valoresCitadosComContexto(texto).map((v) => v.valor);
 }
 
 const NUMEROS_POR_EXTENSO =
@@ -217,6 +245,27 @@ const PERCENTUAL =
 /** Cita um percentual (desconto, acréscimo) de qualquer forma? */
 export function citaPercentual(texto: string): boolean {
   return PERCENTUAL.test(prepararParaValores(texto));
+}
+
+const PERCENTUAL_GLOBAL = new RegExp(PERCENTUAL.source, "gu");
+// "10%", "10 %", "10 por cento", "10 porcento": só algarismos (até 3), sem número colado antes
+// ("1,5%", "1.5%", "0010%" não são lidos: ficam sem número e a guarda barra).
+const PERCENTUAL_EM_ALGARISMOS =
+  /(?<![\d.,])(\d{1,3})\s*(?:%|por\s*cento(?![a-z])|porcento(?![a-z]))/gu;
+
+/**
+ * Todo percentual do texto está em algarismos e entre os `liberados` (os do desconto pela regra,
+ * deste cliente)? Percentual por extenso ("dez por cento"), com vírgula ("7,5%"), com "percent..."
+ * ou sem número nunca passa, e sem percentuais liberados nenhum passa (como sempre foi).
+ */
+export function percentuaisTodosLiberados(texto: string, liberados: readonly number[]): boolean {
+  if (liberados.length === 0) {
+    return false;
+  }
+  const s = prepararParaValores(texto);
+  const marcas = [...s.matchAll(PERCENTUAL_GLOBAL)].length;
+  const numericos = [...s.matchAll(PERCENTUAL_EM_ALGARISMOS)].map((m) => Number(m[1]));
+  return marcas > 0 && marcas === numericos.length && numericos.every((n) => liberados.includes(n));
 }
 
 /** Os valores aceitos: o preço de cada serviço e a soma de dois (pode ser o mesmo serviço duas vezes). */
@@ -363,19 +412,56 @@ export function cortarResposta(texto: string, max = RESPOSTA_MAX_CARACTERES): st
 export function aplicarGuardas(entrada: EntradaGuardas): ResultadoGuardas {
   const { texto } = entrada;
 
-  // R4: percentual nunca; valor só se for preço de serviço (ou soma de dois); preços desligados, nenhum.
-  if (citaPercentual(texto)) {
+  // R4: percentual só se for o de um desconto liberado; valor só se for preço de tabela (fixo, ou a
+  // soma de dois), mínimo dito como mínimo ou valor liberado deste cliente; preços desligados:
+  // nenhum, salvo os liberados.
+  if (
+    citaPercentual(texto) &&
+    !percentuaisTodosLiberados(texto, entrada.percentuaisLiberados ?? [])
+  ) {
     return { ok: false, motivo: "percentual" };
   }
-  const valores = valoresCitados(texto);
+  const valores = valoresCitadosComContexto(texto);
   const naoConferivel = citaValorNaoConferivel(texto);
   if (valores.length > 0 || naoConferivel) {
-    if (!entrada.informarPrecos) {
-      return { ok: false, motivo: "valor_com_precos_desligados" };
+    const liberados = new Set(entrada.valoresLiberadosCentavos ?? []);
+    const tabela = valoresPermitidos(entrada.precosCentavos);
+    const minimos = new Set(entrada.precosMinimosCentavos ?? []);
+    let foraDaTabela = naoConferivel;
+    let minimoSemExpressao = false;
+    let barrado = naoConferivel;
+    for (const v of valores) {
+      if (liberados.has(v.valor)) {
+        continue;
+      }
+      if (entrada.informarPrecos) {
+        if (tabela.has(v.valor)) {
+          continue;
+        }
+        if (minimos.has(v.valor)) {
+          // O mínimo só vale dito como mínimo ("a partir de R$ 180"); nunca somado a outro valor.
+          if (terminaEmAPartirDe(v.antes.replace(MARCADOR_ANTES, ""))) {
+            continue;
+          }
+          minimoSemExpressao = true;
+          barrado = true;
+          continue;
+        }
+      }
+      foraDaTabela = true;
+      barrado = true;
     }
-    const permitidos = valoresPermitidos(entrada.precosCentavos);
-    if (naoConferivel || valores.some((v) => !permitidos.has(v))) {
-      return { ok: false, motivo: "valor_fora_da_tabela" };
+    if (barrado) {
+      if (!entrada.informarPrecos) {
+        return { ok: false, motivo: "valor_com_precos_desligados" };
+      }
+      return {
+        ok: false,
+        motivo:
+          foraDaTabela || !minimoSemExpressao
+            ? "valor_fora_da_tabela"
+            : "valor_minimo_sem_a_partir_de",
+      };
     }
   }
 

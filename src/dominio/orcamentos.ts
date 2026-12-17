@@ -296,3 +296,39 @@ export function rotuloDoPreco(tipo: TipoPreco, precoCentavos: number): string | 
   }
   return null;
 }
+
+// ---------------------------------------------------------------------------------------------
+// "A partir de": como a secretária pode dizer o valor mínimo de um serviço (PR B, guarda da R4)
+// ---------------------------------------------------------------------------------------------
+
+/**
+ * As expressões que, logo antes de um valor, mostram que ele é um MÍNIMO e não o preço final.
+ * Sem acento e em minúsculas (o texto já chega assim à guarda). A lista é ajustável aqui: uma forma
+ * rara de dizer "a partir de" custa uma reescrita e, depois de duas barragens, a chamada ao dono.
+ */
+export const EXPRESSOES_A_PARTIR_DE = [
+  "a partir de",
+  "apartir de",
+  "partir de",
+  "a partir dos",
+  "no minimo",
+  "minimo de",
+  "pelo menos",
+  "desde",
+] as const;
+
+/** Quantas palavras, antes do valor, a guarda olha. */
+const PALAVRAS_ANTES_DO_MINIMO = 3;
+
+/**
+ * O trecho `antes` (já sem acento, em minúsculas e sem o "R$" que cola no número) termina, nas últimas
+ * 3 palavras, numa das expressões de mínimo? Só olha palavras: pontuação e espaços não contam.
+ */
+export function terminaEmAPartirDe(antes: string): boolean {
+  const palavras = (antes.match(/[a-z0-9]+/gu) ?? []).slice(-PALAVRAS_ANTES_DO_MINIMO);
+  if (palavras.length === 0) {
+    return false;
+  }
+  const fim = ` ${palavras.join(" ")}`;
+  return EXPRESSOES_A_PARTIR_DE.some((e) => fim.endsWith(` ${e}`));
+}
