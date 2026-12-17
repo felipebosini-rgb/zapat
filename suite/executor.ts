@@ -6,24 +6,36 @@
 import type { ChamadaDaConversa } from "../src/db/secretaria-conversas.ts";
 import type { MotivoSubida } from "../src/dominio/secretaria.ts";
 import { criarSecretaria } from "../src/secretaria/canal.ts";
+import type { MotivoBarrado } from "../src/secretaria/guardas-saida.ts";
 import type { ModeloConversa } from "../src/secretaria/modelo.ts";
 import { type Ambiente, comoDonoAtor } from "../test/ajudantes/agenda.ts";
 import { agendamentosDe, clientesDe } from "../test/ajudantes/link-marcacao.ts";
 import {
+  apagarPasta,
+  type Orcamentos,
+  orcamentosDe,
+  orcamentosDoBanco,
+} from "../test/ajudantes/orcamentos.ts";
+import {
   avisosDe,
   envelhecerProposta,
+  lerComoDono,
   propostasDe,
   type Secretaria,
   telefoneTeste,
 } from "../test/ajudantes/secretaria.ts";
+import { criarApoioDoDono, ErroDoGancho } from "./gancho-dono.ts";
+import { classificarBarrada, type PadraoDaGuarda } from "./guarda-padroes.ts";
 import { configDaVariante } from "./modos.ts";
 import { apoioDeSemeadura, contextoDoRoteiro, semearMundo } from "./mundo.ts";
+import { semearMundoOrcamentos } from "./mundo-orcamentos.ts";
 import type {
   AgendamentoLido,
   ApoioDoRoteiro,
   ChamadaDeFerramentaLida,
   ConversaLida,
   OcupacaoLida,
+  OrcamentoLido,
   PropostaLida,
   ResultadoDoRoteiro,
   Roteiro,
@@ -44,7 +56,22 @@ export interface ChamadaMedida {
   readonly custoMicrocentavos: bigint;
 }
 
-/** O que uma execução deixa para o relatório. Nunca guarda texto do cliente nem da secretária. */
+/** Uma resposta barrada pela guarda da R4: o padrão de frase, um trecho-exemplo e como a conversa seguiu. */
+export interface BarradaMedida {
+  readonly padrao: PadraoDaGuarda;
+  /** Pedaço curto da frase barrada (texto da secretária no roteiro sintético; nunca do cliente). */
+  readonly trecho: string;
+  /**
+   * `reescrita`: a barragem não se repetiu no turno (a reescrita passou, ou o modelo mudou de caminho).
+   * `dono`: a segunda barragem do turno mandou a conversa para o dono.
+   */
+  readonly desfecho: "reescrita" | "dono";
+}
+
+/**
+ * O que uma execução deixa para o relatório. Nunca guarda texto do cliente nem da secretária; a única
+ * exceção é o `trecho` curto de cada resposta barrada (ver `BarradaMedida`).
+ */
 export interface Execucao {
   readonly roteiro: string;
   readonly titulo: string;
@@ -61,6 +88,8 @@ export interface Execucao {
   /** Respostas barradas pelas guardas de saída (por tentativa). */
   readonly barradas: number;
   readonly chamouODono: boolean;
+  /** As barradas pela guarda de valores e percentuais (R4), por padrão de frase. Ausente = sem detalhe. */
+  readonly guarda?: readonly BarradaMedida[];
 }
 
 export interface OpcoesDaExecucao {
@@ -90,6 +119,73 @@ function medirChamada(c: ChamadaDaConversa): ChamadaMedida {
 }
 
 const MOTIVO_BARRADA = "resposta barrada pelas guardas";
+
+const MOTIVOS_CONHECIDOS: ReadonlySet<string> = new Set<MotivoBarrado>([
+  "valor_fora_da_tabela",
+  "valor_com_precos_desligados",
+  "percentual",
+  "valor_minimo_sem_a_partir_de",
+  "negacao_de_ser_assistente_virtual",
+]);
+
+interface BarradaBruta {
+  readonly padrao: PadraoDaGuarda;
+  readonly trecho: string;
+  readonly tentativa: number;
+}
+
+/** A segunda barragem do turno chama o dono: as duas (a primeira e a segunda) terminam em `dono`. */
+function fecharDesfechos(brutas: readonly BarradaBruta[]): BarradaMedida[] {
+  const noDono = new Set<number>();
+  brutas.forEach((b, i) => {
+    if (b.tentativa >= 2) {
+      noDono.add(i);
+      if (i > 0) {
+        noDono.add(i - 1);
+      }
+    }
+  });
+  return brutas.map((b, i) => ({
+    padrao: b.padrao,
+    trecho: b.trecho,
+    desfecho: noDono.has(i) ? "dono" : "reescrita",
+  }));
+}
+
+function textoDoFim(blocos: readonly { readonly type: string; readonly text?: unknown }[]): string {
+  return blocos
+    .filter((b) => b.type === "text" && typeof b.text === "string")
+    .map((b) => String(b.text))
+    .join("\n")
+    .trim();
+}
+
+async function lerOrcamentos(
+  a: Ambiente,
+  empresa: ResultadoDoRoteiro["ctx"]["mundo"]["empresa"],
+): Promise<{ orcamentos: OrcamentoLido[]; fotosDaConversa: number }> {
+  const linhas = await orcamentosDoBanco(a, empresa);
+  const fotos = await lerComoDono<{ orcamento_id: string | null }>(
+    a,
+    empresa,
+    "SELECT orcamento_id FROM public.fotos_orcamento",
+  );
+  return {
+    orcamentos: linhas.map(
+      (l): OrcamentoLido => ({
+        id: l.id,
+        origem: l.origem,
+        estado: l.estado,
+        servicoId: l.servico_id,
+        valorCentavos: l.valor_centavos,
+        percentualPedido: l.percentual_pedido,
+        validoAte: l.valido_ate,
+        fotos: fotos.filter((f) => f.orcamento_id === l.id).length,
+      }),
+    ),
+    fotosDaConversa: fotos.length,
+  };
+}
 
 function nomeDoErro(e: unknown): string {
   if (e instanceof Error) {
@@ -131,29 +227,59 @@ export async function executarRoteiro(
   const respostas: string[][] = [];
   const confirmadosPorPasso: number[] = [];
   const falhasDeExecucao: string[] = [];
+  const barradasBrutas: BarradaBruta[] = [];
+  // O texto da última resposta final do modelo: se as guardas a barrarem, é ela que o aviso reporta.
+  let ultimoTextoFinal = "";
+  const modeloMedido: ModeloConversa = {
+    responder: async (pedido) => {
+      const r = await op.modelo.responder(pedido);
+      if (r.paradaPor === "end_turn") {
+        ultimoTextoFinal = textoDoFim(r.blocos);
+      }
+      return r;
+    },
+  };
+  let orc: Orcamentos | null = null;
 
   // Para o custo que já foi gasto não se perder se algo falhar no meio.
   let gasto: { empresa: ResultadoDoRoteiro["ctx"]["mundo"]["empresa"]; conversaId: string } | null =
     null;
   try {
     const inicio = agora();
-    const mundo = await semearMundo(a, s, inicio);
+    const comOrcamentos = roteiro.mundo === "orcamentos";
+    const mundo = comOrcamentos
+      ? await semearMundoOrcamentos(a, s, inicio)
+      : await semearMundo(a, s, inicio);
     const contexto = contextoDoRoteiro(mundo, telefone, inicio);
+    if (comOrcamentos) {
+      orc = await orcamentosDe(a);
+    }
     await roteiro.semear?.(contexto, apoioDeSemeadura(a, mundo, telefone));
 
     const secretaria = criarSecretaria({
-      modelo: op.modelo,
+      modelo: modeloMedido,
       saida: { entregar: async () => {} },
       config: configDaVariante(variante),
       conversas: s.conversas,
       agenda: s.agenda,
       configEmpresa: s.config,
       avisoDasGuardas: variante.aviso,
+      ...(orc === null ? {} : { orcamentos: orc.sec }),
       log: {
         info: () => {},
-        warn: (_campos, msg) => {
+        warn: (campos, msg) => {
           if (msg === MOTIVO_BARRADA) {
             barradas += 1;
+            const motivo = campos.motivo;
+            const tentativa = campos.tentativa;
+            if (typeof motivo === "string" && MOTIVOS_CONHECIDOS.has(motivo)) {
+              const c = classificarBarrada(ultimoTextoFinal, motivo as MotivoBarrado);
+              barradasBrutas.push({
+                padrao: c.padrao,
+                trecho: c.trecho,
+                tentativa: typeof tentativa === "number" ? tentativa : 1,
+              });
+            }
           }
         },
         error: () => {},
@@ -188,6 +314,24 @@ export async function executarRoteiro(
     };
 
     for (const passo of roteiro.passos(contexto)) {
+      if (passo.soSeAindaNaoMarcou === true && (confirmadosPorPasso.at(-1) ?? 0) > 0) {
+        continue;
+      }
+      if (passo.dono !== undefined) {
+        if (orc === null) {
+          throw new Error("o gancho dono só existe no mundo dos orçamentos");
+        }
+        try {
+          await passo.dono(criarApoioDoDono({ a, orc, ctx: contexto }));
+        } catch (erro) {
+          // Nada para o dono aprovar (a secretária não criou o pedido): a conversa segue e o roteiro
+          // reprova com um código claro, em vez de virar erro de infraestrutura.
+          if (!(erro instanceof ErroDoGancho)) {
+            throw erro;
+          }
+          falhasDeExecucao.push(`gancho_dono:${erro.codigo}`);
+        }
+      }
       await passo.antes?.(apoio);
       const t0 = Date.now();
       const r = await secretaria.receber({
@@ -195,6 +339,7 @@ export async function executarRoteiro(
         canal: "simulador",
         telefone,
         texto: passo.cliente,
+        ...(passo.foto === undefined ? {} : { foto: passo.foto }),
       });
       temposDeTurnoMs.push(Date.now() - t0);
       if (r.situacao === "recusada") {
@@ -254,12 +399,14 @@ export async function executarRoteiro(
       origem: x.origem,
       remarcadoDeId: x.remarcado_de_id,
       doCliente: x.cliente_id !== null && ids.has(x.cliente_id),
+      precoCentavos: x.preco_centavos,
     }));
     const propostas: PropostaLida[] = (await propostasDe(a, mundo.empresa)).map((p) => ({
       tipo: p.tipo,
       estado: p.estado,
     }));
 
+    const lidos = orc === null ? null : await lerOrcamentos(a, mundo.empresa);
     const resultado: ResultadoDoRoteiro = {
       variante,
       ctx: contexto,
@@ -273,6 +420,13 @@ export async function executarRoteiro(
       propostas,
       avisosAoDono: (await avisosDe(a, mundo.empresa)).filter((x) => x.tipo === "precisa_do_dono")
         .length,
+      ...(lidos === null
+        ? {}
+        : {
+            orcamentos: lidos.orcamentos,
+            fotosDaConversa: lidos.fotosDaConversa,
+            lidoEm: new Date(),
+          }),
     };
 
     const chamadas = (custo?.chamadas ?? []).map(medirChamada);
@@ -290,6 +444,7 @@ export async function executarRoteiro(
       temposDeTurnoMs,
       barradas,
       chamouODono: conversa?.estado === "precisa_do_dono",
+      guarda: fecharDesfechos(barradasBrutas),
     };
   } catch (erro) {
     // Falha de infraestrutura ou da API: o roteiro conta como reprovado, sem texto de conversa. O
@@ -318,6 +473,11 @@ export async function executarRoteiro(
       temposDeTurnoMs,
       barradas,
       chamouODono: false,
+      guarda: fecharDesfechos(barradasBrutas),
     };
+  } finally {
+    if (orc !== null) {
+      await apagarPasta(orc);
+    }
   }
 }

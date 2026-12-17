@@ -1,6 +1,7 @@
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { comEmpresa } from "../../db/index.ts";
 import { contarMarcacoesDoLinkHoje } from "../../db/link-resumo.ts";
+import { contarEsperando } from "../../db/orcamentos-painel.ts";
 import { contarAvisos } from "../../db/secretaria-painel.ts";
 import type { EmpresaId } from "../../dominio/empresa-id.ts";
 import { botao, formulario } from "../formularios.ts";
@@ -26,7 +27,36 @@ async function nomeDaEmpresa(empresaId: EmpresaId): Promise<string | null> {
 
 /** Atalhos para as telas de configuração (dono, ou administrador atuando na empresa). */
 function linksDeConfiguracao(): HtmlSeguro {
-  return html`<p class="pn-links"><a href="/painel/agenda">Agenda</a><a href="/painel/empresa">Dados da empresa</a><a href="/painel/servicos">Serviços</a><a href="/painel/horarios">Horários de funcionamento</a><a href="/painel/secretaria">Secretária</a></p>`;
+  return html`<p class="pn-links"><a href="/painel/agenda">Agenda</a><a href="/painel/empresa">Dados da empresa</a><a href="/painel/servicos">Serviços</a><a href="/painel/horarios">Horários de funcionamento</a><a href="/painel/secretaria">Secretária</a><a href="/painel/orcamentos">Orçamentos</a></p>`;
+}
+
+/** "1 orçamento esperando você" / "3 orçamentos esperando você". */
+function textoDeOrcamentosEsperando(n: number): string {
+  return n === 1 ? "1 orçamento esperando você" : `${n} orçamentos esperando você`;
+}
+
+/**
+ * "N orçamentos esperando você", só quando N é maior que 0 (com 0 o início fica como sempre foi).
+ * É informação de apoio: se falhar, o início continua (o log leva só o tipo do erro).
+ */
+async function avisoDosOrcamentos(
+  req: FastifyRequest,
+  empresaId: EmpresaId,
+): Promise<HtmlSeguro | ""> {
+  try {
+    const n = await contarEsperando(empresaId);
+    if (n === 0) {
+      return "";
+    }
+    return html`<p class="ax-nota"><strong>${textoDeOrcamentosEsperando(n)}</strong> <a href="/painel/orcamentos">Ver orçamentos</a></p>`;
+  } catch (erro) {
+    const nome = (erro as { name?: unknown }).name;
+    req.log.warn(
+      { tipo: typeof nome === "string" ? nome : "Error" },
+      "aviso dos orçamentos indisponível",
+    );
+    return "";
+  }
 }
 
 /**
@@ -108,6 +138,11 @@ export function registrarPainel(app: FastifyInstance): void {
         ? ""
         : await avisoDaSecretaria(req, empresaId);
 
+    const avisoOrcamentos =
+      sessao.papel === "funcionario" || empresaId === null
+        ? ""
+        : await avisoDosOrcamentos(req, empresaId);
+
     let titulo: string;
     let conteudo: HtmlSeguro;
     if (sessao.papel === "funcionario") {
@@ -118,6 +153,7 @@ export function registrarPainel(app: FastifyInstance): void {
       conteudo = html`<div class="ax-cartao"><p class="ax-intro">Você está vendo o painel de ${empresa} como administrador da Axiordos.</p>
 ${formulario({ acao: "/admin/parar-atuar", csrf, filhos: botao("Parar de atuar nesta empresa", "linha") })}
 ${avisoSecretaria}
+${avisoOrcamentos}
 ${avisoLink}
 ${linksDeConfiguracao()}
 <p class="pn-links"><a href="/admin">Voltar para a administração</a></p></div>`;
@@ -125,6 +161,7 @@ ${linksDeConfiguracao()}
       titulo = empresa;
       conteudo = html`<div class="ax-cartao"><p class="ax-intro">Olá, ${sessao.nome}. Este é o painel de ${empresa}.</p><p class="ax-nota">Aqui você configura o seu negócio.</p>
 ${avisoSecretaria}
+${avisoOrcamentos}
 ${avisoLink}
 ${linksDeConfiguracao()}</div>`;
     }

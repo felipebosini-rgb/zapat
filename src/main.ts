@@ -1,5 +1,6 @@
 import type { FastifyBaseLogger } from "fastify";
-import { lerConfigPainel, lerConfigSecretaria } from "./config.ts";
+import { criarArmazenamentoDeDisco } from "./armazenamento/fotos.ts";
+import { lerConfigPainel, lerConfigSecretaria, lerFotosDir } from "./config.ts";
 import { plataforma } from "./db/index.ts";
 import { criarEnviador } from "./email/index.ts";
 import { criarSecretariaDoAmbiente } from "./secretaria/canal.ts";
@@ -26,11 +27,16 @@ const secretaria = criarSecretariaDoAmbiente({
   saida: { entregar: async () => {} },
   log: logSecretaria,
 });
+// As fotos de orçamento: a MESMA pasta que a secretária usa (`criarSecretariaDoAmbiente` lê o mesmo
+// `FOTOS_DIR`), para o dono ver no painel a foto que o cliente mandou. Em produção, sem `FOTOS_DIR`,
+// não há armazenamento (o Object Storage entra na 1.6): a foto é recusada e o painel responde 404.
+const pastaDasFotos = lerFotosDir(process.env);
 const app = await criarServidor({
   config,
   enviador: criarEnviador(config),
   plataforma,
   secretaria,
+  armazenamentoFotos: pastaDasFotos === null ? null : criarArmazenamentoDeDisco(pastaDasFotos),
   configSecretaria: lerConfigSecretaria(process.env),
 });
 
