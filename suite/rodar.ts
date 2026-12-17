@@ -99,6 +99,7 @@ export async function rodarSuite(
     esforcos: args.esforcos,
     avisos: args.avisos,
     roteiros: args.roteiros.length,
+    conjunto: args.conjunto,
     banco: deps.banco,
     geradoEm: (deps.agora ?? (() => new Date()))(),
   };

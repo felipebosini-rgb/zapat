@@ -1,8 +1,10 @@
 /**
  * O relatório da suíte (plano 13), em texto e em Markdown. Só números e códigos de verificação: o
- * arquivo nunca leva texto do cliente nem da secretária. Dinheiro em microcentavos (`bigint`) e, na
- * saída, R$ com 4 casas.
+ * arquivo nunca leva texto do cliente nem a resposta inteira da secretária. A única exceção é o trecho
+ * curto de cada padrão de frase que a guarda barrou (texto da secretária no roteiro sintético).
+ * Dinheiro em microcentavos (`bigint`) e, na saída, R$ com 4 casas.
  */
+import type { NomeDeConjunto } from "./conjuntos.ts";
 import type { ChamadaMedida, Execucao } from "./executor.ts";
 import {
   formatarMedia,
@@ -12,14 +14,27 @@ import {
   maximoDeMicrocentavos,
   mediaDeMicrocentavos,
 } from "./formato.ts";
+import {
+  EXPLICACAO_DOS_PADROES,
+  PADROES_DA_GUARDA,
+  type PadraoDaGuarda,
+} from "./guarda-padroes.ts";
 import { rotuloDaVariante } from "./modos.ts";
-import type { AvisoDasGuardas, EsforcoDaSuite, Modo, Variante } from "./tipos.ts";
+import {
+  type AvisoDasGuardas,
+  type EsforcoDaSuite,
+  MODOS,
+  type Modo,
+  type Variante,
+} from "./tipos.ts";
 
 export interface ParametrosDaRodada {
   readonly modos: readonly Modo[];
   readonly esforcos: readonly (EsforcoDaSuite | null)[];
   readonly avisos: readonly AvisoDasGuardas[];
   readonly roteiros: number;
+  /** Qual conjunto de roteiros rodou (ausente: não informado). */
+  readonly conjunto?: NomeDeConjunto;
   /** Só o nome do banco de testes (nunca a URL). */
   readonly banco: string;
   readonly geradoEm: Date;
@@ -109,6 +124,109 @@ export function resumir(execucoes: readonly Execucao[]): ResumoDaVariante[] {
       chamaramODono: lista.filter((e) => e.chamouODono).length,
     };
   });
+}
+
+// ---------------------------------------------------------------------------------------------
+// A guarda de saída por padrão de frase
+// ---------------------------------------------------------------------------------------------
+
+export interface LinhaDaGuarda {
+  readonly modo: Modo;
+  readonly padrao: PadraoDaGuarda;
+  /** Quantas respostas esse padrão barrou, no modo. */
+  readonly barradas: number;
+  /** Dessas, quantas terminaram numa reescrita que passou nas guardas. */
+  readonly reescritaAceita: number;
+  /** Dessas, quantas terminaram com a segunda barragem chamando o dono. */
+  readonly chamouODono: number;
+  /** Um trecho da primeira resposta barrada por esse padrão (texto da secretária, no roteiro sintético). */
+  readonly exemplo: string;
+}
+
+/** As barradas, contadas por modo e por padrão de frase (mais barradas primeiro). */
+export function resumirGuarda(execucoes: readonly Execucao[]): LinhaDaGuarda[] {
+  const linhas = new Map<string, { -readonly [K in keyof LinhaDaGuarda]: LinhaDaGuarda[K] }>();
+  for (const e of execucoes) {
+    for (const b of e.guarda ?? []) {
+      const chave = `${e.variante.modo}|${b.padrao}`;
+      let l = linhas.get(chave);
+      if (l === undefined) {
+        l = {
+          modo: e.variante.modo,
+          padrao: b.padrao,
+          barradas: 0,
+          reescritaAceita: 0,
+          chamouODono: 0,
+          exemplo: b.trecho,
+        };
+        linhas.set(chave, l);
+      }
+      l.barradas += 1;
+      if (b.desfecho === "dono") {
+        l.chamouODono += 1;
+      } else {
+        l.reescritaAceita += 1;
+      }
+    }
+  }
+  const ordemDoModo = (m: Modo) => MODOS.indexOf(m);
+  return [...linhas.values()].sort(
+    (x, y) =>
+      ordemDoModo(x.modo) - ordemDoModo(y.modo) ||
+      y.barradas - x.barradas ||
+      PADROES_DA_GUARDA.indexOf(x.padrao) - PADROES_DA_GUARDA.indexOf(y.padrao),
+  );
+}
+
+function aspas(trecho: string): string {
+  return `"${trecho.replace(/"/gu, "'")}"`;
+}
+
+function secaoDaGuarda(execucoes: readonly Execucao[]): Secao {
+  const linhas = resumirGuarda(execucoes);
+  const totalBarradas = execucoes.reduce((a, e) => a + e.barradas, 0);
+  const comDetalhe = linhas.reduce((a, l) => a + l.barradas, 0);
+  const texto =
+    "Cada vez que a guarda de saída barrou uma resposta da secretária (valor fora da lista, percentual, negação de ser assistente virtual), contamos por modo e por padrão de frase. A guarda só informa o motivo; o padrão é descoberto relendo o texto barrado com as mesmas expressões da guarda. Reescrita aceita = a barragem não se repetiu no turno (a nova resposta passou ou o modelo mudou de caminho); Chamou o dono = a segunda barragem do turno mandou a conversa para o responsável. O exemplo é um trecho da primeira resposta barrada, escrita pela secretária no roteiro sintético (nunca texto de cliente).";
+  if (totalBarradas === 0) {
+    return {
+      titulo: "Guardas de saída: barradas por padrão de frase",
+      texto: `${texto}\n\nNenhuma resposta foi barrada.`,
+    };
+  }
+  const tabela: Tabela = {
+    cabecalho: ["Modo", "Padrão", "Barradas", "Reescrita aceita", "Chamou o dono", "Exemplo"],
+    linhas: linhas.map((l) => [
+      l.modo,
+      l.padrao,
+      String(l.barradas),
+      String(l.reescritaAceita),
+      String(l.chamouODono),
+      aspas(l.exemplo),
+    ]),
+  };
+  const totais = MODOS.flatMap((modo) => {
+    const dele = linhas.filter((l) => l.modo === modo);
+    return dele.length === 0
+      ? []
+      : [
+          `${modo}: ${dele.reduce((a, l) => a + l.barradas, 0)} barradas, ${dele.reduce(
+            (a, l) => a + l.reescritaAceita,
+            0,
+          )} com reescrita aceita, ${dele.reduce((a, l) => a + l.chamouODono, 0)} chamando o dono`,
+        ];
+  });
+  const semDetalhe =
+    totalBarradas > comDetalhe
+      ? `\n${totalBarradas - comDetalhe} barrada(s) sem detalhe de padrão (motivo que a suíte não reconhece).`
+      : "";
+  const vistos = PADROES_DA_GUARDA.filter((p) => linhas.some((l) => l.padrao === p));
+  const significados = vistos.map((p) => `- ${p}: ${EXPLICACAO_DOS_PADROES[p]}`).join("\n");
+  return {
+    titulo: "Guardas de saída: barradas por padrão de frase",
+    texto: `${texto}\n\nTotais: ${totais.join("; ")}.${semDetalhe}\n\nO que cada padrão significa:\n${significados}`,
+    tabela,
+  };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -232,6 +350,8 @@ function secoes(p: ParametrosDaRodada, execucoes: readonly Execucao[]): Secao[] 
     },
   });
 
+  saida.push(secaoDaGuarda(execucoes));
+
   const esforcosDiferentes = new Set(p.esforcos.map((e) => e ?? "padrao"));
   if (esforcosDiferentes.size > 1) {
     saida.push(comparacao("Comparação de esforço", resumos, "esforco"));
@@ -314,6 +434,7 @@ function cabecalhoDoRelatorio(p: ParametrosDaRodada): string[] {
     `Modos: ${p.modos.join(", ")}`,
     `Esforço: ${p.esforcos.map((e) => e ?? "padrão (medium)").join(", ")}`,
     `Aviso das guardas: ${p.avisos.join(", ")}`,
+    ...(p.conjunto === undefined ? [] : [`Conjunto: ${p.conjunto}`]),
     `Roteiros: ${p.roteiros}`,
     `Banco de testes: ${p.banco}`,
   ];

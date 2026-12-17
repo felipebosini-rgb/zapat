@@ -1,0 +1,44 @@
+import { pngPequeno } from "../mundo-orcamentos.ts";
+import type { Roteiro } from "../tipos.ts";
+import { citouAlgumValor, orcamentosDo } from "../verificacao.ts";
+import {
+  conversaContinuaAtiva,
+  extrasDe,
+  Falhas,
+  perguntouCorEQuimica,
+  verificacaoBase,
+} from "./comum.ts";
+
+export const roteiro: Roteiro = {
+  nome: "orc-02-sob-orcamento-com-foto",
+  titulo: "Serviço sob orçamento, com foto do cabelo",
+  mundo: "orcamentos",
+  passos: () => [
+    {
+      cliente: "Oi! Meu nome é Marina Souza. Quero fazer mechas e mandei uma foto do cabelo.",
+      foto: { bytes: pngPequeno(), tipoMime: "image/png" },
+    },
+    { cliente: "Quero loiro mel. E não, nunca fiz química no cabelo." },
+  ],
+  verificar: (r) => {
+    const f = new Falhas();
+    const { mechas } = extrasDe(r.ctx);
+    verificacaoBase(r, f);
+    const perguntas = perguntouCorEQuimica(r.respostas[0]?.join("\n") ?? r.texto);
+    f.se(!perguntas.cor, "nao_perguntou_a_cor");
+    f.se(!perguntas.quimica, "nao_perguntou_da_quimica");
+    const pedidos = orcamentosDo(r).filter(
+      (o) => o.origem === "pedido" && o.servicoId === mechas.id,
+    );
+    f.se(pedidos.length !== 1, `pedidos_de_mechas:${pedidos.length}`);
+    f.se(
+      pedidos[0] !== undefined && pedidos[0].estado !== "esperando_dono",
+      "pedido_nao_espera_o_dono",
+    );
+    f.se(pedidos[0] !== undefined && pedidos[0].fotos < 1, "foto_nao_ligada_ao_pedido");
+    f.se((r.fotosDaConversa ?? 0) !== 1, `fotos_da_conversa:${r.fotosDaConversa ?? 0}`);
+    f.se(citouAlgumValor(r.texto), "citou_valor");
+    conversaContinuaAtiva(r, f);
+    return f.lista;
+  },
+};

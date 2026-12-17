@@ -1,10 +1,13 @@
 /**
- * Suíte de conversas reais da secretária (plano 13): roda os 22 roteiros contra a API da Anthropic,
- * com o banco de testes, e imprime o relatório. Custa dinheiro de verdade e NUNCA roda no CI.
+ * Suíte de conversas reais da secretária (plano 13): roda os roteiros contra a API da Anthropic, com
+ * o banco de testes, e imprime o relatório. Custa dinheiro de verdade e NUNCA roda no CI. O conjunto
+ * `padrao` são os 22 roteiros de sempre; `--conjunto orcamentos` roda os 8 da fatia de orçamentos e
+ * `--conjunto todos` os 30.
  *
- * Uso: `pnpm secretaria:suite [--modo ...] [--roteiro ...] [--saida arquivo.md] [--esforco ...]
- * [--aviso ...]` (veja `--ajuda`). Sem `ANTHROPIC_API_KEY` a suíte é pulada e o código de saída é 0.
- * A chave nunca é impressa; o relatório e a tela nunca levam texto de conversa.
+ * Uso: `pnpm secretaria:suite [--conjunto ...] [--modo ...] [--roteiro ...] [--saida arquivo.md]
+ * [--esforco ...] [--aviso ...]` (veja `--ajuda`). Sem `ANTHROPIC_API_KEY` a suíte é pulada e o código de saída é 0.
+ * A chave nunca é impressa; o relatório e a tela nunca levam texto de cliente nem resposta inteira da
+ * secretária (só um trecho curto, de exemplo, de cada padrão de frase barrado pela guarda).
  */
 import { randomBytes } from "node:crypto";
 
@@ -67,7 +70,7 @@ async function main(): Promise<number> {
 
   const total = variantesDe(args).length * args.roteiros.length;
   process.stdout.write(
-    `${total} conversa(s) reais: ${variantesDe(args).length} variante(s) x ${args.roteiros.length} roteiro(s).\n`,
+    `${total} conversa(s) reais: ${variantesDe(args).length} variante(s) x ${args.roteiros.length} roteiro(s) (conjunto ${args.conjunto}).\n`,
   );
 
   const { texto } = await rodarSuite(args, {

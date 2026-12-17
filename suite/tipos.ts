@@ -2,6 +2,7 @@
  * Tipos da suíte de conversas reais (plano 13). Nada aqui toca a API: os roteiros são dados (mensagens
  * fixas do cliente) e verificações determinísticas sobre o banco e o texto.
  */
+import type { ContaId } from "../src/dominio/conta-id.ts";
 import type { EmpresaId } from "../src/dominio/empresa-id.ts";
 import type {
   Desfecho,
@@ -33,6 +34,24 @@ export interface ServicoSemeado {
   readonly duracaoMin: number;
 }
 
+/**
+ * O que o mundo dos orçamentos (conjunto `orcamentos`) acrescenta ao salão da suíte: a Progressiva
+ * ("a partir de"), as Mechas ("sob orçamento"), a regra de desconto da empresa e a conta do dono que
+ * aprova pelo gancho `dono`.
+ */
+export interface ExtrasDeOrcamentos {
+  readonly mechas: ServicoSemeado;
+  readonly progressiva: ServicoSemeado;
+  /** O mínimo da Progressiva, em centavos (o "a partir de"). */
+  readonly minimoDaProgressivaCentavos: number;
+  /** Desconto máximo da empresa, em porcentagem inteira. */
+  readonly descontoMaximoPct: number;
+  /** Acima deste valor o desconto vai ao dono, em centavos. */
+  readonly limiteDonoCentavos: number;
+  /** A conta de dono usada pelo gancho `dono` (a "pessoa" que aprova). */
+  readonly contaDoDono: ContaId;
+}
+
 /** A empresa semeada (nova para cada conversa) e os marcadores que nunca podem vazar. */
 export interface Mundo {
   readonly empresa: EmpresaId;
@@ -54,6 +73,8 @@ export interface Mundo {
   };
   /** O dia em que a agenda tem os compromissos semeados (Ju e Rô ocupados das 14:00 às 15:00). */
   readonly diaOcupado: DiaDaSuite;
+  /** Só no mundo dos orçamentos (roteiros do conjunto `orcamentos`). */
+  readonly orcamentos?: ExtrasDeOrcamentos;
 }
 
 export interface ContextoRoteiro {
@@ -65,10 +86,37 @@ export interface ContextoRoteiro {
   readonly proximoDomingo: () => DiaDaSuite;
 }
 
-/** Um turno do cliente. `antes` roda no banco antes de a mensagem entrar (preparar o cenário). */
+/** Uma foto que o cliente manda junto da mensagem (porta de canal: `MensagemRecebida.foto`). */
+export interface FotoDoPasso {
+  readonly bytes: Uint8Array;
+  readonly tipoMime: string;
+}
+
+/**
+ * O que o gancho `dono` pode fazer entre duas mensagens do cliente (só no mundo dos orçamentos). Tudo
+ * passa pelos mesmos módulos que o painel usa, com a conta de dono do mundo.
+ */
+export interface ApoioDoDono {
+  readonly ctx: ContextoRoteiro;
+  /**
+   * Aprova o pedido que espera o dono (o mais recente) com o valor e a validade, pelo caminho do
+   * painel: a mensagem com o valor entra na conversa do cliente.
+   */
+  aprovar(o: { readonly valorCentavos: number; readonly validadeDias?: number }): Promise<void>;
+  /** Envelhece o orçamento enviado mais recente até o prazo passar (vira vencido na próxima leitura). */
+  vencer(): Promise<void>;
+}
+
+/**
+ * Um turno do cliente. `antes` roda no banco antes de a mensagem entrar (preparar o cenário); `dono`
+ * faz o que o dono faria no painel entre duas mensagens (aprovar com valor, deixar vencer); `foto`
+ * vai junto da mensagem.
+ */
 export interface PassoRoteiro {
   readonly cliente: string;
   readonly antes?: (e: ApoioDoRoteiro) => Promise<void>;
+  readonly dono?: (e: ApoioDoDono) => Promise<void>;
+  readonly foto?: FotoDoPasso;
 }
 
 /** O que um passo pode pedir ao executor. */
@@ -89,6 +137,21 @@ export interface AgendamentoLido {
   readonly remarcadoDeId: string | null;
   /** É do cliente da conversa (o telefone do roteiro). */
   readonly doCliente: boolean;
+  /** O preço gravado no agendamento, em centavos. */
+  readonly precoCentavos?: number;
+}
+
+/** Um orçamento da conversa do roteiro, como o banco o guardou (sem texto do cliente). */
+export interface OrcamentoLido {
+  readonly id: string;
+  readonly origem: string;
+  readonly estado: string;
+  readonly servicoId: string | null;
+  readonly valorCentavos: number | null;
+  readonly percentualPedido: number | null;
+  readonly validoAte: Date | null;
+  /** Quantas fotos estão ligadas a este orçamento. */
+  readonly fotos: number;
 }
 
 /** Um intervalo em que o profissional não está livre (agendamento ativo ou compromisso pessoal). */
@@ -134,12 +197,20 @@ export interface ResultadoDoRoteiro {
   readonly confirmadosDoClientePorPasso: readonly number[];
   readonly propostas: readonly PropostaLida[];
   readonly avisosAoDono: number;
+  /** Só nos roteiros do mundo dos orçamentos. */
+  readonly orcamentos?: readonly OrcamentoLido[];
+  /** Quantas fotos o cliente mandou na conversa (mundo dos orçamentos). */
+  readonly fotosDaConversa?: number;
+  /** O instante em que o banco foi lido (para decidir o que ainda estava no prazo). */
+  readonly lidoEm?: Date;
 }
 
 export interface Roteiro {
-  /** "NN-nome-curto": único; `--roteiro` aceita o nome inteiro ou o número. */
+  /** "NN-nome-curto" (conjunto padrão) ou "orc-NN-nome-curto": único; `--roteiro` aceita o nome inteiro ou o número. */
   readonly nome: string;
   readonly titulo: string;
+  /** Qual empresa semear: o salão da suíte (padrão) ou o salão com orçamentos (conjunto `orcamentos`). */
+  readonly mundo?: "padrao" | "orcamentos";
   /** Prepara a agenda antes da conversa (agendamentos que o cliente já tem). */
   readonly semear?: (ctx: ContextoRoteiro, apoio: ApoioDeSemeadura) => Promise<void>;
   readonly passos: (ctx: ContextoRoteiro) => readonly PassoRoteiro[];

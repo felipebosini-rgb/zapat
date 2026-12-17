@@ -1,6 +1,11 @@
 /** Os argumentos de `pnpm secretaria:suite` e o plano que eles montam. */
 import { parseArgs } from "node:util";
-import { ROTEIROS } from "./roteiros/index.ts";
+import {
+  ehNomeDeConjunto,
+  NOMES_DE_CONJUNTO,
+  type NomeDeConjunto,
+  roteirosDoConjunto,
+} from "./conjuntos.ts";
 import {
   type AvisoDasGuardas,
   type EsforcoDaSuite,
@@ -15,7 +20,10 @@ export const FRASE_SEM_CHAVE = "Suíte pulada: ANTHROPIC_API_KEY não definida."
 export const AJUDA = `Uso: pnpm secretaria:suite [opções]
 
   --modo so_haiku|so_sonnet|haiku_com_subida|todos   (padrão: haiku_com_subida)
-  --roteiro NOME     um roteiro (nome inteiro ou o número, ex.: 03); vários separados por vírgula
+  --conjunto padrao|orcamentos|todos   quais roteiros rodar (padrão: padrao, os 22 de sempre;
+                          orcamentos: os 8 da fatia de orçamentos, orc-01 a orc-08; todos: os 30)
+  --roteiro NOME     um roteiro (nome inteiro ou o número, ex.: 03 ou orc-03); vários separados por
+                     vírgula. Com --conjunto, só os do conjunto; sem ele, qualquer um dos 30
   --saida ARQUIVO.md relatório em Markdown (o texto sempre vai para a tela)
   --esforco medium|high   esforço do raciocínio nos dois modelos (padrão: o da configuração, medium);
                           "medium,high" roda os dois e acrescenta a comparação ao relatório
@@ -38,6 +46,7 @@ export class ErroDeArgumento extends Error {
 export interface ArgumentosDaSuite {
   readonly ajuda: boolean;
   readonly modos: readonly Modo[];
+  readonly conjunto: NomeDeConjunto;
   readonly roteiros: readonly Roteiro[];
   readonly saida: string | null;
   readonly esforcos: readonly (EsforcoDaSuite | null)[];
@@ -56,9 +65,13 @@ function unicos<T>(itens: readonly T[]): T[] {
   return [...new Set(itens)];
 }
 
+/**
+ * `roteiros` (opcional) troca o universo de roteiros: usado só por testes; sem ele, vale o conjunto
+ * de `--conjunto` (padrão: `padrao`, os 22).
+ */
 export function lerArgumentos(
   argv: readonly string[],
-  roteiros: readonly Roteiro[] = ROTEIROS,
+  roteiros?: readonly Roteiro[],
 ): ArgumentosDaSuite {
   let valores: ReturnType<typeof parseArgs>["values"];
   try {
@@ -66,6 +79,7 @@ export function lerArgumentos(
       args: [...argv],
       options: {
         modo: { type: "string" },
+        conjunto: { type: "string" },
         roteiro: { type: "string" },
         saida: { type: "string" },
         esforco: { type: "string" },
@@ -94,14 +108,24 @@ export function lerArgumentos(
     throw new ErroDeArgumento(`--modo inválido: use ${[...MODOS, "todos"].join(", ")}`);
   }
 
-  let escolhidos: Roteiro[] = [...roteiros];
+  const conjuntoBruto = textoDe(valores.conjunto);
+  if (conjuntoBruto !== undefined && !ehNomeDeConjunto(conjuntoBruto)) {
+    throw new ErroDeArgumento(`--conjunto inválido: use ${NOMES_DE_CONJUNTO.join(", ")}`);
+  }
+  const conjunto: NomeDeConjunto = conjuntoBruto ?? "padrao";
+
   const nomes = lista(textoDe(valores.roteiro));
+  // Sem --roteiro: o conjunto inteiro. Com --roteiro e sem --conjunto: qualquer um dos 30.
+  const universo: readonly Roteiro[] =
+    roteiros ??
+    roteirosDoConjunto(nomes.length > 0 && conjuntoBruto === undefined ? "todos" : conjunto);
+  let escolhidos: Roteiro[] = [...universo];
   if (nomes.length > 0) {
     escolhidos = nomes.map((n) => {
-      const achado = roteiros.find((r) => r.nome === n || r.nome.startsWith(`${n}-`));
+      const achado = universo.find((r) => r.nome === n || r.nome.startsWith(`${n}-`));
       if (achado === undefined) {
         throw new ErroDeArgumento(
-          `--roteiro desconhecido "${n}". Roteiros: ${roteiros.map((r) => r.nome).join(", ")}`,
+          `--roteiro desconhecido "${n}". Roteiros: ${universo.map((r) => r.nome).join(", ")}`,
         );
       }
       return achado;
@@ -143,6 +167,7 @@ export function lerArgumentos(
   return {
     ajuda: valores.ajuda === true,
     modos,
+    conjunto,
     roteiros: unicos(escolhidos),
     saida: textoDe(valores.saida) ?? null,
     esforcos,

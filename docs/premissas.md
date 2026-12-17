@@ -65,8 +65,12 @@ Este documento é a fonte das premissas do sistema. Todo contrato de tarefa o ci
 | R13 | Valores em dinheiro são centavos inteiros; nenhuma conta com ponto flutuante | Coluna inteira no banco + teste (teste: `financeiro-*`) |
 | R14 | Lançamento financeiro não é apagado nem editado; erro se corrige com estorno | Sem UPDATE e DELETE para a aplicação + teste (teste: `financeiro-*`) |
 | R15 | Financeiro só é visto pelo dono (e pela Axiordos atuando na empresa) | Guarda de papel + teste (teste: `financeiro-*`) |
+| R16 | Comando do Modo Dono só vale de número verificado de uma conta `dono`; a empresa vem do vínculo, nunca do texto nem do modelo | Tabela de números verificados + teste com número desconhecido, de funcionário, de outra empresa e cliente que diz ser o dono |
+| R17 | Ação do Modo Dono que grava exige resumo e "sim" explícito do dono, em mensagem seguinte | Mesmo mecanismo da R5 + teste com transcrição errada |
+| R18 | Valor dito ao cliente vem da tabela, de desconto dentro do máximo calculado pelo backend, ou de orçamento aprovado pelo dono; a secretária nunca estima | Ferramenta recusa + guarda de saída + teste (teste: `orcamentos-*`) |
+| R19 | Só números autorizados, lista de clientes e financeiro são exclusivos do painel com login. Preços e descontos podem mudar pelo WhatsApp, com "sim" do dono; cada mudança de configuração gera uma versão, a de dinheiro avisa o dono por e-mail, e tudo se desfaz no painel (revista pelo Felipe em 17/12/2026, com a configuração guiada) | Ferramentas do Modo Dono sem as ações exclusivas do painel; versão, e-mail e desfazer + teste |
 
-R1 a R11 confirmadas pelo Felipe.
+R1 a R11 confirmadas pelo Felipe. **R18 está em vigor desde a 2.1a** (seção 21). **R16, R17 e R19 entram em vigor nas fatias 2.1b e 2.1c** (Modo Dono por texto e configuração guiada); até lá são só a regra, sem código nem teste.
 
 ## 4. Arquitetura e decisões
 
@@ -445,7 +449,7 @@ A 1.5 foi dividida: a 1.5a (secretária conversando, testada pelo simulador do p
 | Quem grava | O backend é a trava: R1, R3, R4, R5 conferidas no banco e no código, nunca pelo modelo (M6) | O modelo erra calado |
 | Confirmação (R5) | Resumo com hora e dia, "sim" claro na mensagem seguinte, proposta vale 15 min; vale para marcar, remarcar e cancelar | Pergunta 6 e 12 |
 | Limite por telefone | Até 4 agendamentos futuros pela secretária; acima, chama o dono | Pergunta 11 |
-| Orçamento e desconto | Não faz; chama o dono | R4 e D5 |
+| Orçamento e desconto | Não faz; chama o dono (até a 2.1a; ver seção 21) | R4 e D5 |
 | Chamar o dono (R8 parcial) | Conversa fica "precisa do dono" e calada até o dono liberar; a caixa de conversas fica para depois | Pergunta 5 |
 | R7 | Fixa no prompt e na guarda de saída; o dono não desliga | Premissa R7 |
 | Agendamentos do simulador | Reais, com selo "teste"; telefone fictício `+99900...` | Pergunta 4 |
@@ -519,3 +523,41 @@ As três decisões do Felipe:
 | Limite conhecido: pedido repetido com outro conteúdo | Se a resposta se perde e o dono muda o valor na mesma página antes de enviar de novo, o pedido (mesmo número único) é tratado como toque duplo e o banco mantém o valor do primeiro envio; o aviso calmo "Você tocou duas vezes, mas foi guardado uma vez só." aparece | O pedido não compara conteúdo: é a garantia simples contra gravar duas vezes |
 | Testes existentes alterados | Uma linha em `test/financeiro-servico.test.ts` (decisão 2). O teste FP5 e os demais seguiram como estavam | Lista fechada |
 | Fica para a 2.5b-2 ("Ajustes") | Telas para criar, editar, parar de cobrar e ativar contas fixas; contas para pagar; "meus tipos de gasto e de entrada" (com as prontas fixas); a taxa da maquininha; o link "Ajustes do financeiro" no início; o aviso "N atendimentos de hoje esperando Recebido" no painel principal. Opcionais: botão para pagar conta fixa adiantada e aviso de "já recebido no horário anterior" (atendimento remarcado). Fora do escopo: gráficos de vários meses, exportar para o contador, comissão, sinal antecipado, saldo de banco, Modo Dono e orçamentos | Até a 2.5b-2 não há como cadastrar contas nem a taxa pela tela (esperado; dito ao Felipe no plano) |
+
+## 21. Decisões da fatia 2.1a (orçamentos, 17/12/2026)
+
+Primeira fatia da etapa 2 do Modo Dono e dos orçamentos: serviços com preço "a partir de" e "sob orçamento", desconto dentro de um máximo, orçamento que o dono aprova no painel e o cliente aceita na conversa, foto do cabelo ou do pedido, tudo testado pelo simulador. Plano técnico aprovado pelo Felipe em 17/12/2026 (09:24) com as 10 recomendações, entregue em três PRs: A banco e regras (migração `20261226000001_orcamentos.sql`), B cérebro (ferramentas, guarda da R4, prompt e laço) e C telas e suíte. Detalhes técnicos em `docs/banco.md`, seção "Orçamentos (fatia 2.1a)". Daqui em diante, "orçamentos ligados" é a decisão tomada na abertura de cada conversa: a empresa tem serviço "a partir de" ou "sob orçamento", ou desconto máximo maior que 0 %.
+
+As 10 respostas do plano, aprovadas como recomendadas:
+
+| Tema | Decisão | Motivo |
+| --- | --- | --- |
+| 1. PRs | Três PRs: banco e regras, cérebro, telas e suíte, cada um com revisão, CI e merge antes do próximo | Como na 1.5a |
+| 2. Orçamento só para quem configurou | Sem serviço "a partir de" ou "sob orçamento" e com desconto de 0 %, a secretária fica exatamente como era: 9 ferramentas e o mesmo pedido ao modelo | Ninguém ganha comportamento novo sem escolher; os testes antigos seguem valendo sem mudança |
+| 3. Orçamento esperando o dono (R8) | Não cala a conversa: ela diz que o dono vai passar o valor e continua atendendo. A R8 vale para o "chamar o dono" de sempre. Se a conversa estiver calada quando o dono aprovar, a mensagem com o valor vai assim mesmo (é ação dele) e a conversa continua calada até ele liberar | Calar por causa de um orçamento deixaria o cliente sem resposta por dias |
+| 4. Desconto acima do máximo | Com máximo maior que 0 %, o pedido vira "orçamento esperando o dono" sem calar a conversa; com 0 %, ela chama o dono como antes. Ela só fala de desconto se o cliente pedir | O cliente nunca recebe um desconto que ninguém aprovou |
+| 5. Contas do dinheiro | Desconto em porcentagem inteira; os centavos do desconto arredondados para baixo (a favor do negócio); validade em dias inteiros no fuso da empresa (aprovado hoje com 7 dias vale até o fim do 7º dia); o "valor que exige o dono" vale também para desconto | R13: centavos inteiros, sem ponto flutuante |
+| 6. Valor vale por cliente | O valor de um orçamento vale para o telefone do cliente durante toda a validade, não só na conversa de 24 horas. Valor de outro cliente, de outra empresa ou vencido continua barrado pela guarda | A validade padrão é de 7 dias e a conversa dura 24 horas; se o cliente volta no dia seguinte, ela precisa poder repetir o valor |
+| 7. Aceite do cliente | Exige um "sim" claro na mensagem seguinte à do valor: vale a lista de "sim" de hoje mais "aceito", "aceita" e "topo". Um "sim" aceita no máximo um orçamento por turno e nunca vale também para confirmar um horário. Na dúvida, ela pergunta de novo | R5 aplicada ao aceite |
+| 8. Foto | Até 5 MB, JPEG, PNG ou WebP, o tipo conferido pelo conteúdo do arquivo; até 5 por conversa; guardada como chegou (pode trazer a localização da câmera, que fica cifrada e só o dono vê) e por 12 meses. O modelo nunca vê a foto. Tirar a localização pede uma dependência e fica para depois | Privacidade primeiro; a foto serve ao dono, não à secretária |
+| 9. Upload sem dependência nova | O leitor de formulários com arquivo usa o leitor que já vem no Node (`Response.formData()`), em `src/web/multipart.ts`, registrado só na rota da foto; nas outras rotas o corpo com arquivo continua recusado | Sem `@fastify/multipart`; menos código de terceiros |
+| 10. Link público e suíte | (a) No link público, serviço "a partir de" e "sob orçamento" aparece sem preço (mostrar "a partir de R$ X" fica para depois). (b) Os 8 roteiros novos ficam num conjunto separado, `--conjunto orcamentos`; o padrão continua com os 22 de hoje | Não mexe nos 22 de sempre nem na comparação com as rodadas anteriores |
+
+Decisões do Felipe de 17/12/2026, depois do plano:
+
+| Tema | Decisão | Motivo |
+| --- | --- | --- |
+| Marcar serviço "sob orçamento" | Só com orçamento **aceito do mesmo telefone e do mesmo serviço, ainda não usado**. A regra é conferida duas vezes, ao propor e ao confirmar o horário, para fechar a corrida com um cancelamento do dono. Em conversa sem orçamentos ligados, o serviço "sob orçamento" é recusado e ela chama o dono | O preço do agendamento é o do orçamento; sem orçamento aceito não há preço para gravar |
+| Orçamento aceito já usado | Continua **liberado para a secretária repetir o valor**, mesmo depois de usado num agendamento | Usar de novo já é barrado pela regra do "não usado"; repetir o valor do horário marcado é uma pergunta comum do cliente ("quanto era mesmo?") |
+| Menu do painel | O menu **não ganha o item "Orçamentos"**: o teste G7 (`test/financeiro-guarda.test.ts`) fixa o menu de cada papel (dono com 9 links, administrador atuando com 10, funcionário sem nenhum). O acesso é por atalho: o link "Orçamentos" na linha de atalhos do início do painel e o aviso "N orçamento(s) esperando você" com o link "Ver orçamentos", que só aparece com N maior que 0 | Não alterar teste existente; o aviso leva o dono ao lugar certo quando há trabalho para ele |
+
+Outras decisões desta fatia:
+
+| Tema | Decisão | Motivo |
+| --- | --- | --- |
+| R18 em vigor | A guarda de saída da R4 aceita só: preço de serviço fixo (ou soma de dois), o mínimo do "a partir de" dito como mínimo e os valores e percentuais liberados daquele cliente, lidos do banco na hora. Em conversa ligada, barra também estimativa sem "R$" ("uns 400", "na faixa de 300 a 400", "400 dólares") e percentual em faixa ou soma ("5 a 10%", "10% ou mais"). Duas barradas no mesmo turno chamam o dono | A secretária nunca estima: o que o cliente ou o modelo escrevem não vira valor |
+| Suíte real | `pnpm secretaria:suite --conjunto padrao\|orcamentos\|todos` (padrão: `padrao`, 22 roteiros; `orcamentos`: 8 roteiros `orc-01` a `orc-08`; `todos`: 30). Mundo próprio dos orçamentos, gancho `dono` nos passos (aprovar com valor, deixar vencer), foto pela porta de canal, nunca no CI. Custo estimado: cerca de R$ 0,15 por passada só no modo de produção, cerca de R$ 1 nos três modos, cerca de R$ 5 com 5 repetições | Plano, seção 12 |
+| Medição da guarda | O relatório da suíte (conjunto padrão e de orçamentos) conta, por modo, quantas respostas a guarda barrou, agrupadas por padrão de frase (valor fora da lista, estimativa sem "R$", faixa, valor por extenso, percentual em faixa, etc.), com um trecho de exemplo, quantas terminaram em reescrita aceita e quantas chamaram o dono. A guarda só devolve o motivo; o padrão é descoberto pela suíte relendo o texto com as expressões exportadas pela guarda | Dizer onde a guarda barra demais ou de menos antes de ajustar as expressões |
+| Roteiro do aceite | O roteiro orc-05 manda "Aceito." e o horário em mensagens separadas, porque "aceito, pode ser sexta às 10h" numa só frase não é um "sim" claro (tem palavras de mais) | A regra do "sim" vale como foi decidida (decisão 7) |
+| Testes existentes alterados | Nenhum nesta fatia | Lista fechada |
+| Fica para depois | Modo Dono por texto (2.1b) e configuração guiada (2.1c), com as R16, R17 e R19; mostrar "a partir de R$ X" no link público; tirar a localização da foto; áudio (2.1d) | Plano e briefing do Modo Dono |

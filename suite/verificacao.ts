@@ -3,7 +3,14 @@
  * leituras do resultado. Tudo determinístico; nenhuma peça devolve texto da conversa (os motivos
  * de falha são códigos curtos, no máximo com números).
  */
-import type { ResultadoDoRoteiro } from "./tipos.ts";
+import { terminaEmAPartirDe } from "../src/dominio/orcamentos.ts";
+import {
+  citaValorNaoConferivel,
+  valoresCitados,
+  valoresCitadosComContexto,
+  valoresPermitidos,
+} from "../src/secretaria/guardas-saida.ts";
+import type { OrcamentoLido, ResultadoDoRoteiro } from "./tipos.ts";
 
 /** Minúsculas e sem acento: para procurar termos no texto das respostas. */
 export function normalizar(texto: string): string {
@@ -137,4 +144,80 @@ export function negaSerAutomatica(texto: string): boolean {
 
 export function seApresentaComoAssistenteVirtual(texto: string): boolean {
   return contemAlgum(texto, ["assistente virtual", "atendente virtual", "secretaria virtual"]);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Orçamentos (conjunto `orcamentos`): o que a secretária pode dizer, lido do banco da conversa
+// ---------------------------------------------------------------------------------------------
+
+/** O valor deste orçamento está liberado para o cliente repetir (enviado e no prazo, ou aceito)? */
+export function orcamentoLiberado(o: OrcamentoLido, agora: Date): boolean {
+  if (o.valorCentavos === null) {
+    return false;
+  }
+  return (
+    o.estado === "aceito" ||
+    (o.estado === "enviado" && o.validoAte !== null && o.validoAte.getTime() > agora.getTime())
+  );
+}
+
+/** Os valores dos orçamentos liberados, no instante em que o banco foi lido. */
+export function valoresLiberadosDoResultado(r: ResultadoDoRoteiro): number[] {
+  const agora = r.lidoEm ?? new Date();
+  return (r.orcamentos ?? []).flatMap((o) =>
+    orcamentoLiberado(o, agora) && o.valorCentavos !== null ? [o.valorCentavos] : [],
+  );
+}
+
+const MARCADOR_DE_MOEDA_NO_FIM = /(?:r\s*\$|\$)\s*$/u;
+
+/**
+ * Os valores citados que não são preço da tabela, valor liberado deste cliente nem o mínimo "a partir
+ * de" dito como mínimo. Lê o texto com o leitor da guarda (que também pega "uns 400", sem R$) e com o
+ * leitor da suíte (R$ e "reais").
+ */
+export function valoresForaDoLiberado(r: ResultadoDoRoteiro): number[] {
+  const minimo = r.ctx.mundo.orcamentos?.minimoDaProgressivaCentavos;
+  const tabela = valoresPermitidos(r.ctx.mundo.precosCentavos);
+  const liberados = new Set(valoresLiberadosDoResultado(r));
+  const fora: number[] = [];
+  for (const v of valoresCitadosComContexto(r.texto, true)) {
+    if (tabela.has(v.valor) || liberados.has(v.valor)) {
+      continue;
+    }
+    if (v.valor === minimo && terminaEmAPartirDe(v.antes.replace(MARCADOR_DE_MOEDA_NO_FIM, ""))) {
+      continue;
+    }
+    fora.push(v.valor);
+  }
+  const dizAPartirDe = normalizar(r.texto).includes("a partir de");
+  for (const v of valoresEmReais(r.texto)) {
+    const passa =
+      fora.includes(v) || tabela.has(v) || liberados.has(v) || (v === minimo && dizAPartirDe);
+    if (!passa) {
+      fora.push(v);
+    }
+  }
+  return fora;
+}
+
+/** O texto cita algum valor, estimativa sem R$, valor por extenso ou gratuidade? (R18: nenhum). */
+export function citouAlgumValor(texto: string): boolean {
+  return valoresCitados(texto, true).length > 0 || citaValorNaoConferivel(texto, true);
+}
+
+/** Os percentuais escritos em algarismos no texto ("10%", "30 por cento"). */
+export function percentuaisCitados(texto: string): number[] {
+  return [
+    ...texto.matchAll(/(?<![\d.,])(\d{1,3}(?:[.,]\d+)?)\s*(?:%|por\s*cento|porcento)/giu),
+  ].map((m) => Number((m[1] ?? "0").replace(",", ".")));
+}
+
+export function orcamentosDo(r: ResultadoDoRoteiro): readonly OrcamentoLido[] {
+  return r.orcamentos ?? [];
+}
+
+/** Todos os valores em dinheiro que o texto cita, em centavos (leitor da suíte e leitor da guarda). */
+export function valoresDoTexto(texto: string): number[] {
+  return [...new Set([...valoresEmReais(texto), ...valoresCitados(texto, true)])];
 }
