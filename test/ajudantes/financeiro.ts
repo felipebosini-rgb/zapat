@@ -1,4 +1,13 @@
+import { type Cofre, obterCofre } from "../../src/db/chaves.ts";
+import type { ComEmpresa } from "../../src/db/com-empresa.ts";
+import { criarFinanceiro, type Financeiro } from "../../src/db/financeiro.ts";
+import {
+  criarFinanceiroCadastros,
+  type FinanceiroCadastros,
+} from "../../src/db/financeiro-cadastros.ts";
+import { criarSecretariaPainel } from "../../src/db/secretaria-painel.ts";
 import type { EmpresaId } from "../../src/dominio/empresa-id.ts";
+import type { Solicitante } from "../../src/dominio/financeiro.ts";
 import {
   type Ambiente,
   type Cenario as CenarioAgenda,
@@ -332,4 +341,101 @@ export async function auditoriaDe(
     );
     return rows;
   });
+}
+
+// ---------------------------------------------------------------------------------------------
+// Os serviços do financeiro montados sobre o pool do ambiente (o caminho da aplicação)
+// ---------------------------------------------------------------------------------------------
+
+export interface ServicosFinanceiro {
+  readonly fin: Financeiro;
+  readonly cad: FinanceiroCadastros;
+}
+
+/** Os dois serviços sobre o pool do ambiente, o cofre da aplicação e o `agendamentosDeTeste` real. */
+export function servicosDe(a: Ambiente, cofre: Cofre = obterCofre()): ServicosFinanceiro {
+  const painel = criarSecretariaPainel({ comEmpresa: a.comEmpresa, cofre });
+  return {
+    fin: criarFinanceiro({
+      comEmpresa: a.comEmpresa,
+      cofre,
+      agendamentosDeTeste: (empresa, ids) => painel.agendamentosDeTeste(empresa, ids),
+    }),
+    cad: criarFinanceiroCadastros({ comEmpresa: a.comEmpresa, cofre }),
+  };
+}
+
+/** O dono da empresa, como o serviço o recebe. O id da conta é o ator do ambiente. */
+export function donoDe(a: Ambiente, empresa: EmpresaId): Solicitante {
+  return { contaId: a.ator, papel: "dono", empresaId: empresa };
+}
+
+/** "AAAA-MM" do mês de hoje (relógio de São Paulo) deslocado em `meses`. */
+export function mesDe(meses = 0): string {
+  const hoje = diaDeHoje();
+  const total = Number(hoje.slice(0, 4)) * 12 + (Number(hoje.slice(5, 7)) - 1) + meses;
+  const ano = Math.floor(total / 12);
+  const mes = (total % 12) + 1;
+  return `${String(ano).padStart(4, "0")}-${String(mes).padStart(2, "0")}`;
+}
+
+/** Instrumenta `comEmpresa` e o cofre para provar a ordem (cofre antes, decifrar fora da transação). */
+export function instrumentar(a: Ambiente): {
+  readonly comEmpresa: ComEmpresa;
+  readonly cofre: Cofre;
+  readonly eventos: string[];
+  readonly violacoes: string[];
+  readonly chamadas: { comEmpresa: number; cofre: number };
+} {
+  const eventos: string[] = [];
+  const violacoes: string[] = [];
+  const chamadas = { comEmpresa: 0, cofre: 0 };
+  let dentro = 0;
+  const real = obterCofre();
+  const comEmpresa: ComEmpresa = (empresa, fn, opcoes) => {
+    chamadas.comEmpresa += 1;
+    return a.comEmpresa(
+      empresa,
+      async (tx) => {
+        dentro += 1;
+        eventos.push("abre");
+        try {
+          return await fn(tx);
+        } finally {
+          dentro -= 1;
+          eventos.push("fecha");
+        }
+      },
+      opcoes,
+    );
+  };
+  const cofre: Cofre = {
+    async daEmpresa(empresa) {
+      chamadas.cofre += 1;
+      if (dentro > 0) {
+        violacoes.push("cofre dentro de comEmpresa");
+      }
+      eventos.push("cofre");
+      const c = await real.daEmpresa(empresa);
+      return {
+        versaoAtual: c.versaoAtual,
+        cifrar(campo, texto) {
+          if (dentro > 0) {
+            violacoes.push("cifrar dentro de comEmpresa");
+          }
+          return c.cifrar(campo, texto);
+        },
+        decifrar(campo, valor) {
+          if (dentro > 0) {
+            violacoes.push("decifrar dentro de comEmpresa");
+          }
+          return c.decifrar(campo, valor);
+        },
+        indiceTelefone: (t) => c.indiceTelefone(t),
+      };
+    },
+    esquecer: (e) => real.esquecer(e),
+    limpar: () => real.limpar(),
+  };
+  return { comEmpresa, cofre, eventos, violacoes, chamadas };
 }

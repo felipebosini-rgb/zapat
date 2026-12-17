@@ -16,6 +16,48 @@ export {
 export type { ComEmpresa, OpcoesComEmpresa, Resultado, Transacao } from "./com-empresa.ts";
 export { comEmpresa } from "./com-empresa.ts";
 export type {
+  AtendimentoDoDia,
+  BalancoDoMes,
+  CategoriaLida,
+  ContaAvulsaAberta,
+  DadosLancar,
+  DadosPagarContaAvulsa,
+  DadosPagarContaFixa,
+  DadosReceberAtendimento,
+  EstadoDoLancamento,
+  Financeiro,
+  FixaPaga,
+  FixaPorPagar,
+  LancamentoLido,
+  MotivoDesfazer,
+  MotivoLancar,
+  OpcoesFinanceiro,
+  ResultadoDesfazer,
+  ResultadoLancar,
+  ResumoDoMes,
+  TaxaGravada,
+} from "./financeiro.ts";
+export { criarFinanceiro, ErroFinanceiro } from "./financeiro.ts";
+export type {
+  CategoriaDoDono,
+  ContaAvulsaLida,
+  ContaFixaLida,
+  DadosContaAvulsa,
+  DadosContaFixa,
+  DadosTaxas,
+  FinanceiroCadastros,
+  MotivoCategoria,
+  MotivoContaAvulsa,
+  MotivoContaFixa,
+  OpcoesFinanceiroCadastros,
+  ResultadoCategoria,
+  ResultadoContaAvulsa,
+  ResultadoContaFixa,
+  ResultadoSalvarTaxas,
+  SituacaoContaAvulsa,
+} from "./financeiro-cadastros.ts";
+export { criarFinanceiroCadastros } from "./financeiro-cadastros.ts";
+export type {
   AbrirSessaoEntrada,
   Credencial,
   CriarContaEntrada,
