@@ -465,8 +465,16 @@ export function criarLaco(o: OpcoesLaco): Secretaria {
       return subiu;
     };
 
+    // Um "sim" só se gasta uma vez por turno: ou confirma o horário, ou aceita o orçamento. Quem
+    // gastou primeiro guarda a vez; o outro não vale (o cliente respondeu a uma coisa só). Repetir o
+    // mesmo uso (confirmar de novo depois de uma falha da agenda) segue valendo.
+    let simGastoNoTurno: "horario" | "orcamento" | null = null;
+
     // R5: as três condições do "sim".
     const conferirConfirmacao = async (proposta: PropostaAberta): Promise<boolean> => {
+      if (simGastoNoTurno === "orcamento") {
+        return false;
+      }
       // O resumo canônico da proposta, como o backend o devolveu ao modelo. Sem ele não há como
       // saber o que o cliente viu: recusa.
       const resumo = resumoDaPropostaNoHistorico(
@@ -505,8 +513,31 @@ export function criarLaco(o: OpcoesLaco): Secretaria {
       ) {
         return false;
       }
+      // Com orçamentos ligados: se, depois da mensagem da proposta, a secretária entregou o valor de
+      // um orçamento (o painel), o "sim" é ambíguo (horário ou valor?): não confirma o horário.
+      if (ligados && orcamentos !== undefined) {
+        const valoresEnviados = (await orcamentos.orcamentosDoCliente(ctx, { estado: "enviado" }))
+          .map((o) => o.valorCentavos)
+          .filter((v): v is number => v !== null);
+        if (
+          valoresEnviados.length > 0 &&
+          transcricaoDaConversa.some(
+            (m) =>
+              m.autor === "secretaria" &&
+              m.seq > mostrada.seq &&
+              m.seq < primeira &&
+              valoresCitados(m.texto).some((v) => valoresEnviados.includes(v)),
+          )
+        ) {
+          return false;
+        }
+      }
       // 3. É um "sim" claro (todas as mensagens tratadas agora).
-      return pendentes.every((p) => ehSimClaro(p.texto, { tipo: proposta.tipo }));
+      if (!pendentes.every((p) => ehSimClaro(p.texto, { tipo: proposta.tipo }))) {
+        return false;
+      }
+      simGastoNoTurno = "horario";
+      return true;
     };
 
     // R5 aplicada ao aceite de um orçamento (tão forte quanto a da proposta de horário). Todas valem:
@@ -515,12 +546,18 @@ export function criarLaco(o: OpcoesLaco): Secretaria {
     //  2. a resposta é a seguinte: as mensagens tratadas agora são as primeiras do cliente depois dela,
     //     todas depois do envio, e nenhuma proposta de horário está aberta (o "sim" seria dela);
     //  3. é um "sim" claro, com "aceito", "aceita" e "topo" também valendo;
-    //  4. um "sim" aceita no máximo um orçamento por turno.
+    //  4. um "sim" aceita no máximo um orçamento por turno, e não vale se já confirmou um horário.
     let aceiteDoTurno = false;
     const conferirAceite = async (orcamento: OrcamentoDoCliente): Promise<boolean> => {
       const enviadoEm = orcamento.enviadoEm;
       const valor = orcamento.valorCentavos;
-      if (aceiteDoTurno || enviadoEm === null || valor === null || pendentes.length === 0) {
+      if (
+        aceiteDoTurno ||
+        simGastoNoTurno === "horario" ||
+        enviadoEm === null ||
+        valor === null ||
+        pendentes.length === 0
+      ) {
         return false;
       }
       if (
@@ -569,6 +606,7 @@ export function criarLaco(o: OpcoesLaco): Secretaria {
         return false;
       }
       aceiteDoTurno = true;
+      simGastoNoTurno = "orcamento";
       return true;
     };
 
