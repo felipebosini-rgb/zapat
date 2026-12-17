@@ -1007,9 +1007,32 @@ async function exigeAceiteParaSobOrcamento(
   if (orc === undefined) {
     return null;
   }
-  const regra = (await orc.modulo.regrasDePreco(amb.ctx)).find((r) => r.servicoId === servicoId);
+  let regras: Awaited<ReturnType<typeof orc.modulo.regrasDePreco>>;
+  try {
+    regras = await orc.modulo.regrasDePreco(amb.ctx);
+  } catch (erro) {
+    // Conversa com orçamentos ligados: sem ler o tipo do serviço, fecha (erro_interno, pelo chamador).
+    // Conversa NÃO ligada segue como antes de existir a regra: sem a regra, e a confirmação reconfere.
+    if (orc.ligados || ehVezPerdida(erro)) {
+      throw erro;
+    }
+    amb.log.error(
+      {
+        ferramenta: "propor_agendamento",
+        tipo: erro instanceof Error ? erro.name : "desconhecido",
+        codigo: "regras_de_preco",
+      },
+      "leitura das regras de preço falhou",
+    );
+    return null;
+  }
+  const regra = regras.find((r) => r.servicoId === servicoId);
   if (regra === undefined) {
-    return recusa("servico_nao_encontrado", "Use um id devolvido por ver_servicos.");
+    // Fora da lista de regras (inativo, de outra empresa, inventado): fechado só com orçamentos
+    // ligados. Sem eles, o caminho de sempre: a agenda decide (e recusa o serviço inativo).
+    return orc.ligados
+      ? recusa("servico_nao_encontrado", "Use um id devolvido por ver_servicos.")
+      : null;
   }
   if (regra.tipoPreco !== "sob_orcamento") {
     return null;
