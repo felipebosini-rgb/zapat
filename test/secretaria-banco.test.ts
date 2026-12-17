@@ -482,7 +482,7 @@ describe("S1. catálogo: as 7 tabelas novas, privilégios, triggers, CHECK e fun
       };
       await verificar(
         "historico_modelo",
-        { ...hist, papel: "system" },
+        { ...hist, papel: "tool" },
         "historico_modelo_papel_valido",
       );
       await verificar(

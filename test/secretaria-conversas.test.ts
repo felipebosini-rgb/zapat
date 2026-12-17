@@ -637,7 +637,7 @@ describe("S13. histórico do modelo", () => {
       codigo: "dado_invalido",
     });
     await expect(
-      s.conversas.anexarHistorico(vez, "system" as "user", [{ type: "text", text: "x" }]),
+      s.conversas.anexarHistorico(vez, "tool" as "user", [{ type: "text", text: "x" }]),
     ).rejects.toMatchObject({ codigo: "dado_invalido" });
     await expect(
       s.conversas.anexarHistorico(vez, "user", [{ type: "text", text: "x".repeat(262_144) }]),

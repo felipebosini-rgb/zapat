@@ -616,8 +616,8 @@ describe("P6 R4: valores na resposta", () => {
     expect(w.saidas.map((x) => x.texto)).toEqual(["O corte custa R$ 50,00."]);
     expect(w.modelo.pedidos).toHaveLength(2);
     const aviso = w.modelo.pedidos[1]?.mensagens.at(-1);
-    expect(aviso?.papel).toBe("user");
-    expect(String(aviso?.blocos[0]?.text)).toMatch(/^\[aviso do sistema\] .*valor em dinheiro/u);
+    expect(aviso?.papel).toBe("system");
+    expect(String(aviso?.blocos[0]?.text)).toMatch(/valor em dinheiro/u);
     const conversa = await w.conversa();
     const transcricao = await s.conversas.transcricao(w.m.empresa, conversa.id);
     expect(transcricao.map((x) => x.texto).join("|")).not.toContain("40,00");
