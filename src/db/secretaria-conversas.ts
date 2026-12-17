@@ -102,6 +102,11 @@ export interface Conversa {
   readonly contextoEmpresa: string;
   readonly versaoPrompt: string;
   readonly desfecho: Desfecho | null;
+  /**
+   * Orçamentos ligados para esta conversa, CONGELADO na abertura (fatia 2.1a): decide quais
+   * ferramentas e qual seção do prompt a conversa tem. Sem UPDATE para o app.
+   */
+  readonly orcamentosLigados: boolean;
 }
 
 /** O contexto que a agenda da secretária recebe, montado da conversa (nunca do modelo). */
@@ -127,6 +132,8 @@ export interface EntradaConversa {
   readonly contextoEmpresa: string;
   /** Hash da parte fixa e das ferramentas na abertura. */
   readonly versaoPrompt: string;
+  /** Orçamentos ligados (fatia 2.1a), congelado na abertura. Ausente: desligado, como antes. */
+  readonly orcamentosLigados?: boolean;
 }
 
 export type ResultadoAbertura =
@@ -390,6 +397,7 @@ interface LinhaConversa {
   contexto_empresa: string;
   versao_prompt: string;
   desfecho: Desfecho | null;
+  orcamentos_ligados: boolean;
 }
 
 // bigint volta como texto (sem perder precisão): vira BigInt aqui.
@@ -397,7 +405,7 @@ const COLUNAS_CONVERSA = `id, empresa_id, canal, teste, telefone_indice, cliente
   aberta_em, janela_fim, estado, motivo_dono, modelo_atual, subiu_em, motivo_subida,
   recusas_seguidas, trocas_sem_resolver, mensagens_cliente, custo_nano_usd::text AS custo_nano_usd,
   custo_microcentavos::text AS custo_microcentavos, alerta_custo_em, conta_na_cota, excedente,
-  contexto_empresa, versao_prompt, desfecho`;
+  contexto_empresa, versao_prompt, desfecho, orcamentos_ligados`;
 
 function paraConversa(l: LinhaConversa): Conversa {
   return {
@@ -426,6 +434,7 @@ function paraConversa(l: LinhaConversa): Conversa {
     contextoEmpresa: l.contexto_empresa,
     versaoPrompt: l.versao_prompt,
     desfecho: l.desfecho,
+    orcamentosLigados: l.orcamentos_ligados,
   };
 }
 
@@ -455,6 +464,30 @@ const ehInteiroNaoNegativo = (n: unknown): n is number =>
 
 /** Primeiro dia do mês corrente no fuso da empresa, "AAAA-MM-DD", pelo relógio do banco. */
 const MES_CORRENTE = `date_trunc('month', clock_timestamp() AT TIME ZONE e.fuso_horario)::date`;
+
+/**
+ * O próximo `seq` de uma tabela da conversa, sob a trava 7302 (sem buraco nem repetição). Exportado
+ * (fatia 2.1a) para quem grava mensagem na conversa FORA deste módulo (a aprovação do dono e a
+ * mensagem com foto) pegar o `seq` da mesma forma, com a mesma trava. O SQL e a chave da trava
+ * (`7302`, `<tabela>:<conversa>`) são os de sempre.
+ */
+export async function proximoSeqNaTransacao(
+  tx: Transacao,
+  tabela: "mensagens" | "historico_modelo",
+  empresaId: EmpresaId,
+  conversaId: string,
+): Promise<number> {
+  await tx.query("SELECT pg_advisory_xact_lock($1::int, hashtext($2::text))", [
+    CLASSE_TRAVA_CONVERSA,
+    `${tabela}:${conversaId}`,
+  ]);
+  const { rows } = await tx.query<{ seq: number }>(
+    `SELECT COALESCE(max(seq), 0) + 1 AS seq FROM public.${tabela}
+      WHERE empresa_id = $1 AND conversa_id = $2`,
+    [empresaId, conversaId],
+  );
+  return rows[0]?.seq ?? 1;
+}
 
 // ---------------------------------------------------------------------------------------------
 // A fábrica
@@ -537,25 +570,6 @@ export function criarSecretariaConversas({
       }
       throw erro;
     }
-  }
-
-  /** O próximo `seq` de uma tabela da conversa, sob a trava 7302 (sem buraco nem repetição). */
-  async function proximoSeq(
-    tx: Transacao,
-    tabela: "mensagens" | "historico_modelo",
-    empresaId: EmpresaId,
-    conversaId: string,
-  ): Promise<number> {
-    await tx.query("SELECT pg_advisory_xact_lock($1::int, hashtext($2::text))", [
-      CLASSE_TRAVA_CONVERSA,
-      `${tabela}:${conversaId}`,
-    ]);
-    const { rows } = await tx.query<{ seq: number }>(
-      `SELECT COALESCE(max(seq), 0) + 1 AS seq FROM public.${tabela}
-        WHERE empresa_id = $1 AND conversa_id = $2`,
-      [empresaId, conversaId],
-    );
-    return rows[0]?.seq ?? 1;
   }
 
   /** Cota do plano (R11): conta o mês (já com a conversa nova), marca excedente e cria os avisos. */
@@ -787,8 +801,10 @@ export function criarSecretariaConversas({
           `WITH t AS (SELECT clock_timestamp() AS agora)
            INSERT INTO public.conversas
              (empresa_id, canal, teste, telefone, telefone_indice, iniciada_por, aberta_em,
-              janela_fim, modelo_atual, conta_na_cota, contexto_empresa, versao_prompt)
-           SELECT $1, $2, $3, $4, $5, $6, t.agora, t.agora + interval '24 hours', $7, $8, $9, $10
+              janela_fim, modelo_atual, conta_na_cota, contexto_empresa, versao_prompt,
+              orcamentos_ligados)
+           SELECT $1, $2, $3, $4, $5, $6, t.agora, t.agora + interval '24 hours', $7, $8, $9, $10,
+                  $11
              FROM t
            RETURNING id`,
           [
@@ -802,6 +818,7 @@ export function criarSecretariaConversas({
             !teste,
             contextoEmpresa,
             entrada.versaoPrompt,
+            entrada.orcamentosLigados === true,
           ],
         );
         const id = novo.rows[0]?.id;
@@ -840,7 +857,7 @@ export function criarSecretariaConversas({
       }
       const cifrado = cifrar(cifrador, "mensagens.texto", limpo);
       return naSecretaria(empresaId, async (tx): Promise<ResultadoMensagem> => {
-        const seq = await proximoSeq(tx, "mensagens", empresaId, conversaId);
+        const seq = await proximoSeqNaTransacao(tx, "mensagens", empresaId, conversaId);
         await tx.query("SAVEPOINT mensagem_cliente");
         try {
           const { rows } = await tx.query<{ id: string }>(
@@ -876,7 +893,7 @@ export function criarSecretariaConversas({
       }
       const cifrado = cifrar(cifrador, "mensagens.texto", limpo);
       return comVez(vez, async (tx) => {
-        const seq = await proximoSeq(tx, "mensagens", vez.empresaId, vez.conversaId);
+        const seq = await proximoSeqNaTransacao(tx, "mensagens", vez.empresaId, vez.conversaId);
         const { rows } = await tx.query<{ id: string }>(
           `INSERT INTO public.mensagens (empresa_id, conversa_id, seq, autor, texto)
            VALUES ($1, $2, $3, 'secretaria', $4) RETURNING id`,
@@ -1070,7 +1087,12 @@ export function criarSecretariaConversas({
       }
       const cifrado = cifrar(cifrador, "historico_modelo.blocos", json);
       return comVez(vez, async (tx) => {
-        const seq = await proximoSeq(tx, "historico_modelo", vez.empresaId, vez.conversaId);
+        const seq = await proximoSeqNaTransacao(
+          tx,
+          "historico_modelo",
+          vez.empresaId,
+          vez.conversaId,
+        );
         await tx.query(
           `INSERT INTO public.historico_modelo (empresa_id, conversa_id, seq, papel, blocos)
            VALUES ($1, $2, $3, $4, $5)`,

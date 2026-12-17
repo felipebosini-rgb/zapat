@@ -43,7 +43,13 @@ export type CampoCifrado =
   | "avisos_dono.resumo"
   // Financeiro (fatia 2.5a): descrição opcional do lançamento e descrição da conta para pagar.
   | "lancamentos.descricao"
-  | "contas_avulsas.descricao";
+  | "contas_avulsas.descricao"
+  // Orçamentos (fatia 2.1a): descrição, respostas e motivo do cancelamento; `fotos_orcamento.arquivo`
+  // é o campo (AAD) da foto cifrada em bytes, guardada fora do banco.
+  | "orcamentos.descricao"
+  | "orcamentos.respostas"
+  | "orcamentos.motivo_cancelamento"
+  | "fotos_orcamento.arquivo";
 
 export type CodigoErroCifra =
   "formato_invalido" | "versao_desconhecida" | "autenticacao_falhou" | "chave_mestra_desconhecida";
@@ -123,6 +129,31 @@ export interface CifradorEmpresa {
   indiceTelefone(e164: string): Buffer;
 }
 
+/**
+ * Cifra de bytes (a foto do orçamento, fatia 2.1a), no MESMO formato do texto (byte 0x01, versão,
+ * nonce, tag, AES-256-GCM, campo na AAD). Não fica no objeto do cifrador: o cifrador continua com
+ * só os 4 métodos de sempre (teste do cofre), e quem precisa de bytes pede a `exigirBytes`, que acha
+ * a capacidade num registro privado deste módulo. Um `CifradorEmpresa` montado à mão (embrulho de
+ * teste) não tem cifra de bytes, e `exigirBytes` recusa.
+ */
+export interface CifraDeBytes {
+  /** Cifra bytes não vazios (vazio: `formato_invalido`). O tamanho máximo é do chamador. */
+  cifrarBytes(campo: CampoCifrado, bytes: Uint8Array): Buffer;
+  /** Decifra e autentica bytes cifrados por `cifrarBytes`. Falha com `ErroCifra`. */
+  decifrarBytes(campo: CampoCifrado, valor: Uint8Array): Buffer;
+}
+
+const cifrasDeBytes = new WeakMap<CifradorEmpresa, CifraDeBytes>();
+
+/** A cifra de bytes deste cifrador; sem ela, `ErroCifra("formato_invalido")` (nunca cifra pela metade). */
+export function exigirBytes(cifrador: CifradorEmpresa): CifraDeBytes {
+  const bytes = cifrasDeBytes.get(cifrador);
+  if (bytes === undefined) {
+    throw new ErroCifra("formato_invalido");
+  }
+  return bytes;
+}
+
 /** Uma DEK (32 bytes) de uma versão. O chamador pode zerar o buffer depois da chamada. */
 export interface ChaveDaEmpresa {
   readonly versao: number;
@@ -167,52 +198,68 @@ export function criarCifrador(
     throw new ErroCifra("versao_desconhecida");
   }
   const chaveIndice = indice;
+  const chaveDeCifrar: KeyObject = chaveAtual;
 
-  return {
+  /** O núcleo da cifra: o mesmo formato para texto e para bytes. */
+  function cifrarBuffer(campo: CampoCifrado, dados: Uint8Array): Buffer {
+    const cabecalho = Buffer.alloc(TAMANHO_CABECALHO);
+    cabecalho.writeUInt8(FORMATO_AES_GCM, 0);
+    cabecalho.writeUInt32BE(versaoAtual, 1);
+    const nonce = randomBytes(TAMANHO_NONCE);
+    const cifra = createCipheriv("aes-256-gcm", chaveDeCifrar, nonce, {
+      authTagLength: TAMANHO_TAG,
+    });
+    cifra.setAAD(montarAad(empresa, campo, cabecalho));
+    const miolo = Buffer.concat([cifra.update(dados), cifra.final()]);
+    return Buffer.concat([cabecalho, nonce, miolo, cifra.getAuthTag()]);
+  }
+
+  /** Decifra e autentica; devolve os bytes (o texto é decodificado por quem chama). */
+  function decifrarBuffer(campo: CampoCifrado, valor: Uint8Array): Buffer {
+    if (!(valor instanceof Uint8Array) || valor.length < TAMANHO_MINIMO) {
+      throw new ErroCifra("formato_invalido");
+    }
+    const bytes = Buffer.from(valor.buffer, valor.byteOffset, valor.byteLength);
+    if (bytes.readUInt8(0) !== FORMATO_AES_GCM) {
+      throw new ErroCifra("formato_invalido");
+    }
+    const chave = porVersao.get(bytes.readUInt32BE(1));
+    if (!chave) {
+      throw new ErroCifra("versao_desconhecida");
+    }
+    const cabecalho = bytes.subarray(0, TAMANHO_CABECALHO);
+    const nonce = bytes.subarray(TAMANHO_CABECALHO, TAMANHO_CABECALHO + TAMANHO_NONCE);
+    const miolo = bytes.subarray(TAMANHO_CABECALHO + TAMANHO_NONCE, bytes.length - TAMANHO_TAG);
+    const tag = bytes.subarray(bytes.length - TAMANHO_TAG);
+    try {
+      const decifra = createDecipheriv("aes-256-gcm", chave, nonce, {
+        authTagLength: TAMANHO_TAG,
+      });
+      decifra.setAAD(montarAad(empresa, campo, cabecalho));
+      decifra.setAuthTag(tag);
+      return Buffer.concat([decifra.update(miolo), decifra.final()]);
+    } catch {
+      // Autenticação falhou: o motivo detalhado do OpenSSL não interessa e não sai.
+      throw new ErroCifra("autenticacao_falhou");
+    }
+  }
+
+  const cifrador: CifradorEmpresa = {
     versaoAtual,
 
     cifrar(campo, texto) {
       if (typeof texto !== "string" || texto === "") {
         throw new ErroCifra("formato_invalido");
       }
-      const cabecalho = Buffer.alloc(TAMANHO_CABECALHO);
-      cabecalho.writeUInt8(FORMATO_AES_GCM, 0);
-      cabecalho.writeUInt32BE(versaoAtual, 1);
-      const nonce = randomBytes(TAMANHO_NONCE);
-      const cifra = createCipheriv("aes-256-gcm", chaveAtual, nonce, {
-        authTagLength: TAMANHO_TAG,
-      });
-      cifra.setAAD(montarAad(empresa, campo, cabecalho));
-      const miolo = Buffer.concat([cifra.update(texto, "utf8"), cifra.final()]);
-      return Buffer.concat([cabecalho, nonce, miolo, cifra.getAuthTag()]);
+      return cifrarBuffer(campo, Buffer.from(texto, "utf8"));
     },
 
     decifrar(campo, valor) {
-      if (!(valor instanceof Uint8Array) || valor.length < TAMANHO_MINIMO) {
-        throw new ErroCifra("formato_invalido");
-      }
-      const bytes = Buffer.from(valor.buffer, valor.byteOffset, valor.byteLength);
-      if (bytes.readUInt8(0) !== FORMATO_AES_GCM) {
-        throw new ErroCifra("formato_invalido");
-      }
-      const chave = porVersao.get(bytes.readUInt32BE(1));
-      if (!chave) {
-        throw new ErroCifra("versao_desconhecida");
-      }
-      const cabecalho = bytes.subarray(0, TAMANHO_CABECALHO);
-      const nonce = bytes.subarray(TAMANHO_CABECALHO, TAMANHO_CABECALHO + TAMANHO_NONCE);
-      const miolo = bytes.subarray(TAMANHO_CABECALHO + TAMANHO_NONCE, bytes.length - TAMANHO_TAG);
-      const tag = bytes.subarray(bytes.length - TAMANHO_TAG);
+      const texto = decifrarBuffer(campo, valor);
       try {
-        const decifra = createDecipheriv("aes-256-gcm", chave, nonce, {
-          authTagLength: TAMANHO_TAG,
-        });
-        decifra.setAAD(montarAad(empresa, campo, cabecalho));
-        decifra.setAuthTag(tag);
-        const texto = Buffer.concat([decifra.update(miolo), decifra.final()]);
         return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(texto);
       } catch {
-        // Autenticação (ou UTF-8) falhou: o motivo detalhado do OpenSSL não interessa e não sai.
+        // UTF-8 inválido depois de autenticar: o dado não é texto deste campo.
         throw new ErroCifra("autenticacao_falhou");
       }
     },
@@ -226,4 +273,17 @@ export function criarCifrador(
         .digest();
     },
   };
+  cifrasDeBytes.set(cifrador, {
+    cifrarBytes(campo, bytes) {
+      if (!(bytes instanceof Uint8Array) || bytes.length === 0) {
+        throw new ErroCifra("formato_invalido");
+      }
+      return cifrarBuffer(campo, bytes);
+    },
+
+    decifrarBytes(campo, valor) {
+      return decifrarBuffer(campo, valor);
+    },
+  });
+  return cifrador;
 }
