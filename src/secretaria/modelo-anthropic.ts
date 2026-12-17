@@ -156,6 +156,14 @@ export function traduzirErro(erro: unknown): ErroModelo {
   return new ErroModelo("desconhecido");
 }
 
+/** A mensagem de sistema só leva texto (regra da API): junta os blocos de texto do aviso. */
+function textoDaMensagemDeSistema(blocos: readonly BlocoOpaco[]): string {
+  return blocos
+    .filter((b) => b.type === "text" && typeof b.text === "string")
+    .map((b) => String(b.text))
+    .join("\n");
+}
+
 /** Monta o corpo do pedido (função pura: os testes conferem o que seria enviado). */
 export function montarPedidoAnthropic(pedido: PedidoModelo): { corpo: Parametros } {
   const betas: string[] = [];
@@ -187,11 +195,15 @@ export function montarPedidoAnthropic(pedido: PedidoModelo): { corpo: Parametros
         : { type: "adaptive" },
     output_config: { effort: pedido.esforco },
     cache_control: { type: "ephemeral" },
-    // Os blocos são opacos: voltam à API exatamente como ela os devolveu.
-    messages: pedido.mensagens.map((m) => ({
-      role: m.papel,
-      content: m.blocos,
-    })) as unknown as Parametros["messages"],
+    // Os blocos são opacos: voltam à API exatamente como ela os devolveu. A mensagem de sistema
+    // (o aviso das guardas) vai como `{role: "system", content: "<texto>"}`: o SDK 1.22.0 já a
+    // aceita nos tipos (`BetaSystemMessageParam`); o cast de baixo cobre só os blocos opacos.
+    // Sem `clear_at`: o padrão ("never") mantém o aviso em toda chamada, e o histórico só cresce.
+    messages: pedido.mensagens.map((m) =>
+      m.papel === "system"
+        ? { role: "system" as const, content: textoDaMensagemDeSistema(m.blocos) }
+        : { role: m.papel, content: m.blocos },
+    ) as unknown as Parametros["messages"],
     ...(aceitaTroca ? { fallbacks: "default" as const } : {}),
     ...(betas.length > 0 ? { betas } : {}),
   };

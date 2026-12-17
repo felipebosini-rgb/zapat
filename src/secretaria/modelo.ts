@@ -24,8 +24,15 @@ export interface DefinicaoFerramenta {
   readonly input_schema: Readonly<Record<string, unknown>>;
 }
 
+/**
+ * `system` é uma mensagem de sistema no meio da conversa (o aviso das guardas de saída). Regras da
+ * API (Haiku 5.5 e Sonnet 5.5, sem beta): vem logo depois de uma mensagem `user`, nunca depois de
+ * uma `assistant` nem como a primeira; é a última ou é seguida por uma `assistant`; só texto.
+ */
+export type PapelMensagem = "user" | "assistant" | "system";
+
 export interface MensagemModelo {
-  readonly papel: "user" | "assistant";
+  readonly papel: PapelMensagem;
   readonly blocos: readonly BlocoOpaco[];
 }
 

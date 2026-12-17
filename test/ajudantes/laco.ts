@@ -46,6 +46,8 @@ export interface OpcoesMundoDoLaco {
   readonly mundo?: MundoLink;
   /** Troca a saída do canal (por padrão só registra). */
   readonly entregar?: (conversaId: string, texto: string) => Promise<void>;
+  /** Como o aviso das guardas volta ao modelo (padrão do laço: `system`). */
+  readonly avisoDasGuardas?: "system" | "user";
 }
 
 export async function montarMundoDoLaco(
@@ -88,6 +90,7 @@ export async function montarMundoDoLaco(
     configEmpresa: s.config,
     log: { info: registrar("info"), warn: registrar("warn"), error: registrar("error") },
     relogio: () => relogio.ms,
+    ...(o.avisoDasGuardas === undefined ? {} : { avisoDasGuardas: o.avisoDasGuardas }),
   });
   return {
     m,
