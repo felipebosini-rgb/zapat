@@ -56,21 +56,28 @@ import {
   type AmbienteFinanceiroWeb,
   abrirAmbienteFinanceiroWeb,
   avisosDe,
+  diaDeHoje,
   fecharAmbienteFinanceiroWeb,
   lancamentosDe,
+  mesDe,
   obter,
   opcaoMarcada,
   palavraProibidaEm,
+  postarLogado,
   recomecarFinanceiroWeb,
   semearAtendimento,
+  semearCategoria,
+  semearContaAvulsa,
+  semearContaFixa,
   textoVisivel,
   valorDoCampo,
 } from "./ajudantes/financeiro-web.ts";
+import type { ServidorDeTeste } from "./ajudantes/web.ts";
 
 /**
  * Fatia 2.5b-1, etapa 2: a parte de unidade dos textos e das funções puras do `financeiro-comum.ts`
- * (sem banco). O teste das PALAVRAS PROIBIDAS em todas as telas entra na etapa 4, sobre as telas
- * prontas; aqui se confere que os textos fixos da fundação já nascem limpos.
+ * (sem banco), mais, no fim do arquivo, a etapa 4: a varredura das PALAVRAS PROIBIDAS sobre todas as
+ * telas prontas, com banco e dados semeados (contabilês, código interno, `<script`, `style="`).
  */
 
 const resumo = (o: Partial<ResumoDoMes> = {}): ResumoDoMes => ({
@@ -932,5 +939,673 @@ describe("ajudante de teste das telas (financeiro-web.ts)", () => {
     ]) {
       expect(palavraProibidaEm(ruim), ruim).not.toBeNull();
     }
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// Etapa 4: a varredura das palavras proibidas sobre TODAS as telas do financeiro (com banco)
+// ---------------------------------------------------------------------------------------------
+
+interface PaginaVista {
+  readonly nome: string;
+  readonly status: number;
+  readonly corpo: string;
+}
+
+/** Os textos que a pessoa também lê fora do corpo: título da aba, `aria-label`, `title` e `placeholder`. */
+function textosAlemDoCorpo(corpo: string): string {
+  const partes: string[] = [];
+  const titulo = /<title>([\s\S]*?)<\/title>/i.exec(corpo)?.[1];
+  if (titulo !== undefined) {
+    partes.push(titulo);
+  }
+  for (const m of corpo.matchAll(/\s(?:aria-label|title|placeholder)="([^"]*)"/gi)) {
+    partes.push(m[1] ?? "");
+  }
+  return textoVisivel(partes.join(" . "));
+}
+
+/** Falha dizendo QUAL tela tem o quê: palavra proibida, `<script`, `style="` ou texto técnico de erro. */
+function exigirTelasLimpas(paginas: readonly PaginaVista[]): void {
+  expect(paginas.length).toBeGreaterThan(0);
+  for (const p of paginas) {
+    const onde = `${p.nome} (HTTP ${p.status})`;
+    expect(p.corpo, `${onde}: <script`).not.toContain("<script");
+    expect(p.corpo, `${onde}: style=`).not.toContain('style="');
+    const palavra = palavraProibidaEm(textoVisivel(p.corpo));
+    expect(palavra, `${onde}: palavra proibida no texto da tela`).toBeNull();
+    const fora = palavraProibidaEm(textosAlemDoCorpo(p.corpo));
+    expect(fora, `${onde}: palavra proibida no título ou nos rótulos`).toBeNull();
+    expect(p.corpo, `${onde}: texto técnico de erro`).not.toMatch(
+      /violates|constraint|SQLSTATE|pg_|stack|undefined|\[object Object\]/i,
+    );
+  }
+}
+
+describe("etapa 4: palavras proibidas em todas as telas (com banco)", () => {
+  let f: AmbienteFinanceiroWeb;
+  beforeAll(async () => {
+    f = await abrirAmbienteFinanceiroWeb();
+  });
+  afterAll(async () => {
+    await fecharAmbienteFinanceiroWeb(f);
+  });
+  beforeEach(async () => {
+    await recomecarFinanceiroWeb(f);
+  });
+
+  const INICIO = "/painel/financeiro";
+  const ENTROU = `${INICIO}/entrou`;
+  const SAIU = `${INICIO}/saiu`;
+  const MES = `${INICIO}/mes`;
+  const RESULTADO = `${INICIO}/resultado`;
+  const UUID_QUALQUER = "0198f3a2-7c3e-7a41-9b5d-2f6e8c1a4d99";
+
+  /** Visita a tela, segue os redirecionamentos (PRG) e guarda a página final com o nome dado. */
+  function visitante(s: ServidorDeTeste, vistas: PaginaVista[]) {
+    const guardar = (nome: string, r: { statusCode: number; body: string }): PaginaVista => {
+      const p = { nome, status: r.statusCode, corpo: r.body };
+      vistas.push(p);
+      return p;
+    };
+    const seguir = async (
+      nome: string,
+      r: Awaited<ReturnType<typeof obter>>,
+    ): Promise<PaginaVista> => {
+      let atual = r;
+      for (let i = 0; i < 3 && atual.statusCode >= 300 && atual.statusCode < 400; i++) {
+        atual = await obter(s, String(atual.headers.location));
+      }
+      return guardar(nome, atual);
+    };
+    return {
+      /** GET, seguindo redirecionamentos. `status` e `texto` provam que é a tela certa. */
+      async ver(nome: string, caminho: string, esperado: { status?: number; texto: string }) {
+        const p = await seguir(nome, await obter(s, caminho));
+        expect(p.status, `${nome}: status`).toBe(esperado.status ?? 200);
+        expect(textoVisivel(p.corpo), `${nome}: texto`).toContain(esperado.texto);
+        return p;
+      },
+      /** POST logado, seguindo o 303 (se houver). */
+      async enviar(
+        nome: string,
+        caminho: string,
+        campos: Record<string, string>,
+        esperado: { status?: number; texto: string },
+      ) {
+        const p = await seguir(nome, await postarLogado(s, caminho, campos));
+        expect(p.status, `${nome}: status`).toBe(esperado.status ?? 200);
+        expect(textoVisivel(p.corpo), `${nome}: texto`).toContain(esperado.texto);
+        return p;
+      },
+    };
+  }
+
+  /** Dados fictícios variados: dá a cada tela o que ela mostra quando está cheia. */
+  async function semear() {
+    const quem = f.quem();
+    const db = f.w.db;
+    const empresa = f.empresaA();
+    await f.cad.salvarTaxas(quem, { debitoBp: 199, creditoBp: 499 });
+    await semearCategoria(db, empresa, { tipo: "saiu", nome: "Café da equipe" });
+    await semearCategoria(db, empresa, { tipo: "entrou", nome: "Aulas particulares" });
+
+    const lancar = async (o: Parameters<typeof f.fin.lancar>[1]): Promise<string> => {
+      const r = await f.fin.lancar(quem, o);
+      if (!r.ok) {
+        throw new Error(`semear falhou: ${r.motivo}`);
+      }
+      return r.lancamentoId;
+    };
+    const anterior = `${mesDe(-1)}-15`;
+    const entradaSimples = await lancar({
+      tipo: "entrou",
+      valorCentavos: 8000,
+      forma: "pix",
+      categoria: { padrao: "venda_produtos" },
+      descricao: "Shampoo <b>e</b> condicionador & cia",
+    });
+    const entradaComTaxa = await lancar({
+      tipo: "entrou",
+      valorCentavos: 15000,
+      forma: "cartao_credito",
+      categoria: { padrao: "atendimentos" },
+    });
+    const entradaDesfeita = await lancar({
+      tipo: "entrou",
+      valorCentavos: 4200,
+      forma: "cartao_debito",
+      categoria: { padrao: "atendimentos" },
+    });
+    expect((await f.fin.desfazer(quem, entradaDesfeita, "Valor errado")).ok).toBe(true);
+    const saida = await lancar({
+      tipo: "saiu",
+      valorCentavos: 12000,
+      forma: "dinheiro",
+      categoria: { padrao: "retirada_dono" },
+    });
+    await lancar({
+      tipo: "saiu",
+      valorCentavos: 3500,
+      forma: "pix",
+      categoria: { padrao: "outras_saidas" },
+      descricao: "Café da manhã",
+    });
+    const entradaDoMesPassado = await lancar({
+      tipo: "entrou",
+      valorCentavos: 30000,
+      forma: "pix",
+      categoria: { padrao: "atendimentos" },
+      data: anterior,
+    });
+    await lancar({
+      tipo: "saiu",
+      valorCentavos: 9000,
+      forma: "pix",
+      categoria: { padrao: "outras_saidas" },
+      data: anterior,
+    });
+
+    const atendimentoDeHoje = await semearAtendimento(db, f.cenario(), {
+      ini: "10:00",
+      fim: "10:30",
+      preco: 8000,
+      cliente: "Maria da Silva",
+    });
+    const atendimentoDeHojeJaRecebido = await semearAtendimento(db, f.cenario(), {
+      ini: "11:00",
+      fim: "11:30",
+      preco: 5000,
+      cliente: "João Souza",
+    });
+    expect(
+      (
+        await f.fin.receberAtendimento(quem, {
+          agendamentoId: atendimentoDeHojeJaRecebido,
+          forma: "pix",
+        })
+      ).ok,
+    ).toBe(true);
+    const atendimentoDeOntem = await semearAtendimento(db, f.cenario(), {
+      dia: diaDeHoje(-1),
+      ini: "15:00",
+      fim: "15:30",
+      preco: 6000,
+      cliente: "Ana Lima",
+    });
+
+    const fixaLuz = await semearContaFixa(db, empresa, {
+      nome: "Conta de luz",
+      dia: 10,
+      valorAproximado: 18000,
+    });
+    const fixaInternet = await semearContaFixa(db, empresa, {
+      nome: "Internet",
+      dia: 28,
+      valorAproximado: null,
+      categoriaPadrao: "luz_agua_internet",
+    });
+    const fixaPaga = await semearContaFixa(db, empresa, { nome: "Aluguel da sala", dia: 5 });
+    expect(
+      (
+        await f.fin.pagarContaFixa(quem, {
+          contaFixaId: fixaPaga,
+          mes: mesDe(0),
+          valorCentavos: 150000,
+          forma: "pix",
+        })
+      ).ok,
+    ).toBe(true);
+    const fixaParada = await semearContaFixa(db, empresa, { nome: "Revista antiga", ativa: false });
+    const fixaFutura = await semearContaFixa(db, empresa, {
+      nome: "Seguro novo",
+      inicioMes: `${mesDe(1)}-01`,
+    });
+    const contaVencida = await semearContaAvulsa(db, empresa, {
+      descricao: "Conserto do ar",
+      valor: 20000,
+      vencimento: diaDeHoje(-3),
+    });
+    const contaAVencer = await semearContaAvulsa(db, empresa, {
+      descricao: "Material de limpeza",
+      valor: 7500,
+      vencimento: diaDeHoje(9),
+    });
+    const contaCancelada = await semearContaAvulsa(db, empresa, {
+      descricao: "Reforma cancelada",
+      cancelada: true,
+    });
+    const contaPaga = await semearContaAvulsa(db, empresa, { descricao: "Vidraceiro" });
+    expect(
+      (
+        await f.fin.pagarContaAvulsa(quem, {
+          contaId: contaPaga,
+          valorCentavos: 20000,
+          forma: "pix",
+        })
+      ).ok,
+    ).toBe(true);
+
+    const linhas = await lancamentosDe(db, empresa);
+    const idDaTaxa = linhas.find(
+      (l) => l.origem === "taxa_cartao" && l.taxa_de === entradaComTaxa,
+    )?.id;
+    if (idDaTaxa === undefined) {
+      throw new Error("a entrada no cartão de crédito devia ter gerado a taxa");
+    }
+    const idDoEstorno = linhas.find((l) => l.estorno_de === entradaDesfeita)?.id;
+    if (idDoEstorno === undefined) {
+      throw new Error("a entrada desfeita devia ter o desfazer gravado");
+    }
+    return {
+      entradaSimples,
+      entradaComTaxa,
+      entradaDesfeita,
+      entradaDoMesPassado,
+      saida,
+      idDaTaxa,
+      idDoEstorno,
+      atendimentoDeHoje,
+      atendimentoDeHojeJaRecebido,
+      atendimentoDeOntem,
+      fixaLuz,
+      fixaInternet,
+      fixaPaga,
+      fixaParada,
+      fixaFutura,
+      contaVencida,
+      contaAVencer,
+      contaCancelada,
+      contaPaga,
+    };
+  }
+
+  const pedidoNovo = (): string => novoPedido();
+
+  it("início com dados, 'ver outro dia', o aviso de ontem e cada aviso de sucesso", async () => {
+    const d = await semear();
+    const vistas: PaginaVista[] = [];
+    const v = visitante(await f.entrarComoDono(), vistas);
+    const inicio = await v.ver("início", INICIO, { texto: "Em " });
+    const texto = textoVisivel(inicio.corpo);
+    // O que a tela promete: frase, atendimentos, aviso de ontem e contas para pagar.
+    expect(texto).toContain("entrou");
+    expect(texto).toContain("Maria da Silva");
+    expect(texto).toContain("Para pagar este mês");
+    expect(avisosDe(inicio.corpo).some((a) => a.texto.includes("Ver ontem"))).toBe(true);
+    await v.ver("início de ontem", `${INICIO}?dia=${diaDeHoje(-1)}`, { texto: "Ana Lima" });
+    await v.ver("início, dia fora do limite (volta ao início)", `${INICIO}?dia=1999-01-01`, {
+      texto: "Em ",
+    });
+    for (const chave of Object.keys(SUCESSOS)) {
+      await v.ver(`início com aviso ${chave}`, `${INICIO}?ok=${chave}`, {
+        texto: SUCESSOS[chave as keyof typeof SUCESSOS],
+      });
+    }
+    await v.ver("início com aviso desconhecido", `${INICIO}?ok=sem_acesso`, { texto: "Em " });
+    expect(d.atendimentoDeHoje).not.toBe("");
+    exigirTelasLimpas(vistas);
+  });
+
+  it("Entrou e Saiu: formulários, erros, conferência da taxa, Corrigir, gravação e toque duplo", async () => {
+    await semear();
+    const vistas: PaginaVista[] = [];
+    const s = await f.entrarComoDono();
+    const v = visitante(s, vistas);
+    await v.ver("Entrou dinheiro", ENTROU, { texto: "Entrou dinheiro" });
+    await v.ver("Saiu dinheiro", SAIU, { texto: "Saiu dinheiro" });
+
+    const base = { valor: "80,00", forma: "pix", categoria: "p:atendimentos" };
+    await v.enviar(
+      "Entrou: valor e data errados",
+      ENTROU,
+      { ...base, valor: "0", data: "x", pedido: pedidoNovo() },
+      { status: 400, texto: "Digite um valor maior que zero." },
+    );
+    await v.enviar(
+      "Entrou: sem a forma",
+      ENTROU,
+      { ...base, forma: "", pedido: pedidoNovo() },
+      { status: 400, texto: "Escolha como foi:" },
+    );
+    await v.enviar(
+      "Entrou: sem o pedido (erro geral)",
+      ENTROU,
+      { ...base, pedido: "" },
+      { status: 400, texto: "" },
+    );
+    await v.enviar(
+      "Saiu: do que é uma entrada",
+      SAIU,
+      { ...base, categoria: "p:atendimentos", pedido: pedidoNovo() },
+      { status: 400, texto: "" },
+    );
+    const noCredito = { ...base, valor: "100,00", forma: "cartao_credito" };
+    const pedido = pedidoNovo();
+    const conferencia = await v.enviar(
+      "Entrou: conferência da taxa",
+      ENTROU,
+      { ...noCredito, pedido },
+      { texto: "A maquininha fica com R$ 4,99." },
+    );
+    expect(conferencia.corpo).toContain('name="acao" value="confirmar"');
+    await v.enviar(
+      "Entrou: Corrigir volta ao formulário",
+      ENTROU,
+      { ...noCredito, pedido, acao: "corrigir" },
+      { texto: "Entrou dinheiro" },
+    );
+    await v.enviar(
+      "Entrou: Confirmar grava e volta ao início",
+      ENTROU,
+      { ...noCredito, pedido, acao: "confirmar" },
+      { texto: "a taxa da maquininha também" },
+    );
+    await v.enviar(
+      "Entrou: toque duplo no Confirmar",
+      ENTROU,
+      { ...noCredito, pedido, acao: "confirmar" },
+      { texto: "foi guardado uma vez só" },
+    );
+    await v.enviar(
+      "Saiu: grava e volta ao início",
+      SAIU,
+      { valor: "35,50", forma: "pix", categoria: "p:aluguel", pedido: pedidoNovo() },
+      { texto: "Pronto" },
+    );
+    exigirTelasLimpas(vistas);
+  });
+
+  it("Recebido: formulário, erros, conferência da taxa, gravação, já recebido e não achado", async () => {
+    const d = await semear();
+    const vistas: PaginaVista[] = [];
+    const v = visitante(await f.entrarComoDono(), vistas);
+    const RECEBER = (id: string) => `${INICIO}/receber/${id}`;
+    await v.ver("Recebido de hoje", `${RECEBER(d.atendimentoDeHoje)}?dia=${diaDeHoje()}`, {
+      texto: "Maria da Silva",
+    });
+    await v.ver(
+      "Recebido de ontem (outro dia)",
+      `${RECEBER(d.atendimentoDeOntem)}?dia=${diaDeHoje(-1)}`,
+      {
+        texto: "Ana Lima",
+      },
+    );
+    await v.ver("Recebido já recebido (volta ao início)", RECEBER(d.atendimentoDeHojeJaRecebido), {
+      texto: SUCESSOS.ja_recebido,
+    });
+    await v.ver("Recebido: atendimento que não existe", RECEBER(UUID_QUALQUER), {
+      status: 404,
+      texto: "Atendimento não encontrado",
+    });
+    await v.ver("Recebido: endereço sem sentido", RECEBER("abc"), {
+      status: 404,
+      texto: "Atendimento não encontrado",
+    });
+    const dia = diaDeHoje();
+    await v.enviar(
+      "Recebido: valor e forma errados",
+      RECEBER(d.atendimentoDeHoje),
+      { dia, valor: "", forma: "", data: "" },
+      { status: 400, texto: "Digite o valor" },
+    );
+    const noCartao = { dia, valor: "80,00", forma: "cartao_debito", data: "" };
+    await v.enviar("Recebido: conferência da taxa", RECEBER(d.atendimentoDeHoje), noCartao, {
+      texto: "A maquininha fica com R$ 1,59.",
+    });
+    await v.enviar(
+      "Recebido: Corrigir volta ao formulário",
+      RECEBER(d.atendimentoDeHoje),
+      { ...noCartao, acao: "corrigir" },
+      { texto: "Maria da Silva" },
+    );
+    await v.enviar(
+      "Recebido: Confirmar grava e volta ao início",
+      RECEBER(d.atendimentoDeHoje),
+      { ...noCartao, acao: "confirmar" },
+      { texto: SUCESSOS.recebido_com_taxa },
+    );
+    await v.enviar(
+      "Recebido: toque duplo",
+      RECEBER(d.atendimentoDeHoje),
+      { ...noCartao, acao: "confirmar" },
+      { texto: SUCESSOS.ja_recebido },
+    );
+    await v.enviar(
+      "Recebido de ontem pelo Pix, com a data do atendimento",
+      RECEBER(d.atendimentoDeOntem),
+      { dia: diaDeHoje(-1), valor: "60,00", forma: "pix", data: diaDeHoje(-1) },
+      { texto: SUCESSOS.recebido },
+    );
+    exigirTelasLimpas(vistas);
+  });
+
+  it("Paguei: conta fixa e conta para pagar, com recusas, erros, gravação e toque duplo", async () => {
+    const d = await semear();
+    const vistas: PaginaVista[] = [];
+    const v = visitante(await f.entrarComoDono(), vistas);
+    const FIXA = (id: string) => `${INICIO}/pagar/fixa/${id}`;
+    const CONTA = (id: string) => `${INICIO}/pagar/conta/${id}`;
+    await v.ver("Paguei fixa com valor aproximado", FIXA(d.fixaLuz), {
+      texto: "Paguei: Conta de luz",
+    });
+    await v.ver("Paguei fixa sem valor aproximado", FIXA(d.fixaInternet), {
+      texto: "Digite o valor da conta deste mês",
+    });
+    await v.ver("Paguei fixa do resultado", `${FIXA(d.fixaLuz)}?mes=${mesDe(-1)}&volta=resultado`, {
+      texto: "Paguei: Conta de luz",
+    });
+    await v.ver("Paguei fixa já paga (volta com aviso)", FIXA(d.fixaPaga), {
+      texto: SUCESSOS.ja_pago,
+    });
+    await v.ver("Paguei fixa parada", FIXA(d.fixaParada), {
+      texto: "Você parou de cobrar esta conta.",
+    });
+    await v.ver("Paguei fixa que ainda não começou", FIXA(d.fixaFutura), {
+      texto: "Esta conta só começa em",
+    });
+    await v.ver("Paguei fixa de mês adiantado", `${FIXA(d.fixaLuz)}?mes=${mesDe(3)}`, {
+      texto: "Só dá para pagar esta conta até o mês que vem.",
+    });
+    await v.ver("Paguei fixa que não existe", FIXA(UUID_QUALQUER), {
+      status: 404,
+      texto: "Conta não encontrada",
+    });
+    await v.ver("Paguei fixa, endereço sem sentido", FIXA("abc"), {
+      status: 404,
+      texto: "Conta não encontrada",
+    });
+    await v.enviar(
+      "Paguei fixa: erros de campo",
+      FIXA(d.fixaLuz),
+      { mes: mesDe(0), volta: "inicio", valor: "abc", forma: "", data: "" },
+      { status: 400, texto: "Escreva o valor com vírgula" },
+    );
+    await v.enviar(
+      "Paguei fixa: conta parada no POST",
+      FIXA(d.fixaParada),
+      { mes: mesDe(0), volta: "inicio", valor: "10,00", forma: "pix", data: "" },
+      { status: 409, texto: "Você parou de cobrar esta conta." },
+    );
+    const paga = { mes: mesDe(0), volta: "resultado", valor: "180,00", forma: "pix", data: "" };
+    await v.enviar("Paguei fixa: grava e volta ao resultado", FIXA(d.fixaLuz), paga, {
+      texto: SUCESSOS.pago,
+    });
+    await v.enviar("Paguei fixa: toque duplo", FIXA(d.fixaLuz), paga, { texto: SUCESSOS.ja_pago });
+
+    await v.ver("Paguei conta para pagar (vencida)", CONTA(d.contaVencida), {
+      texto: "Paguei: Conserto do ar",
+    });
+    await v.ver("Paguei conta para pagar (a vencer)", CONTA(d.contaAVencer), {
+      texto: "Paguei: Material de limpeza",
+    });
+    await v.ver("Paguei conta cancelada", CONTA(d.contaCancelada), {
+      status: 409,
+      texto: "Esta conta foi cancelada e não pode ser paga.",
+    });
+    await v.ver("Paguei conta já paga (volta com aviso)", CONTA(d.contaPaga), {
+      texto: SUCESSOS.ja_pago,
+    });
+    await v.ver("Paguei conta que não existe", CONTA(UUID_QUALQUER), {
+      status: 404,
+      texto: "Conta não encontrada",
+    });
+    await v.enviar(
+      "Paguei conta: erros de campo",
+      CONTA(d.contaVencida),
+      { valor: "-5", forma: "", data: "" },
+      { status: 400, texto: "O valor não pode ser negativo." },
+    );
+    await v.enviar(
+      "Paguei conta: grava e volta ao início",
+      CONTA(d.contaVencida),
+      { valor: "200,00", forma: "dinheiro", data: "" },
+      { texto: SUCESSOS.pago },
+    );
+    await v.enviar(
+      "Paguei conta: toque duplo",
+      CONTA(d.contaVencida),
+      { valor: "200,00", forma: "dinheiro", data: "" },
+      { texto: SUCESSOS.ja_pago },
+    );
+    exigirTelasLimpas(vistas);
+  });
+
+  it("lista do mês, Desfazer e suas recusas", async () => {
+    const d = await semear();
+    const vistas: PaginaVista[] = [];
+    const v = visitante(await f.entrarComoDono(), vistas);
+    const DESFAZER = (id: string) => `${INICIO}/desfazer/${id}`;
+    const lista = await v.ver("lista do mês atual", MES, { texto: "Tudo de " });
+    // O que a tela promete: um desfeito riscado e a taxa sob a entrada.
+    expect(lista.corpo).toContain("<s>");
+    expect(textoVisivel(lista.corpo)).toContain("A maquininha ficou com");
+    expect(textoVisivel(lista.corpo)).toContain("Shampoo <b>e</b> condicionador & cia");
+    expect(lista.corpo).not.toContain("<b>e</b>");
+    await v.ver("lista do mês anterior", `${MES}?mes=${mesDe(-1)}`, { texto: "Tudo de " });
+    await v.ver("lista de um mês sem nada", `${MES}?mes=${mesDe(-6)}`, {
+      texto: "Nada neste mês.",
+    });
+    await v.ver("lista com mês de mentira (volta à lista)", `${MES}?mes=lixo`, {
+      texto: "Tudo de ",
+    });
+    await v.ver("lista com aviso de desfeito", `${MES}?ok=desfeito`, { texto: SUCESSOS.desfeito });
+
+    await v.ver("Desfazer uma entrada", DESFAZER(d.entradaSimples), {
+      texto: "Desfazer a entrada",
+    });
+    await v.ver("Desfazer uma saída", DESFAZER(d.saida), { texto: "Desfazer a saída" });
+    await v.ver("Desfazer uma entrada com taxa", DESFAZER(d.entradaComTaxa), {
+      texto: "também será desfeita",
+    });
+    await v.ver("Desfazer de outro mês", `${DESFAZER(d.entradaDoMesPassado)}?mes=${mesDe(-1)}`, {
+      texto: "Isso muda o resultado de",
+    });
+    await v.ver("Desfazer o que já foi desfeito (volta com aviso)", DESFAZER(d.entradaDesfeita), {
+      texto: SUCESSOS.ja_desfeito,
+    });
+    await v.ver("Desfazer a taxa sozinha", DESFAZER(d.idDaTaxa), {
+      status: 404,
+      texto: "Movimento não encontrado",
+    });
+    await v.ver("Desfazer o que não existe", DESFAZER(UUID_QUALQUER), {
+      status: 404,
+      texto: "Movimento não encontrado",
+    });
+    await v.ver("Desfazer, endereço sem sentido", DESFAZER("abc"), {
+      status: 404,
+      texto: "Movimento não encontrado",
+    });
+    await v.enviar(
+      "Desfazer a taxa pelo POST: recusa",
+      DESFAZER(d.idDaTaxa),
+      { mes: mesDe(0), motivo: "lancei_errado" },
+      { status: 409, texto: MENSAGEM_DO_DESFAZER.desfaca_a_entrada },
+    );
+    await v.enviar(
+      "Desfazer o estorno pelo POST: recusa",
+      DESFAZER(d.idDoEstorno),
+      { mes: mesDe(0) },
+      { status: 409, texto: "" },
+    );
+    await v.enviar(
+      "Desfazer grava e volta à lista",
+      DESFAZER(d.entradaComTaxa),
+      { mes: mesDe(0), motivo: "cliente_nao_pagou" },
+      { texto: SUCESSOS.desfeito },
+    );
+    await v.enviar(
+      "Desfazer: toque duplo",
+      DESFAZER(d.entradaComTaxa),
+      { mes: mesDe(0), motivo: "cliente_nao_pagou" },
+      { texto: SUCESSOS.ja_desfeito },
+    );
+    exigirTelasLimpas(vistas);
+  });
+
+  it("resultado do mês: cheio, do mês anterior, vazio e com aviso", async () => {
+    await semear();
+    const vistas: PaginaVista[] = [];
+    const v = visitante(await f.entrarComoDono(), vistas);
+    const cheio = await v.ver("resultado do mês", RESULTADO, { texto: "Como a conta é feita" });
+    const texto = textoVisivel(cheio.corpo);
+    expect(texto).toContain("Contas fixas");
+    expect(texto).toContain("Comparando com");
+    await v.ver("resultado do mês anterior", `${RESULTADO}?mes=${mesDe(-1)}`, {
+      texto: "Como a conta é feita",
+    });
+    await v.ver("resultado de um mês sem nada", `${RESULTADO}?mes=${mesDe(-6)}`, {
+      texto: "ainda não entrou nem saiu dinheiro",
+    });
+    await v.ver("resultado com aviso de pago", `${RESULTADO}?ok=pago`, { texto: SUCESSOS.pago });
+    await v.ver("resultado com mês de mentira (volta ao atual)", `${RESULTADO}?mes=2999-01`, {
+      texto: "Como a conta é feita",
+    });
+    exigirTelasLimpas(vistas);
+  });
+
+  it("as telas de uma empresa vazia (sem nada semeado) também são limpas", async () => {
+    const vistas: PaginaVista[] = [];
+    const v = visitante(await f.entrarComoDono(), vistas);
+    await v.ver("início vazio", INICIO, { texto: "Nada para pagar este mês." });
+    await v.ver("lista vazia", MES, { texto: "Nada neste mês." });
+    await v.ver("resultado vazio", RESULTADO, { texto: "Como a conta é feita" });
+    exigirTelasLimpas(vistas);
+  });
+
+  it("o administrador atuando vê as mesmas telas limpas; o funcionário só o 404 do sistema", async () => {
+    await semear();
+    const vistas: PaginaVista[] = [];
+    const { s } = await f.entrarComoAdmin();
+    const v = visitante(s, vistas);
+    await v.ver("início (administrador atuando)", INICIO, { texto: "Em " });
+    await v.ver("resultado (administrador atuando)", RESULTADO, { texto: "Como a conta é feita" });
+    const func = await f.entrarComoFuncionario();
+    const vf = visitante(func, vistas);
+    for (const caminho of [INICIO, ENTROU, MES, RESULTADO]) {
+      const p = await vf.ver(`funcionário em ${caminho}`, caminho, {
+        status: 404,
+        texto: "Página não encontrada",
+      });
+      expect(p.corpo).toBe(paginaNaoEncontrada());
+    }
+    exigirTelasLimpas(vistas);
+  });
+
+  it("a varredura de verdade pega o que deve: contabilês, código interno, script e estilo", () => {
+    const comDefeito = (corpo: string): PaginaVista => ({ nome: "falsa", status: 200, corpo });
+    expect(() => exigirTelasLimpas([comDefeito("<p>Seu lançamento foi guardado.</p>")])).toThrow();
+    expect(() => exigirTelasLimpas([comDefeito("<p>erro_interno</p>")])).toThrow();
+    expect(() => exigirTelasLimpas([comDefeito("<p>ok</p><script>1</script>")])).toThrow();
+    expect(() => exigirTelasLimpas([comDefeito('<p style="color:red">ok</p>')])).toThrow();
+    expect(() =>
+      exigirTelasLimpas([comDefeito("<title>Plano de contas</title><p>ok</p>")]),
+    ).toThrow();
+    expect(() =>
+      exigirTelasLimpas([comDefeito('<a href="/x" aria-label="Ver o crédito">ok</a>')]),
+    ).toThrow();
+    expect(() =>
+      exigirTelasLimpas([comDefeito("<p>Cartão de crédito e cartão de débito, com taxa.</p>")]),
+    ).not.toThrow();
   });
 });
