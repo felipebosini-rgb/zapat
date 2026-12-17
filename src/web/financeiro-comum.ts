@@ -123,7 +123,8 @@ export function entregarPaginaFinanceiro(
         area: sessao.papel === "admin_axiordos" ? "Administração" : "Painel",
         nav: navegacaoDoPainel(sessao),
         sair: { csrf },
-        conteudo: p.conteudo(csrf),
+        // O invólucro dá o espaço entre os cartões (sem ele ficavam encostados nas capturas).
+        conteudo: html`<div class="pn-fin-pagina">${p.conteudo(csrf)}</div>`,
         ...(p.largura ? { largura: p.largura } : {}),
       }),
     );

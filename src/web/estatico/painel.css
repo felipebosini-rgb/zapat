@@ -88,6 +88,9 @@
   .pn-pub .ax-cartao form .ax-botao,.pn-pub .ax-cartao .pn-links .ax-botao{width:100%}
 }
 /* ---------- financeiro (fatia 2.5b-1): só classes pn-fin-*, cores e tamanhos dos tokens ---------- */
+.pn-fin-pagina{display:grid;gap:16px}
+.pn-fin-pagina>*{margin:0}
+.pn-fin-pagina .ax-intro+.ax-titulo-secao{margin-top:20px}
 .pn-fin-frase{margin:0;font:650 22px/1.35 var(--ax-f-titulo);color:var(--ax-petroleo)}
 .pn-fin-frase .pn-hora{font-size:.8em;color:var(--ax-tinta)}
 .pn-fin-faltou{color:var(--ax-erro);font-weight:650}
