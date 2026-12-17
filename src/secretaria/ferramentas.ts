@@ -995,7 +995,9 @@ async function executarOrcamento(
  * do mesmo telefone e do mesmo serviço, ainda não usado por um agendamento confirmado. O tipo do
  * serviço e o orçamento vêm do banco (nunca do modelo) e valem em toda conversa que tem o módulo de
  * orçamentos, ligada ou não: serviço "sob orçamento" numa conversa sem orçamentos ligados vai ao
- * responsável (`chamar_dono`). Serviço que não está na lista de regras (leitura vazia ou falha) fecha.
+ * responsável (`chamar_dono`). Serviço que não está na lista de regras (leitura vazia ou falha) fecha
+ * SÓ em conversa ligada; em conversa não ligada segue o caminho de sempre (a agenda decide) e a falha
+ * da leitura vai ao log só com tipo e código.
  * "A partir de" e "fixo" não mudam; sem o módulo no ambiente, nada muda. Devolve `null` quando pode
  * seguir, ou a recusa pronta.
  */

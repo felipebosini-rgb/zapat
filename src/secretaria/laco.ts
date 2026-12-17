@@ -51,7 +51,9 @@ import {
 } from "./ferramentas.ts";
 import {
   AVISO_AO_MODELO,
+  AVISO_DA_ESTIMATIVA_SEM_MOEDA,
   aplicarGuardas,
+  barradaSoPelaEstimativa,
   type EntradaGuardas,
   textoMostraAProposta,
   valoresCitados,
@@ -219,23 +221,39 @@ export async function entradaDasGuardas(a: {
   readonly ligados: boolean;
   readonly texto: string;
   readonly resumoDaProposta: string | null;
+  /** Para o aviso de uma leitura que falhou em conversa não ligada (só tipo e código vão ao log). */
+  readonly log?: LogSecretaria;
 }): Promise<EntradaGuardas> {
   const servicos = await a.agenda.servicosDaSecretaria(a.ctx);
   const informarPrecos = servicos.some((s) => s.precoCentavos !== null);
   const comPreco = servicos.flatMap((s) =>
     s.precoCentavos === null ? [] : [{ id: s.id, preco: s.precoCentavos }],
   );
+  const entradaDeSempre = (): EntradaGuardas => ({
+    texto: a.texto,
+    informarPrecos,
+    precosCentavos: comPreco.map((s) => s.preco),
+    resumoDaProposta: a.resumoDaProposta,
+  });
   if (a.orcamentos === undefined) {
-    return {
-      texto: a.texto,
-      informarPrecos,
-      precosCentavos: comPreco.map((s) => s.preco),
-      resumoDaProposta: a.resumoDaProposta,
-    };
+    return entradaDeSempre();
   }
-  const tipos = new Map(
-    (await a.orcamentos.regrasDePreco(a.ctx)).map((r) => [r.servicoId, r.tipoPreco]),
-  );
+  let regras: Awaited<ReturnType<SecretariaOrcamentos["regrasDePreco"]>>;
+  try {
+    regras = await a.orcamentos.regrasDePreco(a.ctx);
+  } catch (erro) {
+    // Conversa NÃO ligada: sem ler os tipos, a guarda é a de sempre (como se o módulo não existisse).
+    // Ligada: fecha (a resposta não sai sem conferir os preços).
+    if (a.ligados || ehVezPerdida(erro)) {
+      throw erro;
+    }
+    a.log?.error(
+      { tipo: erro instanceof Error ? erro.name : "desconhecido", codigo: "regras_de_preco" },
+      "leitura das regras de preço para a guarda falhou",
+    );
+    return entradaDeSempre();
+  }
+  const tipos = new Map(regras.map((r) => [r.servicoId, r.tipoPreco]));
   const liberados = a.ligados
     ? await a.orcamentos.valoresLiberados(a.ctx)
     : { valoresCentavos: [], percentuais: [] };
@@ -923,16 +941,16 @@ export function criarLaco(o: OpcoesLaco): Secretaria {
         await entregar(MENSAGEM_FIXA[await tomDaEmpresa(empresaId)]);
         break;
       }
-      const guardas = aplicarGuardas(
-        await entradaDasGuardas({
-          ctx,
-          agenda,
-          orcamentos,
-          ligados,
-          texto,
-          resumoDaProposta: turno.resumoDaProposta,
-        }),
-      );
+      const entradaGuardas = await entradaDasGuardas({
+        ctx,
+        agenda,
+        orcamentos,
+        ligados,
+        texto,
+        resumoDaProposta: turno.resumoDaProposta,
+        log: o.log,
+      });
+      const guardas = aplicarGuardas(entradaGuardas);
       if (guardas.ok) {
         await anexar("assistant", resposta.blocos);
         await entregar(guardas.texto);
@@ -950,7 +968,9 @@ export function criarLaco(o: OpcoesLaco): Secretaria {
         await encerrarComDono("nao_sei_responder", "guarda");
         break;
       }
-      const aviso = AVISO_AO_MODELO[guardas.motivo];
+      const aviso = barradaSoPelaEstimativa(entradaGuardas)
+        ? `${AVISO_AO_MODELO[guardas.motivo]} ${AVISO_DA_ESTIMATIVA_SEM_MOEDA}`
+        : AVISO_AO_MODELO[guardas.motivo];
       if (avisoComoSystem) {
         await anexar("system", [{ type: "text", text: aviso }]);
       } else {
