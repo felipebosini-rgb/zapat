@@ -463,6 +463,8 @@ interface LinhaResumo {
   tipo: TipoProposta;
   preco_centavos: number | null;
   informar_precos: boolean;
+  tipo_preco: string | null;
+  com_orcamento: boolean;
   servico_nome: string | null;
   prof_nome: string | null;
   dow: number | null;
@@ -487,6 +489,7 @@ async function resumoDaProposta(
 ): Promise<string> {
   const { rows } = await tx.query<LinhaResumo>(
     `SELECT pr.tipo, pr.preco_centavos, COALESCE(sc.informar_precos, true) AS informar_precos,
+            sv.tipo_preco, (pr.orcamento_id IS NOT NULL) AS com_orcamento,
             sv.nome AS servico_nome, pf.nome AS prof_nome,
             extract(dow FROM pr.inicio AT TIME ZONE e.fuso_horario)::int AS dow,
             to_char(pr.inicio AT TIME ZONE e.fuso_horario, 'DD/MM') AS dm,
@@ -513,8 +516,22 @@ async function resumoDaProposta(
   if (l === undefined) {
     throw new Error("proposta_sumiu");
   }
-  const preco =
-    l.informar_precos && l.preco_centavos !== null ? `, ${formatarReais(l.preco_centavos)}` : "";
+  // O valor do orçamento aceito aparece mesmo com preços desligados: foi o dono quem o deu a este
+  // cliente. Sem orçamento, "a partir de" diz o mínimo e "sob orçamento" não diz número nenhum.
+  // Só a marcação tem tipo de preço; remarcar mantém o preço do agendamento de origem.
+  let preco = "";
+  if (l.preco_centavos !== null) {
+    if (l.com_orcamento) {
+      preco = `, ${formatarReais(l.preco_centavos)}`;
+    } else if (l.tipo === "marcar" && l.tipo_preco === "sob_orcamento") {
+      preco = ", valor sob orçamento";
+    } else if (l.informar_precos) {
+      preco =
+        l.tipo === "marcar" && l.tipo_preco === "a_partir_de"
+          ? `, a partir de ${formatarReais(l.preco_centavos)}`
+          : `, ${formatarReais(l.preco_centavos)}`;
+    }
+  }
   const alvo =
     l.alvo_dow === null || l.alvo_dm === null || l.alvo_hm === null
       ? ""
@@ -588,6 +605,8 @@ export function criarSecretariaAgenda({
       precoCentavos: number | null;
       nomeCifrado: Buffer | null;
       alvoId: string | null;
+      /** O orçamento aceito que dá o valor (só em "marcar"); ausente = preço do serviço. */
+      orcamentoId?: string | null;
     },
   ): Promise<{ ok: true; propostaId: string; resumo: string } | { ok: false }> {
     await tx.query("SAVEPOINT proposta_secretaria");
@@ -600,8 +619,8 @@ export function criarSecretariaAgenda({
       const novo = await tx.query<{ id: string }>(
         `INSERT INTO public.propostas_agendamento
            (empresa_id, conversa_id, tipo, servico_id, profissional_id, inicio, duracao_min,
-            preco_centavos, cliente_nome, agendamento_alvo_id, seq_mensagem_cliente)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+            preco_centavos, cliente_nome, agendamento_alvo_id, seq_mensagem_cliente, orcamento_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
          RETURNING id`,
         [
           ctx.empresaId,
@@ -615,6 +634,7 @@ export function criarSecretariaAgenda({
           p.nomeCifrado,
           p.alvoId,
           seqCliente,
+          p.orcamentoId ?? null,
         ],
       );
       const propostaId = novo.rows[0]?.id;
@@ -925,16 +945,32 @@ export function criarSecretariaAgenda({
           ) {
             return { ok: false, motivo: "indisponivel" };
           }
+          // O valor vem do serviço, ou do orçamento ACEITO deste cliente para este serviço (o
+          // backend escolhe: o modelo não tem campo de preço, de desconto nem de orçamento).
+          const { rows: aceitos } = await tx.query<{ id: string; valor_centavos: number }>(
+            `SELECT o.id, o.valor_centavos
+               FROM public.orcamentos o
+              WHERE o.empresa_id = $1 AND o.telefone_indice = $2 AND o.servico_id = $3
+                AND o.estado = 'aceito'
+                AND NOT EXISTS (SELECT 1 FROM public.propostas_agendamento p
+                                 WHERE p.empresa_id = o.empresa_id AND p.orcamento_id = o.id
+                                   AND p.estado = 'confirmada')
+              ORDER BY o.respondido_em DESC, o.id DESC
+              LIMIT 1`,
+            [ctx.empresaId, ctx.telefoneIndice, servicoId],
+          );
+          const aceito = aceitos[0];
           const gravada = await gravarProposta(tx, ctx, seqCliente, {
             tipo: "marcar",
             servicoId,
             profissionalId,
             inicio,
             duracaoMin: servico.duracaoMin,
-            // Sempre o preço do serviço (R4, R13): não há campo de preço nem de desconto.
-            precoCentavos: servico.precoCentavos,
+            // O preço do serviço (R4, R13) ou, havendo, o valor do orçamento aceito.
+            precoCentavos: aceito === undefined ? servico.precoCentavos : aceito.valor_centavos,
             nomeCifrado,
             alvoId: null,
+            orcamentoId: aceito === undefined ? null : aceito.id,
           });
           return gravada.ok
             ? { ok: true, propostaId: gravada.propostaId, resumo: gravada.resumo }
