@@ -158,6 +158,12 @@ export interface MensagemDaConversa {
   readonly criadaEm: Date;
 }
 
+export interface EstruturaDaMensagem {
+  readonly seq: number;
+  readonly autor: "cliente" | "secretaria";
+  readonly criadaEm: Date;
+}
+
 export interface BlocoHistorico {
   readonly seq: number;
   readonly papel: "user" | "assistant";
@@ -294,6 +300,12 @@ export interface SecretariaConversas {
     empresaId: EmpresaId,
     conversaId: string,
   ): Promise<{ readonly cliente: number; readonly secretaria: number }>;
+  /**
+   * A ordem das mensagens da conversa (sem texto, sem decifrar): `seq`, autor e instante de
+   * gravação. Base das três conferências do "sim" (R5): a proposta foi mostrada e a resposta é a
+   * seguinte.
+   */
+  seqsDasMensagens(empresaId: EmpresaId, conversaId: string): Promise<EstruturaDaMensagem[]>;
   /** O histórico do modelo, decifrado fora da transação, em ordem. */
   lerHistorico(empresaId: EmpresaId, conversaId: string): Promise<BlocoHistorico[]>;
   /** Acrescenta ao histórico (só cresce), com a vez. Devolve o `seq`. */
@@ -311,6 +323,12 @@ export interface SecretariaConversas {
     chamada: ChamadaRegistrada,
     alertaMicrocentavos?: bigint,
   ): Promise<TotaisDeCusto>;
+  /**
+   * Soma o custo de uma chamada que já saiu quando a vez do turno acabou no meio dela: o
+   * `registrarChamada` recusa (`vez_perdida`) e o custo ficaria de fora do teto (M8). Não confere o
+   * turno, não marca alerta e só grava números (nenhum texto de conversa).
+   */
+  registrarChamadaTardia(vez: Vez, chamada: ChamadaRegistrada): Promise<TotaisDeCusto>;
   /** Sobe o modelo (M5: uma vez e não desce). `false` se já tinha subido ou o modelo é o mesmo. */
   subirModelo(vez: Vez, modelo: string, motivo: MotivoSubida): Promise<boolean>;
   atualizarContadores(vez: Vez, ajuste: AjusteContadores): Promise<void>;
@@ -584,6 +602,102 @@ export function criarSecretariaConversas({
         [empresaId, tipo, ref.mes],
       );
     }
+  }
+
+  /** Confere os dados de uma chamada e calcula os microcentavos (inteiros, para cima). */
+  function prepararChamada(c: ChamadaRegistrada): bigint {
+    const tokens = [
+      c.uso.entrada,
+      c.uso.saida,
+      c.uso.cacheLeitura,
+      c.uso.cacheEscrita5m,
+      c.uso.cacheEscrita1h,
+      c.duracaoMs,
+    ];
+    if (
+      !tokens.every(ehInteiroNaoNegativo) ||
+      typeof c.custoNanoUsd !== "bigint" ||
+      c.custoNanoUsd < 0n ||
+      !Number.isInteger(c.cambioCentavosPorDolar) ||
+      c.cambioCentavosPorDolar <= 0 ||
+      !ehUmDe(ESFORCOS, c.esforco) ||
+      !ehUmDe(MOTIVOS_CHAMADA, c.motivo) ||
+      (c.motivoSubida !== null && !ehUmDe(MOTIVOS_SUBIDA, c.motivoSubida)) ||
+      c.modelo.length < 1 ||
+      c.modelo.length > 100 ||
+      (c.stopReason !== null && (c.stopReason.length < 1 || c.stopReason.length > 40)) ||
+      (c.erro !== null && !/^[a-z_]{1,40}$/.test(c.erro))
+    ) {
+      throw new ErroSecretaria("dado_invalido");
+    }
+    return microcentavosDeNano(c.custoNanoUsd, c.cambioCentavosPorDolar);
+  }
+
+  /** Grava a chamada e soma o custo na conversa (dentro da transação de quem chama). */
+  async function gravarChamadaNaTransacao(
+    tx: Transacao,
+    vez: Vez,
+    c: ChamadaRegistrada,
+    micro: bigint,
+    alertaMicrocentavos: bigint | undefined,
+  ): Promise<TotaisDeCusto> {
+    await tx.query(
+      `INSERT INTO public.chamadas_modelo
+           (empresa_id, conversa_id, turno_id, modelo, esforco, motivo, motivo_subida,
+            tokens_entrada, tokens_saida, tokens_cache_leitura, tokens_cache_escrita_5m,
+            tokens_cache_escrita_1h, custo_nano_usd, cambio_centavos_por_dolar,
+            custo_microcentavos, stop_reason, erro, duracao_ms)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13::bigint, $14,
+                 $15::bigint, $16, $17, $18)`,
+      [
+        vez.empresaId,
+        vez.conversaId,
+        vez.turnoId,
+        c.modelo,
+        c.esforco,
+        c.motivo,
+        c.motivoSubida,
+        c.uso.entrada,
+        c.uso.saida,
+        c.uso.cacheLeitura,
+        c.uso.cacheEscrita5m,
+        c.uso.cacheEscrita1h,
+        c.custoNanoUsd.toString(),
+        c.cambioCentavosPorDolar,
+        micro.toString(),
+        c.stopReason,
+        c.erro,
+        c.duracaoMs,
+      ],
+    );
+    const { rows } = await tx.query<{
+      nano: string;
+      micro: string;
+      alertou: boolean;
+    }>(
+      `UPDATE public.conversas
+            SET custo_nano_usd = custo_nano_usd + $3::bigint,
+                custo_microcentavos = custo_microcentavos + $4::bigint
+          WHERE empresa_id = $1 AND id = $2
+        RETURNING custo_nano_usd::text AS nano, custo_microcentavos::text AS micro,
+                  (alerta_custo_em IS NULL) AS alertou`,
+      [vez.empresaId, vez.conversaId, c.custoNanoUsd.toString(), micro.toString()],
+    );
+    const l = rows[0];
+    if (l === undefined) {
+      throw new Error("sem_linha");
+    }
+    const total = BigInt(l.micro);
+    let alertaCruzado = false;
+    if (alertaMicrocentavos !== undefined && l.alertou && total >= alertaMicrocentavos) {
+      await tx.query(
+        `UPDATE public.conversas SET alerta_custo_em = clock_timestamp()
+            WHERE empresa_id = $1 AND id = $2 AND alerta_custo_em IS NULL`,
+        [vez.empresaId, vez.conversaId],
+      );
+      alertaCruzado = true;
+    }
+    return { custoNanoUsd: BigInt(l.nano), custoMicrocentavos: total, alertaCruzado };
   }
 
   return {
@@ -869,6 +983,29 @@ export function criarSecretariaConversas({
       );
     },
 
+    async seqsDasMensagens(empresaId, conversaIdBruto) {
+      const conversaId = lerUuid(conversaIdBruto);
+      if (conversaId === null) {
+        return [];
+      }
+      return naSecretaria(
+        empresaId,
+        async (tx) => {
+          const { rows } = await tx.query<{
+            seq: number;
+            autor: "cliente" | "secretaria";
+            criado_em: Date;
+          }>(
+            `SELECT seq, autor, criado_em FROM public.mensagens
+              WHERE empresa_id = $1 AND conversa_id = $2 ORDER BY seq`,
+            [empresaId, conversaId],
+          );
+          return rows.map((l) => ({ seq: l.seq, autor: l.autor, criadaEm: l.criado_em }));
+        },
+        null,
+      );
+    },
+
     async lerHistorico(empresaId, conversaIdBruto) {
       const conversaId = lerUuid(conversaIdBruto);
       if (conversaId === null) {
@@ -938,90 +1075,17 @@ export function criarSecretariaConversas({
     },
 
     async registrarChamada(vez, c, alertaMicrocentavos) {
-      const tokens = [
-        c.uso.entrada,
-        c.uso.saida,
-        c.uso.cacheLeitura,
-        c.uso.cacheEscrita5m,
-        c.uso.cacheEscrita1h,
-        c.duracaoMs,
-      ];
-      if (
-        !tokens.every(ehInteiroNaoNegativo) ||
-        typeof c.custoNanoUsd !== "bigint" ||
-        c.custoNanoUsd < 0n ||
-        !Number.isInteger(c.cambioCentavosPorDolar) ||
-        c.cambioCentavosPorDolar <= 0 ||
-        !ehUmDe(ESFORCOS, c.esforco) ||
-        !ehUmDe(MOTIVOS_CHAMADA, c.motivo) ||
-        (c.motivoSubida !== null && !ehUmDe(MOTIVOS_SUBIDA, c.motivoSubida)) ||
-        c.modelo.length < 1 ||
-        c.modelo.length > 100 ||
-        (c.stopReason !== null && (c.stopReason.length < 1 || c.stopReason.length > 40)) ||
-        (c.erro !== null && !/^[a-z_]{1,40}$/.test(c.erro))
-      ) {
-        throw new ErroSecretaria("dado_invalido");
-      }
-      const micro = microcentavosDeNano(c.custoNanoUsd, c.cambioCentavosPorDolar);
-      return comVez(vez, async (tx) => {
-        await tx.query(
-          `INSERT INTO public.chamadas_modelo
-             (empresa_id, conversa_id, turno_id, modelo, esforco, motivo, motivo_subida,
-              tokens_entrada, tokens_saida, tokens_cache_leitura, tokens_cache_escrita_5m,
-              tokens_cache_escrita_1h, custo_nano_usd, cambio_centavos_por_dolar,
-              custo_microcentavos, stop_reason, erro, duracao_ms)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13::bigint, $14,
-                   $15::bigint, $16, $17, $18)`,
-          [
-            vez.empresaId,
-            vez.conversaId,
-            vez.turnoId,
-            c.modelo,
-            c.esforco,
-            c.motivo,
-            c.motivoSubida,
-            c.uso.entrada,
-            c.uso.saida,
-            c.uso.cacheLeitura,
-            c.uso.cacheEscrita5m,
-            c.uso.cacheEscrita1h,
-            c.custoNanoUsd.toString(),
-            c.cambioCentavosPorDolar,
-            micro.toString(),
-            c.stopReason,
-            c.erro,
-            c.duracaoMs,
-          ],
-        );
-        const { rows } = await tx.query<{
-          nano: string;
-          micro: string;
-          alertou: boolean;
-        }>(
-          `UPDATE public.conversas
-              SET custo_nano_usd = custo_nano_usd + $3::bigint,
-                  custo_microcentavos = custo_microcentavos + $4::bigint
-            WHERE empresa_id = $1 AND id = $2
-          RETURNING custo_nano_usd::text AS nano, custo_microcentavos::text AS micro,
-                    (alerta_custo_em IS NULL) AS alertou`,
-          [vez.empresaId, vez.conversaId, c.custoNanoUsd.toString(), micro.toString()],
-        );
-        const l = rows[0];
-        if (l === undefined) {
-          throw new Error("sem_linha");
-        }
-        const total = BigInt(l.micro);
-        let alertaCruzado = false;
-        if (alertaMicrocentavos !== undefined && l.alertou && total >= alertaMicrocentavos) {
-          await tx.query(
-            `UPDATE public.conversas SET alerta_custo_em = clock_timestamp()
-              WHERE empresa_id = $1 AND id = $2 AND alerta_custo_em IS NULL`,
-            [vez.empresaId, vez.conversaId],
-          );
-          alertaCruzado = true;
-        }
-        return { custoNanoUsd: BigInt(l.nano), custoMicrocentavos: total, alertaCruzado };
-      });
+      const micro = prepararChamada(c);
+      return comVez(vez, (tx) => gravarChamadaNaTransacao(tx, vez, c, micro, alertaMicrocentavos));
+    },
+
+    async registrarChamadaTardia(vez, c) {
+      // O custo de uma chamada que já saiu é do negócio da Axiordos mesmo que a vez tenha vencido:
+      // soma na conversa sem conferir o turno (não grava texto nenhum, só números).
+      const micro = prepararChamada(c);
+      return naSecretaria(vez.empresaId, (tx) =>
+        gravarChamadaNaTransacao(tx, vez, c, micro, undefined),
+      );
     },
 
     async subirModelo(vez, modelo, motivo) {
@@ -1406,3 +1470,9 @@ export const usoDoMes: SecretariaConversas["usoDoMes"] = (empresaId) =>
   padrao().usoDoMes(empresaId);
 export const mensagensDeTesteHoje: SecretariaConversas["mensagensDeTesteHoje"] = (empresaId) =>
   padrao().mensagensDeTesteHoje(empresaId);
+export const registrarChamadaTardia: SecretariaConversas["registrarChamadaTardia"] = (
+  vez,
+  chamada,
+) => padrao().registrarChamadaTardia(vez, chamada);
+export const seqsDasMensagens: SecretariaConversas["seqsDasMensagens"] = (empresaId, conversaId) =>
+  padrao().seqsDasMensagens(empresaId, conversaId);

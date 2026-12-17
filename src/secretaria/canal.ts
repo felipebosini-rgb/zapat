@@ -1,0 +1,139 @@
+/**
+ * A porta de canal (plano 6): o único ponto de entrada da secretária. Ela recebe um texto e devolve
+ * texto; a 1.4 só liga o WhatsApp aqui (`SaidaCanal.entregar`). O simulador do painel (PR C) usa a
+ * mesma porta, com a saída sem efeito (a página lê as mensagens gravadas).
+ */
+import {
+  type ConfigAmbienteSecretaria,
+  lerChaveAnthropic,
+  lerConfigSecretaria,
+} from "../config.ts";
+import { obterCofre } from "../db/chaves.ts";
+import { comEmpresa as comEmpresaPadrao } from "../db/com-empresa.ts";
+import { criarSecretariaAgenda, type SecretariaAgenda } from "../db/secretaria-agenda.ts";
+import { criarSecretariaConfig, type SecretariaConfig } from "../db/secretaria-config.ts";
+import { criarSecretariaConversas, type SecretariaConversas } from "../db/secretaria-conversas.ts";
+import type { ContaId } from "../dominio/conta-id.ts";
+import type { EmpresaId } from "../dominio/empresa-id.ts";
+import type { Canal } from "../dominio/secretaria.ts";
+import { criarLaco, type LogSecretaria } from "./laco.ts";
+import type { ModeloConversa } from "./modelo.ts";
+import { criarModeloAnthropic } from "./modelo-anthropic.ts";
+
+export type { LogSecretaria } from "./laco.ts";
+
+export interface MensagemRecebida {
+  readonly empresaId: EmpresaId;
+  readonly canal: Canal;
+  /** Qualquer formato aceito por `normalizarTelefone`. Simulador: só o prefixo reservado dos testes. */
+  readonly telefone: string;
+  /** Até 4.000 caracteres; o backend valida. */
+  readonly texto: string;
+  /** Id da mensagem na Meta (R6, a partir da 1.4): repetido não gera outra resposta. */
+  readonly idExterno?: string;
+  /** Conta do dono ou administrador que abriu o teste (simulador). */
+  readonly iniciadaPor?: ContaId;
+}
+
+export interface SaidaCanal {
+  /**
+   * Simulador: não faz nada (a página lê as mensagens gravadas). WhatsApp (1.4): envia, com a
+   * espera de "digitação". A mensagem já está gravada quando isto é chamado.
+   */
+  entregar(conversaId: string, texto: string): Promise<void>;
+}
+
+/** O que acontece com a mensagem. */
+export type ResultadoReceber =
+  | {
+      readonly situacao: "respondida";
+      readonly conversaId: string;
+      readonly respostas: readonly string[];
+    }
+  /** Outro processo tem a vez do turno: a mensagem já está gravada e será tratada por ele. */
+  | { readonly situacao: "na_fila"; readonly conversaId: string }
+  /** A conversa precisa do dono (R8): a secretária não chama o modelo nem responde. */
+  | { readonly situacao: "calada"; readonly conversaId: string }
+  | {
+      readonly situacao: "recusada";
+      readonly motivo:
+        | "desligada"
+        | "dado_invalido"
+        | "limite_simulador"
+        /** A empresa ainda não deu nome à atendente (o simulador leva à configuração). */
+        | "nao_configurada"
+        /** O id externo (R6) já foi tratado. */
+        | "duplicada";
+    };
+
+export interface Secretaria {
+  receber(m: MensagemRecebida): Promise<ResultadoReceber>;
+}
+
+export interface OpcoesSecretaria {
+  readonly modelo: ModeloConversa;
+  readonly saida: SaidaCanal;
+  readonly config: ConfigAmbienteSecretaria;
+  /** O banco da secretária; o padrão usa o pool e o cofre da aplicação. */
+  readonly conversas?: SecretariaConversas;
+  readonly agenda?: SecretariaAgenda;
+  readonly configEmpresa?: SecretariaConfig;
+  /** Só ids e códigos: nunca texto de conversa, entrada de ferramenta, bloco do modelo ou chave. */
+  readonly log?: LogSecretaria;
+  /** Relógio do turno em milissegundos (testes injetam). */
+  readonly relogio?: () => number;
+}
+
+const SEM_LOG: LogSecretaria = { info: () => {}, warn: () => {}, error: () => {} };
+
+/** Monta a secretária. Os módulos do banco ausentes usam o pool e o cofre da aplicação. */
+export function criarSecretaria(opcoes: OpcoesSecretaria): Secretaria {
+  const cofre = opcoes.conversas === undefined || opcoes.agenda === undefined ? obterCofre() : null;
+  const conversas =
+    opcoes.conversas ??
+    criarSecretariaConversas({ comEmpresa: comEmpresaPadrao, cofre: cofre ?? obterCofre() });
+  const agenda =
+    opcoes.agenda ??
+    criarSecretariaAgenda({ comEmpresa: comEmpresaPadrao, cofre: cofre ?? obterCofre() });
+  const configEmpresa =
+    opcoes.configEmpresa ?? criarSecretariaConfig({ comEmpresa: comEmpresaPadrao });
+  return criarLaco({
+    modelo: opcoes.modelo,
+    saida: opcoes.saida,
+    config: opcoes.config,
+    conversas,
+    agenda,
+    configEmpresa,
+    log: opcoes.log ?? SEM_LOG,
+    agora: opcoes.relogio ?? Date.now,
+  });
+}
+
+export interface OpcoesSecretariaDoAmbiente {
+  readonly env?: Readonly<Record<string, string | undefined>>;
+  readonly saida: SaidaCanal;
+  readonly log?: LogSecretaria;
+  /** Troca o adaptador real (testes). O padrão é `criarModeloAnthropic`. */
+  readonly fabricaDoModelo?: (opcoes: { chave: string }) => ModeloConversa;
+}
+
+/**
+ * A secretária do ambiente: sem `ANTHROPIC_API_KEY` devolve `null` (secretária desligada) e o
+ * adaptador real NUNCA é montado, então nenhuma chamada à API é possível. O resto do sistema sobe
+ * normalmente sem a chave.
+ */
+export function criarSecretariaDoAmbiente(opcoes: OpcoesSecretariaDoAmbiente): Secretaria | null {
+  const env = opcoes.env ?? process.env;
+  const chave = lerChaveAnthropic(env);
+  if (chave === null) {
+    return null;
+  }
+  const config = lerConfigSecretaria(env);
+  const fabrica = opcoes.fabricaDoModelo ?? criarModeloAnthropic;
+  return criarSecretaria({
+    modelo: fabrica({ chave }),
+    saida: opcoes.saida,
+    config,
+    ...(opcoes.log === undefined ? {} : { log: opcoes.log }),
+  });
+}
