@@ -160,6 +160,8 @@ export interface OrcamentoDoCliente {
   readonly origem: OrigemOrcamento;
   /** `null` = pedido especial. */
   readonly servico: string | null;
+  /** O id do serviço (`null` = pedido especial); o laço usa para conferir o "sob orçamento" (PR B). */
+  readonly servicoId: string | null;
   /** O estado de verdade: `enviado` com o prazo vencido sai como `vencido`. */
   readonly estado: EstadoOrcamento;
   /** Só quando `enviado` (e ainda válido) ou `aceito`. */
@@ -167,6 +169,10 @@ export interface OrcamentoDoCliente {
   /** "DD/MM", só quando `enviado` (e ainda válido) ou `aceito`. */
   readonly validoAteRotulo: string | null;
   readonly criadoEm: Date;
+  /** Quando o valor foi enviado (hora do banco); `null` enquanto espera o dono (PR B: o aceite). */
+  readonly enviadoEm: Date | null;
+  /** Já serve a um agendamento confirmado (uma proposta `confirmada` o usa); vale para `aceito`. */
+  readonly usado: boolean;
 }
 
 /** Para cada serviço ativo: o que a secretária precisa saber do preço (nunca o número interno). */
@@ -868,13 +874,19 @@ export function criarSecretariaOrcamentos({
             id: string;
             origem: OrigemOrcamento;
             servico: string | null;
+            servico_id: string | null;
             estado: EstadoOrcamento;
             valor_centavos: number | null;
             rotulo: string | null;
             criado_em: Date;
+            enviado_em: Date | null;
+            usado: boolean;
           }>(
-            `SELECT o.id, o.origem, s.nome AS servico, ${ESTADO_EFETIVO} AS estado,
-                    o.valor_centavos, ${ROTULO_VALIDADE} AS rotulo, o.criado_em
+            `SELECT o.id, o.origem, s.nome AS servico, o.servico_id, ${ESTADO_EFETIVO} AS estado,
+                    o.valor_centavos, ${ROTULO_VALIDADE} AS rotulo, o.criado_em, o.enviado_em,
+                    EXISTS (SELECT 1 FROM public.propostas_agendamento p
+                             WHERE p.empresa_id = o.empresa_id AND p.orcamento_id = o.id
+                               AND p.estado = 'confirmada') AS usado
                FROM public.orcamentos o
                JOIN public.empresas e ON e.id = o.empresa_id
                LEFT JOIN public.servicos s ON s.empresa_id = o.empresa_id AND s.id = o.servico_id
@@ -889,10 +901,13 @@ export function criarSecretariaOrcamentos({
               id: l.id,
               origem: l.origem,
               servico: l.servico,
+              servicoId: l.servico_id,
               estado: l.estado,
               valorCentavos: mostraValor ? l.valor_centavos : null,
               validoAteRotulo: mostraValor ? l.rotulo : null,
               criadoEm: l.criado_em,
+              enviadoEm: l.enviado_em,
+              usado: l.usado,
             };
           });
         },
