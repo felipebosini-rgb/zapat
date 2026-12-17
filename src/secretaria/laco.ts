@@ -42,7 +42,7 @@ import {
   executarFerramenta,
   VezPerdidaNoTurno,
 } from "./ferramentas.ts";
-import { AVISO_AO_MODELO, aplicarGuardas } from "./guardas-saida.ts";
+import { AVISO_AO_MODELO, aplicarGuardas, textoMostraAProposta } from "./guardas-saida.ts";
 import {
   type BlocoOpaco,
   ErroModelo,
@@ -53,8 +53,14 @@ import {
   USO_ZERO,
   type UsoModelo,
 } from "./modelo.ts";
-import { custoNanoUsd, modeloTemPreco } from "./precos.ts";
 import {
+  custoNanoUsd,
+  custoNanoUsdMaisCaro,
+  custoPiorCasoNanoUsd,
+  modeloTemPreco,
+} from "./precos.ts";
+import {
+  blocoDoCliente,
   linhaDeContexto,
   montarParteDaEmpresa,
   montarSistema,
@@ -126,6 +132,43 @@ function textoDosBlocos(blocos: readonly BlocoOpaco[]): string {
     .map((b) => String(b.text))
     .join("\n")
     .trim();
+}
+
+/**
+ * O resumo canônico de uma proposta, lido do resultado de `propor_*` no histórico do modelo (o
+ * backend o montou e o devolveu: o modelo não o escreve). A última ocorrência do id; `null` se não há.
+ */
+function resumoDaPropostaNoHistorico(
+  historico: readonly { readonly papel: string; readonly blocos: readonly unknown[] }[],
+  propostaId: string,
+): string | null {
+  let resumo: string | null = null;
+  for (const mensagem of historico) {
+    if (mensagem.papel !== "user") {
+      continue;
+    }
+    for (const bloco of mensagem.blocos) {
+      if (typeof bloco !== "object" || bloco === null) {
+        continue;
+      }
+      const { type, content, is_error: comErro } = bloco as Record<string, unknown>;
+      if (type !== "tool_result" || comErro === true || typeof content !== "string") {
+        continue;
+      }
+      try {
+        const lido: unknown = JSON.parse(content);
+        if (typeof lido === "object" && lido !== null) {
+          const { proposta_id: id, resumo: r } = lido as Record<string, unknown>;
+          if (id === propostaId && typeof r === "string") {
+            resumo = r;
+          }
+        }
+      } catch {
+        // Resultado que não é JSON não é de proposta.
+      }
+    }
+  }
+  return resumo;
 }
 
 function usosDeFerramenta(blocos: readonly BlocoOpaco[]): BlocoOpaco[] {
@@ -215,7 +258,7 @@ export function criarLaco(o: OpcoesLaco): Secretaria {
     const linha = linhaDeContexto(dados.agoraLocal, dados.fusoHorario);
     await anexar("user", [
       ...reparos,
-      ...pendentes.map((p): BlocoOpaco => ({ type: "text", text: `${linha}\n${p.texto}` })),
+      ...pendentes.map((p): BlocoOpaco => ({ type: "text", text: blocoDoCliente(linha, p.texto) })),
     ]);
 
     // --- Contadores.
@@ -270,21 +313,41 @@ export function criarLaco(o: OpcoesLaco): Secretaria {
 
     // R5: as três condições do "sim".
     const conferirConfirmacao = async (proposta: PropostaAberta): Promise<boolean> => {
-      const estrutura = await conversas.seqsDasMensagens(empresaId, conversaId);
-      // 1. A proposta foi mostrada: há mensagem da secretária gravada depois dela.
-      const mostrada = estrutura.find(
-        (m) => m.autor === "secretaria" && m.criadaEm.getTime() > proposta.criadaEm.getTime(),
+      // O resumo canônico da proposta, como o backend o devolveu ao modelo. Sem ele não há como
+      // saber o que o cliente viu: recusa.
+      const resumo = resumoDaPropostaNoHistorico(
+        await conversas.lerHistorico(empresaId, conversaId),
+        proposta.id,
       );
+      if (resumo === null) {
+        return false;
+      }
+      const primeira = Math.min(...seqsPendentes);
+      const transcricaoDaConversa = await conversas.transcricao(empresaId, conversaId);
+      // 1. A proposta foi MOSTRADA: a última mensagem da secretária, depois da proposta e antes da
+      //    resposta do cliente, que traz a hora e o dia do resumo. A mensagem fixa de "vou chamar o
+      //    responsável" (guarda barrada 2x, teto, tempo...) não tem hora nem dia: não conta, e a
+      //    proposta que o cliente nunca viu não vira "sim" depois de o dono liberar a conversa.
+      const mostrada = transcricaoDaConversa
+        .filter(
+          (m) =>
+            m.autor === "secretaria" &&
+            m.seq > proposta.seqMensagemCliente &&
+            m.seq < primeira &&
+            textoMostraAProposta(m.texto, resumo),
+        )
+        .at(-1);
       if (mostrada === undefined) {
         return false;
       }
       // 2. A resposta é a seguinte: as mensagens tratadas agora são as primeiras do cliente depois dela.
-      const primeira = Math.min(...seqsPendentes);
       if (!seqsPendentes.every((s) => s > mostrada.seq)) {
         return false;
       }
       if (
-        estrutura.some((m) => m.autor === "cliente" && m.seq > mostrada.seq && m.seq < primeira)
+        transcricaoDaConversa.some(
+          (m) => m.autor === "cliente" && m.seq > mostrada.seq && m.seq < primeira,
+        )
       ) {
         return false;
       }
@@ -341,19 +404,32 @@ export function criarLaco(o: OpcoesLaco): Secretaria {
       const uso: UsoModelo = resposta?.uso ?? USO_ZERO;
       let custo = 0n;
       if (resposta !== null) {
+        // Modelo que respondeu e não está na tabela: cobra o maior preço da tabela (e avisa, só com
+        // o código). Erro no cálculo: cobra o pior caso (saída no máximo, entrada informada), nunca 0.
+        const custoDe = (modeloDaResposta: string, usoDaTentativa: UsoModelo): bigint => {
+          if (modeloTemPreco(modeloDaResposta)) {
+            return custoNanoUsd(modeloDaResposta, usoDaTentativa);
+          }
+          o.log.warn(
+            { ...campos, codigo: "modelo_sem_preco" },
+            "modelo da resposta fora da tabela de preços",
+          );
+          return custoNanoUsdMaisCaro(usoDaTentativa);
+        };
         try {
-          const precificado = modeloTemPreco(resposta.modeloQueRespondeu)
-            ? resposta.modeloQueRespondeu
-            : pedido.modelo;
-          custo = custoNanoUsd(precificado, uso);
+          custo = custoDe(resposta.modeloQueRespondeu, uso);
           for (const d of resposta.tentativasDescartadas ?? []) {
-            custo += custoNanoUsd(modeloTemPreco(d.modelo) ? d.modelo : pedido.modelo, d.uso);
+            custo += custoDe(d.modelo, d.uso);
           }
         } catch (e) {
           o.log.error(
             { ...campos, tipo: e instanceof Error ? e.name : "desconhecido" },
-            "custo da chamada não calculado",
+            "custo da chamada não calculado; cobrado o pior caso",
           );
+          custo = custoPiorCasoNanoUsd(uso, pedido.maxTokens);
+          for (const d of resposta.tentativasDescartadas ?? []) {
+            custo += custoPiorCasoNanoUsd(d.uso, pedido.maxTokens);
+          }
         }
       }
       const chamada = {
@@ -399,6 +475,8 @@ export function criarLaco(o: OpcoesLaco): Secretaria {
       mensagens: [...mensagens],
       esforco: esforcoDoModelo(config, modelo),
       maxTokens: config.maxTokens,
+      // O que sobra do turno: a chamada (e as novas tentativas dela) nunca passa dos 150 s.
+      prazoMs: Math.max(1, TURNO_MAX_MS - (o.agora() - inicio)),
       ...(descartarRaciocinio ? { descartarRaciocinioInvalido: true } : {}),
     });
 
@@ -597,7 +675,7 @@ export function criarLaco(o: OpcoesLaco): Secretaria {
         "resposta barrada pelas guardas",
       );
       if (barradas >= 2) {
-        await encerrarComDono("outro", "guarda");
+        await encerrarComDono("nao_sei_responder", "guarda");
         break;
       }
       await anexar("user", [

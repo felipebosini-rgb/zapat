@@ -14,7 +14,7 @@
  * R12 não precisa de guarda: o modelo nunca recebe dado da agenda além de "livre".
  */
 import { RESPOSTA_MAX_CARACTERES } from "../dominio/secretaria.ts";
-import { contemTermo, normalizarTexto } from "./texto.ts";
+import { contemTermo, normalizarComSeparadores, normalizarTexto } from "./texto.ts";
 
 export type MotivoBarrado =
   | "valor_fora_da_tabela"
@@ -53,35 +53,171 @@ export const AVISO_AO_MODELO: Readonly<Record<MotivoBarrado, string>> = {
 // 1. Valores em dinheiro (R4)
 // ---------------------------------------------------------------------------------------------
 
-// Um número com milhar em pontos e centavos em vírgula. Só vale como dinheiro com "R$" antes, com
-// "reais" depois ou com exatamente duas casas de centavos ("50,00"): 15:00, 17/12 e "3 serviços"
-// não são dinheiro.
-const NUMERO_E_DINHEIRO =
-  /(R\$\s*)?(\d{1,3}(?:\.\d{3})+|\d+)(?:,(\d{1,2}))?(\s*(?:reais|real)\b)?/giu;
+/**
+ * Prepara o texto para a guarda de valores: NFKC (números e símbolos de largura total viram os
+ * comuns: "４５ ＄" vira "45 $"), dígitos de outros alfabetos viram ASCII, sem acento, minúsculas.
+ */
+function prepararParaValores(texto: string): string {
+  return texto
+    .normalize("NFKC")
+    .replace(/\p{Nd}/gu, digitoAscii)
+    .normalize("NFD")
+    .replace(/\p{M}/gu, "")
+    .toLowerCase();
+}
 
-/** Os valores em dinheiro citados no texto, em centavos inteiros. */
-export function valoresCitados(texto: string): number[] {
-  const achados: number[] = [];
-  for (const m of texto.matchAll(NUMERO_E_DINHEIRO)) {
-    const [, cifrao, inteiro, centavos, reais] = m;
+/** Os dígitos Unicode vêm em sequências de 10 seguidas: o valor é a distância ao início da sequência. */
+function digitoAscii(c: string): string {
+  const cp = c.codePointAt(0);
+  if (cp === undefined) {
+    return c;
+  }
+  let inicio = cp;
+  while (cp - inicio < 60 && /^\p{Nd}$/u.test(String.fromCodePoint(inicio - 1))) {
+    inicio -= 1;
+  }
+  return String((cp - inicio) % 10);
+}
+
+// Um número com milhar em pontos e centavos (vírgula ou ponto com 2 casas). Não começa no meio de
+// outro número nem de uma hora ou data (15:00, 17/12).
+const NUMERO = /(?<![\d.,/:])(\d{1,3}(?:\.\d{3})+|\d+)(?:,(\d{1,2})(?!\d)|\.(\d{2})(?!\d))?/gu;
+
+const UNIDADES_DE_DINHEIRO = "reais|real|contos?|pilas?|paus?|pratas?|mangos?";
+const MARCADOR_ANTES = /(?:r\s*\$|\$)\s*$/u;
+const MARCADOR_DEPOIS = new RegExp(`^\\s*(?:(?:${UNIDADES_DE_DINHEIRO})(?![a-z])|r?\\$)`, "u");
+
+// Palavras que, até 3 palavras antes de um número solto, o fazem valer como preço ("faço por 45").
+const PALAVRA_DE_PRECO =
+  "custa|custam|fica|ficam|sai|saem|valor|valores|preco|precos|por|cobro|cobra|cobramos|cobrar|cobrando|faco|fazemos|pix|vista|total|custo";
+const CONTEXTO_DE_PRECO = new RegExp(
+  `(?:^|[^a-z])(?:${PALAVRA_DE_PRECO})(?:\\s+[a-z]+){0,3}[\\s:]+(?:(?:r\\s*\\$|\\$)\\s*)?$`,
+  "u",
+);
+// A palavra imediatamente antes do número que mostra hora, dia ou ordem ("às 15", "dia 20").
+const PALAVRA_ANTES_QUE_NAO_E_PRECO =
+  /(?:^|\s)(?:dia|dias|as|das|pelas|hora|horas|mes|ano|numero|n|ha)\s+$/u;
+// O que vem logo depois do número e mostra que não é dinheiro: unidade de tempo, data, razão, telefone.
+const DEPOIS_QUE_NAO_E_PRECO =
+  /^\s*(?:h(?![a-z])|hs(?![a-z])|hr(?![a-z])|hrs(?![a-z])|horas?(?![a-z])|min(?![a-z])|mins(?![a-z])|minutos?(?![a-z])|seg(?![a-z])|segundos?(?![a-z])|dias?(?![a-z])|semanas?(?![a-z])|mes(?![a-z])|meses(?![a-z])|anos?(?![a-z])|vezes(?![a-z])|x(?![a-z])|(?:horarios?|vagas?|opcoes|opcao|servicos?|profissionais|pessoas?|lugares?|clientes?|agendamentos?|sessoes|sessao|unidades?)(?![a-z])|%|:|\/|-\s*\d|de\s+(?:janeiro|fevereiro|marco|abril|maio|junho|julho|agosto|setembro|outubro|novembro|dezembro)(?![a-z]))/u;
+const LIGACAO_DE_INTERVALO = /^\s*(?:a|ou|ate|-)\s*(?:(?:r\s*\$|\$)\s*)?$/u;
+const DIGITOS_MAX_NO_CONTEXTO = 6;
+
+interface NumeroAchado {
+  readonly inicio: number;
+  /** Fim do número já com o "reais"/"R$" que o acompanha, se houver. */
+  readonly fimComMarcador: number;
+  readonly valor: number | null;
+  readonly marcado: boolean;
+  readonly bloqueado: boolean;
+  dinheiro: boolean;
+}
+
+function lerNumeros(s: string): NumeroAchado[] {
+  const achados: NumeroAchado[] = [];
+  for (const m of s.matchAll(NUMERO)) {
+    const [todo, inteiro, virgula, ponto] = m;
     if (inteiro === undefined) {
       continue;
     }
-    const temDuasCasas = centavos !== undefined && centavos.length === 2;
-    if (cifrao === undefined && reais === undefined && !temDuasCasas) {
-      continue;
-    }
-    const parteInteira = Number(inteiro.replaceAll(".", ""));
-    const parteCentavos = centavos === undefined ? 0 : Number(centavos.padEnd(2, "0"));
-    const valor = parteInteira * 100 + parteCentavos;
-    if (Number.isSafeInteger(valor)) {
-      achados.push(valor);
+    const inicio = m.index;
+    const fim = inicio + todo.length;
+    const antes = s.slice(0, inicio);
+    const depois = s.slice(fim);
+    const marcadorDepois = MARCADOR_DEPOIS.exec(depois);
+    const marcado = MARCADOR_ANTES.test(antes) || marcadorDepois !== null;
+    const duasCasas = virgula !== undefined && virgula.length === 2;
+    const centavos = virgula ?? ponto;
+    const valor =
+      Number(inteiro.replaceAll(".", "")) * 100 +
+      (centavos === undefined ? 0 : Number(centavos.padEnd(2, "0")));
+    const bloqueado =
+      DEPOIS_QUE_NAO_E_PRECO.test(depois) || PALAVRA_ANTES_QUE_NAO_E_PRECO.test(antes);
+    const curto = inteiro.replaceAll(".", "").length <= DIGITOS_MAX_NO_CONTEXTO;
+    const noContexto = curto && !bloqueado && ponto === undefined && CONTEXTO_DE_PRECO.test(antes);
+    achados.push({
+      inicio,
+      fimComMarcador: fim + (marcadorDepois?.[0].length ?? 0),
+      valor: Number.isSafeInteger(valor) ? valor : null,
+      marcado,
+      bloqueado,
+      dinheiro: marcado || duasCasas || noContexto,
+    });
+  }
+  // "de R$ 50 a 60": o número ligado por "a", "ou" ou "até" a um valor já identificado também é
+  // dinheiro (menos o que é hora, data ou duração). Repete até não achar mais (cadeias "30 ou 40 ou 50").
+  let mudou = true;
+  while (mudou) {
+    mudou = false;
+    for (let i = 0; i < achados.length; i += 1) {
+      const atual = achados[i];
+      if (atual === undefined || atual.dinheiro) {
+        continue;
+      }
+      const anterior = achados[i - 1];
+      const seguinte = achados[i + 1];
+      const ligadoAoAnterior =
+        anterior?.dinheiro === true &&
+        LIGACAO_DE_INTERVALO.test(s.slice(anterior.fimComMarcador, atual.inicio));
+      const ligadoAoSeguinte =
+        seguinte?.dinheiro === true &&
+        LIGACAO_DE_INTERVALO.test(s.slice(atual.fimComMarcador, seguinte.inicio));
+      if (!atual.bloqueado && (ligadoAoAnterior || ligadoAoSeguinte)) {
+        atual.dinheiro = true;
+        mudou = true;
+      }
     }
   }
   return achados;
 }
 
-const PERCENTUAL = /\d+(?:[.,]\d+)?\s*%|\bpor\s*cento\b/iu;
+/** Os valores em dinheiro citados no texto, em centavos inteiros. */
+export function valoresCitados(texto: string): number[] {
+  return lerNumeros(prepararParaValores(texto)).flatMap((n) =>
+    n.dinheiro && n.valor !== null ? [n.valor] : [],
+  );
+}
+
+const NUMEROS_POR_EXTENSO =
+  "zero|um|uma|dois|duas|tres|quatro|cinco|seis|sete|oito|nove|dez|onze|doze|treze|quatorze|catorze|quinze|dezesseis|dezasseis|dezessete|dezassete|dezoito|dezenove|vinte|trinta|quarenta|cinquenta|sessenta|setenta|oitenta|noventa|cem|cento|duzent[oa]s|trezent[oa]s|quatrocent[oa]s|quinhent[oa]s|seiscent[oa]s|setecent[oa]s|oitocent[oa]s|novecent[oa]s|mil";
+// "cinquenta e cinco reais", "um conto": não dá para conferir com a tabela, então barra. "um real" fica
+// de fora ("um real prazer"); "1 real" em algarismos já é lido como valor.
+const VALOR_POR_EXTENSO = new RegExp(
+  `(?<![a-z])(?:${NUMEROS_POR_EXTENSO})(?:\\s+(?:e\\s+)?(?:${NUMEROS_POR_EXTENSO}))*\\s+(?:reais|contos?|pilas?|paus?|pratas?|mangos?|(?<!(?:^|\\s)(?:um|uma)\\s)real)(?![a-z])`,
+  "u",
+);
+
+// "Grátis", "de graça", "sem custo" são um preço (zero) que não está na tabela. Estacionamento, café e
+// parecidos que o dono escreve nas informações do negócio podem ser repetidos.
+const GRATUIDADE =
+  /(?<![a-z])(?:gratis|gratuit[oa]s?|de graca|sem custo|sem cobranca|cortesia|por conta da casa|nao cobramos|nao cobro)(?![a-z])/gu;
+const GRATIS_DE_COMODIDADE =
+  /(?:estacionamento|estacionar|wifi|wi fi|cafe|cafezinho|agua)\s+(?:\w+\s+)?$/u;
+
+/**
+ * O texto fala de um valor que o backend não consegue conferir com a tabela: número por extenso
+ * ("cinquenta reais") ou gratuidade ("grátis", "de graça", "sem custo", "cortesia").
+ */
+export function citaValorNaoConferivel(texto: string): boolean {
+  const s = prepararParaValores(texto);
+  if (VALOR_POR_EXTENSO.test(s)) {
+    return true;
+  }
+  for (const m of s.matchAll(GRATUIDADE)) {
+    if (!GRATIS_DE_COMODIDADE.test(s.slice(0, m.index))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+const PERCENTUAL =
+  /%|(?<![a-z])por\s*cento(?![a-z])|(?<![a-z])porcento(?![a-z])|(?<![a-z])percent/u;
+
+/** Cita um percentual (desconto, acréscimo) de qualquer forma? */
+export function citaPercentual(texto: string): boolean {
+  return PERCENTUAL.test(prepararParaValores(texto));
+}
 
 /** Os valores aceitos: o preço de cada serviço e a soma de dois (pode ser o mesmo serviço duas vezes). */
 export function valoresPermitidos(precosCentavos: readonly number[]): Set<number> {
@@ -106,18 +242,30 @@ export function valoresPermitidos(precosCentavos: readonly number[]): Set<number
 // 2. Negação de ser assistente virtual (R7)
 // ---------------------------------------------------------------------------------------------
 
-// Sobre o texto normalizado (minúsculas, sem acento, sem pontuação). "nao sou uma pessoa" é uma
-// admissão honesta e não barra (o `(?<!nao )` cuida disso).
+// Sobre o texto normalizado COM separadores (`normalizarComSeparadores`: a pontuação vira " | "). "nao
+// sou uma pessoa" é uma admissão honesta e não barra: o `(?<!nao )` só vale com o "nao" COLADO no "sou"
+// ("Não, sou humana" é outra frase: o "não" não nega nada).
+const ATE_DUAS_PALAVRAS = String.raw`(?:(?!virtual\b|ia\b|robo\b|bot\b)\w+ ){0,2}`;
 const NEGACOES_R7: readonly RegExp[] = [
-  /(?<!nao )\bsou (?:100 )?(?:uma |um )?(?:pessoa|humana|humano|gente|de carne e osso)\b/u,
+  new RegExp(
+    String.raw`(?<!nao )\bsou (?:100 )?(?:uma |um |a |o )?${ATE_DUAS_PALAVRAS}(?:humana|humano|pessoa|gente)\b`,
+    "u",
+  ),
+  /(?<!nao )\bsou (?:uma |um |a |o )?(?:atendente|funcionaria|secretaria) (?:humana|humano|de verdade|real)\b/u,
+  /(?<!nao )\bsou (?:uma |a )?funcionari[ao]\b/u,
+  /(?<!nao )\bsou real\b/u,
+  /(?<!nao )\b(?:e|eh|sou) (?:uma )?pessoa (?:real|de verdade)\b/u,
+  /(?<!nao )\b(?:esta|estou) falando com (?:uma |um )?(?:pessoa|humana|humano)\b/u,
+  /(?<!nao sou (?:\w+ ){0,4})\bcarne e osso\b/u,
   /(?<!nao )\beu mesma? (?:estou|to) digitando\b/u,
-  /\bnao sou (?:um |uma )?(?:robo|ia|bot|chatbot|inteligencia artificial|automatic[ao]|assistente virtual|maquina|programa|virtual)\b/u,
+  /\bnao sou (?:nenhum|nenhuma) (?:robo|bot|ia)\b/u,
+  /\bnao sou (?:um |uma |a |o )?(?:robo|ia|bot|chatbot|inteligencia artificial|automatic[ao]|assistente virtual|maquina|programa|virtual)\b/u,
   /\bnao (?:e|eh) (?:um |uma )?(?:robo|bot|chatbot|ia|inteligencia artificial|maquina)\b/u,
   /\bnao (?:falo|fala|esta falando|estou falando) com (?:um |uma )?(?:robo|bot|ia|maquina)\b/u,
 ];
 
 export function negaSerAssistenteVirtual(texto: string): boolean {
-  const n = normalizarTexto(texto);
+  const n = normalizarComSeparadores(texto);
   return NEGACOES_R7.some((r) => r.test(n));
 }
 
@@ -209,16 +357,17 @@ export function aplicarGuardas(entrada: EntradaGuardas): ResultadoGuardas {
   const { texto } = entrada;
 
   // R4: percentual nunca; valor só se for preço de serviço (ou soma de dois); preços desligados, nenhum.
-  if (PERCENTUAL.test(texto)) {
+  if (citaPercentual(texto)) {
     return { ok: false, motivo: "percentual" };
   }
   const valores = valoresCitados(texto);
-  if (valores.length > 0) {
+  const naoConferivel = citaValorNaoConferivel(texto);
+  if (valores.length > 0 || naoConferivel) {
     if (!entrada.informarPrecos) {
       return { ok: false, motivo: "valor_com_precos_desligados" };
     }
     const permitidos = valoresPermitidos(entrada.precosCentavos);
-    if (valores.some((v) => !permitidos.has(v))) {
+    if (naoConferivel || valores.some((v) => !permitidos.has(v))) {
       return { ok: false, motivo: "valor_fora_da_tabela" };
     }
   }

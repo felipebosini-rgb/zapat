@@ -45,6 +45,12 @@ export interface PedidoModelo {
    * que os descarte em vez de dar erro 400 (`drop_block`, V4).
    */
   readonly descartarRaciocinioInvalido?: boolean;
+  /**
+   * O que sobra do tempo do turno, em milissegundos. O adaptador nunca espera mais que isso, novas
+   * tentativas inclusas (cada tentativa recebe a parte que lhe cabe). Sem o campo, vale o tempo
+   * limite padrão do adaptador.
+   */
+  readonly prazoMs?: number;
 }
 
 export interface UsoModelo {

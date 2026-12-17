@@ -126,3 +126,50 @@ export function custoNanoUsd(modelo: string, uso: UsoParaCusto): bigint {
     BigInt(uso.cacheEscrita1h) * tabela.cacheEscrita1h
   );
 }
+
+/** Custo da chamada no modelo MAIS CARO da tabela (para resposta de um modelo que a tabela não conhece). */
+export function custoNanoUsdMaisCaro(uso: UsoParaCusto): bigint {
+  let maior = 0n;
+  for (const modelo of Object.keys(PRECOS)) {
+    const c = custoNanoUsd(modelo, uso);
+    if (c > maior) {
+      maior = c;
+    }
+  }
+  return maior;
+}
+
+/**
+ * O pior caso, para quando o custo exato não pôde ser calculado (contagem de tokens inválida, por
+ * exemplo): a entrada e o cache INFORMADOS (a parte que for válida), e a saída no maior entre o
+ * informado e `maxTokensSaida`, tudo no preço mais caro da tabela (faixa de prompt longo incluída).
+ * Nunca zero: errar para mais é seguro para o teto (M8); errar para menos, não.
+ */
+export function custoPiorCasoNanoUsd(uso: Partial<UsoParaCusto>, maxTokensSaida: number): bigint {
+  const n = (v: unknown): bigint => (ehContagem(v) ? BigInt(v) : 0n);
+  const saida = BigInt(
+    Math.max(
+      ehContagem(uso.saida) ? uso.saida : 0,
+      ehContagem(maxTokensSaida) ? maxTokensSaida : 0,
+    ),
+  );
+  let pior = 0n;
+  for (const preco of Object.values(PRECOS)) {
+    const tabelas = [
+      preco.padrao,
+      ...(preco.promptLongo === undefined ? [] : [preco.promptLongo.tabela]),
+    ];
+    for (const t of tabelas) {
+      const c =
+        n(uso.entrada) * t.entrada +
+        saida * t.saida +
+        n(uso.cacheLeitura) * t.cacheLeitura +
+        n(uso.cacheEscrita5m) * t.cacheEscrita5m +
+        n(uso.cacheEscrita1h) * t.cacheEscrita1h;
+      if (c > pior) {
+        pior = c;
+      }
+    }
+  }
+  return pior > 0n ? pior : 1n;
+}

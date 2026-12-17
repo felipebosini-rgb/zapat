@@ -199,11 +199,29 @@ export function montarPedidoAnthropic(pedido: PedidoModelo): { corpo: Parametros
 }
 
 /** O modelo real. Só é criado com a chave da API em mãos (ver `criarSecretariaDoAmbiente`). */
+/** O tempo de cada tentativa: o padrão, ou a parte que cabe a cada uma do prazo que sobra ao turno. */
+export function tempoPorTentativa(
+  padraoMs: number,
+  maxRetries: number,
+  prazoMs: number | undefined,
+): number {
+  if (prazoMs === undefined || !Number.isFinite(prazoMs)) {
+    return padraoMs;
+  }
+  return Math.max(1, Math.min(padraoMs, Math.floor(prazoMs / (1 + maxRetries))));
+}
+
 export function criarModeloAnthropic(opcoes: OpcoesModeloAnthropic): ModeloConversa {
+  const maxRetries = opcoes.maxRetries ?? 1;
+  const timeoutPadrao = opcoes.timeoutMs ?? 60_000;
   const cliente = new Anthropic({
     apiKey: opcoes.chave,
-    maxRetries: opcoes.maxRetries ?? 1,
-    timeout: opcoes.timeoutMs ?? 60_000,
+    // Sempre a API da Anthropic, qualquer que seja o ambiente (`ANTHROPIC_BASE_URL` mandaria a chave
+    // e a conversa para outro servidor), e sem o log do SDK (ele poderia registrar o corpo do pedido).
+    baseURL: "https://api.anthropic.com",
+    logLevel: "off",
+    maxRetries,
+    timeout: timeoutPadrao,
     ...(opcoes.fetch === undefined ? {} : { fetch: opcoes.fetch }),
   });
 
@@ -212,7 +230,10 @@ export function criarModeloAnthropic(opcoes: OpcoesModeloAnthropic): ModeloConve
       const { corpo } = montarPedidoAnthropic(pedido);
       let resposta: Awaited<ReturnType<ClienteAnthropic["beta"]["messages"]["create"]>>;
       try {
-        resposta = await cliente.beta.messages.create({ ...corpo, stream: false });
+        resposta = await cliente.beta.messages.create(
+          { ...corpo, stream: false },
+          { timeout: tempoPorTentativa(timeoutPadrao, maxRetries, pedido.prazoMs) },
+        );
       } catch (erro) {
         throw traduzirErro(erro);
       }

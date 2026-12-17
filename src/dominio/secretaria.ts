@@ -257,6 +257,45 @@ export const TERMOS_RESSALVA = [
   "so que",
 ] as const;
 
+/**
+ * Conectores e cortesias que podem acompanhar um "sim" ("ok, obrigado", "pode sim, por favor"). Com
+ * os termos afirmativos, formam a lista FECHADA de palavras de um "sim" claro: se a mensagem tiver
+ * qualquer palavra fora das duas listas ("ok, qual o endereço", "sim pera", "isso errado"), não é um
+ * "sim" e a secretária pergunta de novo. Normalizados, uma palavra (ou emoji) por item.
+ */
+export const TERMOS_CONECTORES = [
+  "por",
+  "favor",
+  "obrigado",
+  "obrigada",
+  "obg",
+  "valeu",
+  "entao",
+  "ta",
+  "tah",
+  "bom",
+  "otimo",
+  "show",
+  "blz",
+  "tudo",
+  "bem",
+  "senhor",
+  "senhora",
+  "marca",
+  "remarcar",
+  "🙏",
+  "😀",
+  "😃",
+  "😄",
+  "😁",
+  "😊",
+  "🙂",
+  "😉",
+  "✅",
+  "👌",
+  "🤝",
+] as const;
+
 /** Um "sim" claro é curto: acima disso (em palavras) a secretária pergunta de novo. */
 export const SIM_MAX_PALAVRAS = 6;
 
