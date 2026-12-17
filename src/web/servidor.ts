@@ -5,11 +5,15 @@ import fastifyFormbody from "@fastify/formbody";
 import fastifyHelmet from "@fastify/helmet";
 import fastifyStatic from "@fastify/static";
 import Fastify, { type FastifyInstance, type RouteOptions } from "fastify";
+import type { ArmazenamentoFotos } from "../armazenamento/fotos.ts";
 import {
   type ConfigAmbienteSecretaria,
   type ConfigPainel,
   lerConfigSecretaria,
 } from "../config.ts";
+import { obterCofre } from "../db/chaves.ts";
+import { comEmpresa } from "../db/com-empresa.ts";
+import { criarOrcamentosPainel, type OrcamentosPainel } from "../db/orcamentos-painel.ts";
 import type { Plataforma } from "../db/plataforma.ts";
 import type { EnviadorEmail } from "../email/enviador.ts";
 import type { Secretaria } from "../secretaria/canal.ts";
@@ -27,10 +31,12 @@ import { registrarFinanceiro } from "./rotas/financeiro.ts";
 import { registrarLinkMarcacao } from "./rotas/link-marcacao.ts";
 import { registrarLinkPainel } from "./rotas/link-painel.ts";
 import { registrarLinkPublico } from "./rotas/link-publico.ts";
+import { registrarOrcamentos } from "./rotas/orcamentos.ts";
 import { registrarPainel } from "./rotas/painel.ts";
 import { registrarProfissionais } from "./rotas/profissionais.ts";
 import { registrarSecretaria } from "./rotas/secretaria.ts";
 import { registrarSecretariaSimulador } from "./rotas/secretaria-simulador.ts";
+import { registrarSecretariaSimuladorFoto } from "./rotas/secretaria-simulador-foto.ts";
 import { type BuscarSessao, buscarSessaoNoBanco } from "./sessao.ts";
 
 export interface OpcoesServidor {
@@ -57,6 +63,14 @@ export interface OpcoesServidor {
    * Testes injetam uma montada com o modelo falso; `main.ts` usa `criarSecretariaDoAmbiente`.
    */
   readonly secretaria?: Secretaria | null;
+  /**
+   * Onde moram as fotos de orçamento (a MESMA pasta da secretária, para o dono ver a foto que o
+   * cliente mandou). Ausente ou `null` = sem armazenamento: a foto responde 404. `main.ts` usa a
+   * pasta de `FOTOS_DIR`.
+   */
+  readonly armazenamentoFotos?: ArmazenamentoFotos | null;
+  /** Só para testes: troca o módulo de orçamentos do painel. */
+  readonly orcamentosPainel?: OrcamentosPainel;
   /** Configuração da secretária, para as telas lerem. Padrão: os valores padrão do código. */
   readonly configSecretaria?: ConfigAmbienteSecretaria;
   /** Registra rotas adicionais depois da proteção global (CSRF/Origin) e antes do 404. */
@@ -259,6 +273,18 @@ export async function criarServidor(opcoes: OpcoesServidor): Promise<FastifyInst
   registrarLinkPainel(app);
   registrarSecretaria(app);
   registrarSecretariaSimulador(app);
+  registrarSecretariaSimuladorFoto(app);
+  // Orçamentos do painel (fatia 2.1a). O módulo nasce na primeira requisição: o cofre só existe com
+  // o banco e a chave mestra, que um servidor de teste sem banco não tem.
+  let orcamentosPainel: OrcamentosPainel | undefined = opcoes.orcamentosPainel;
+  registrarOrcamentos(app, () => {
+    orcamentosPainel ??= criarOrcamentosPainel({
+      comEmpresa,
+      cofre: obterCofre(),
+      armazenamento: opcoes.armazenamentoFotos ?? null,
+    });
+    return orcamentosPainel;
+  });
   registrarFinanceiro(app);
   // O MESMO limite de visitas vale para a grade e para as rotas de marcar (60 a cada 5 minutos).
   const limiteVisitas = opcoes.limiteLink ?? criarLimiteIp();

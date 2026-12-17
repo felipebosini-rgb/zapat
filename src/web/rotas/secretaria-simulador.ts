@@ -10,6 +10,7 @@ import {
   liberarConversa,
   transcricao,
 } from "../../db/secretaria-conversas.ts";
+import { orcamentosLigados } from "../../db/secretaria-orcamentos.ts";
 import { telefoneDaConversa } from "../../db/secretaria-painel.ts";
 import {
   MENSAGEM_TEXTO_MAX,
@@ -20,7 +21,15 @@ import { lerUuid } from "../../dominio/uuid.ts";
 import { montarContextoDaConversa, VERSAO_DO_PROMPT } from "../../secretaria/prompt.ts";
 import { modeloInicial } from "../../secretaria/roteamento.ts";
 import { textoDoCorpo } from "../corpo.ts";
-import { avisoErro, avisoOk, botao, campoAreaTexto, formulario } from "../formularios.ts";
+import {
+  avisoErro,
+  avisoOk,
+  botao,
+  campoAreaTexto,
+  campoCsrf,
+  campoTexto,
+  formulario,
+} from "../formularios.ts";
 import { empresaDaConfiguracao, exigirConfigurador, sessaoDaRequisicao } from "../guardas.ts";
 import { type HtmlSeguro, html } from "../html.ts";
 import { paginaErro } from "../layout.ts";
@@ -35,6 +44,7 @@ import {
   TEXTO_LGPD,
 } from "../secretaria-comum.ts";
 import { formatarDiaHora } from "./agenda.ts";
+import { type FotoDaConversa, fotosDaConversa } from "./secretaria-simulador-foto.ts";
 
 /** Avisos que o redirecionamento do POST leva pela URL: chave fixa, nunca texto livre. */
 const MENSAGENS_DA_URL = {
@@ -59,6 +69,28 @@ const ROTULO_SUBIDA: Readonly<Record<MotivoSubida, string>> = {
 };
 
 const URL_TESTAR = "/painel/secretaria/testar";
+
+/** O texto que a mensagem leva quando o cliente mandou só a foto, sem legenda (o laço grava assim). */
+const TEXTO_SO_FOTO = "(foto)";
+
+/**
+ * O texto do balão. Mensagem que trouxe foto só com o "(foto)" automático mostra apenas o link; com
+ * legenda, mostra a legenda e o link logo abaixo.
+ */
+function corpoDoBalao(texto: string, fotosDaMensagem: readonly FotoDaConversa[]): HtmlSeguro {
+  const soFoto = fotosDaMensagem.length > 0 && texto === TEXTO_SO_FOTO;
+  return html`${soFoto ? "" : html`<p>${texto}</p>`}${fotosDaMensagem.map(linkDaFoto)}`;
+}
+
+/**
+ * "(foto)" com o link para vê-la. A imagem mora na página do orçamento (só ela é servida); uma foto
+ * que ainda não foi ligada a um pedido não tem para onde levar, e a mensagem diz isso.
+ */
+function linkDaFoto(f: FotoDaConversa): HtmlSeguro {
+  return f.orcamentoId === null
+    ? html`<p class="pn-balao-foto">(foto) Guardada. Você poderá vê-la quando o pedido de orçamento for registrado.</p>`
+    : html`<p class="pn-balao-foto">(foto) <a href="/painel/orcamentos/${f.orcamentoId}/fotos/${f.id}">Ver a foto</a></p>`;
+}
 
 /**
  * O simulador do painel: o dono (ou o administrador atuando) conversa como se fosse um cliente. A
@@ -131,6 +163,19 @@ export function registrarSecretariaSimulador(app: FastifyInstance): void {
     const encerrada = conversa !== null && conversa.janelaFim.getTime() <= Date.now();
 
     const mensagens = conversa === null ? [] : await transcricao(empresaId, conversa.id);
+    // Fotos da conversa (só ids): o link "(foto)" aparece na mensagem que a trouxe. Informação de
+    // apoio: se falhar, a conversa continua aparecendo sem os links.
+    const fotos =
+      conversa === null || !conversa.orcamentosLigados
+        ? []
+        : await fotosDaConversa(empresaId, conversa.id).catch((erro: unknown) => {
+            const nome = (erro as { name?: unknown }).name;
+            req.log.warn(
+              { tipo: typeof nome === "string" ? nome : "Error" },
+              "fotos da conversa de teste indisponíveis",
+            );
+            return [] as FotoDaConversa[];
+          });
     // O custo é da Axiordos: só o administrador atuando lê. Papel conferido ANTES da leitura.
     const custo =
       conversa !== null && ehAdministradorAtuando(sessao)
@@ -170,7 +215,7 @@ ${
     : html`<ol class="pn-chat">
 ${mensagens.map(
   (m) =>
-    html`<li class="pn-balao ${m.autor}"><span class="pn-balao-autor">${m.autor === "cliente" ? "Cliente de teste" : nomeAtendente}</span><p>${m.texto}</p></li>`,
+    html`<li class="pn-balao ${m.autor}"><span class="pn-balao-autor">${m.autor === "cliente" ? "Cliente de teste" : nomeAtendente}</span>${corpoDoBalao(m.texto, m.autor === "cliente" ? fotos.filter((f) => f.mensagemSeq === m.seq) : [])}</li>`,
 )}
 </ol>`
 }
@@ -191,6 +236,16 @@ ${
         filhos: html`${campoAreaTexto({ nome: "texto", rotulo: "Escreva como se fosse um cliente", valor: e.texto ?? "", ...(e.erroTexto ? { erro: e.erroTexto } : {}), maximo: MENSAGEM_TEXTO_MAX, linhas: 4, obrigatorio: true, ajuda: "A resposta pode levar alguns segundos." })}
 ${botao("Enviar")}`,
       })
+}
+${
+  !encerrada && conversa.orcamentosLigados
+    ? html`<h3>Enviar uma foto</h3>
+<form method="post" action="${URL_TESTAR}/${conversa.id}/foto" enctype="multipart/form-data">${campoCsrf(csrf)}<label class="ax-campo"><span>Foto (JPEG, PNG ou WebP, até 5 MB)</span>
+<input type="file" name="foto" accept="image/jpeg,image/png,image/webp" required>
+<span class="pn-ajuda">A secretária não vê a foto: ela vai para você, junto com o pedido de orçamento.</span></label>
+${campoTexto({ nome: "texto", rotulo: "Legenda (opcional)", valor: "", obrigatorio: false, maximo: MENSAGEM_TEXTO_MAX })}
+${botao("Enviar foto", "linha")}</form>`
+    : ""
 }
 </section>`
 }
@@ -294,6 +349,19 @@ ${custo === null || conversa === null ? "" : blocoDeCusto(conversa, custo, fuso)
         erroGeral: "A secretária não pode atender esta empresa agora.",
       });
     }
+    // Orçamentos ligados, lido agora e congelado na abertura, como a secretária faz pela porta de
+    // canal. Se não leu, abre sem eles (a conversa atende como sempre atendeu); só o tipo do erro
+    // vai ao log.
+    let ligados = false;
+    try {
+      ligados = await orcamentosLigados(empresaId);
+    } catch (erro) {
+      const nome = (erro as { name?: unknown }).name;
+      req.log.warn(
+        { tipo: typeof nome === "string" ? nome : "Error" },
+        "falha ao ler se os orçamentos estão ligados; conversa de teste aberta sem eles",
+      );
+    }
     // O mesmo contexto congelado que a secretária monta ao abrir uma conversa pela porta de canal
     // (o teste T2 confere que são iguais). O telefone é um número do prefixo reservado dos testes.
     const aberta = await abrirOuAcharConversa({
@@ -302,8 +370,9 @@ ${custo === null || conversa === null ? "" : blocoDeCusto(conversa, custo, fuso)
       telefone: novoTelefoneDeTeste(),
       iniciadaPor: sessao.contaId,
       modeloInicial: modeloInicial(req.server.painel.configSecretaria),
-      contextoEmpresa: montarContextoDaConversa(dados, config, config.nomeAtendente),
+      contextoEmpresa: montarContextoDaConversa(dados, config, config.nomeAtendente, ligados),
       versaoPrompt: VERSAO_DO_PROMPT,
+      ...(ligados ? { orcamentosLigados: true } : {}),
     });
     if (!aberta.ok) {
       return desenhar(req, reply, {

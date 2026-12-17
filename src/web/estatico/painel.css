@@ -141,3 +141,15 @@
   .pn-fin-botoes{grid-template-columns:repeat(2,minmax(0,max-content))}
   .pn-fin-botoes .ax-botao{width:auto}
 }
+/* ---------- orçamentos (fatia 2.1a): lista, detalhe, fotos e regras ---------- */
+.pn-orc-lista{list-style:none;margin:0;padding:0;display:grid}
+.pn-orc-linha{display:grid;gap:4px;padding:12px 0;border-bottom:1px solid var(--ax-linha)}
+.pn-orc-linha p{margin:0}
+.pn-orc-titulo{font:650 18px/1.3 var(--ax-f-titulo);color:var(--ax-petroleo)}
+.pn-orc-meta{display:flex;flex-wrap:wrap;align-items:center;gap:4px 12px;font-size:14px}
+.pn-orc-texto{margin:0;white-space:pre-wrap;overflow-wrap:anywhere}
+.pn-orc-fotos{list-style:none;margin:0;padding:0;display:grid;gap:12px}
+.pn-orc-foto{display:block;max-width:100%;height:auto;border:1px solid var(--ax-linha);border-radius:6px}
+.pn-orc-servico{display:grid;gap:12px;padding:16px 0;border-top:1px solid var(--ax-linha)}
+.pn-orc-servico h3{margin:0;font:650 18px/1.3 var(--ax-f-titulo);color:var(--ax-petroleo)}
+.pn-balao-foto{font-size:14px;color:var(--ax-mut2)}
