@@ -2,7 +2,7 @@ import type { LinkNav } from "./layout.ts";
 import type { SessaoAtual } from "./sessao.ts";
 
 /**
- * Links do cabeçalho do painel da empresa. Dono: Início, Empresa, Serviços, Horários, Agenda, Profissionais, Link de horários, Secretária.
+ * Links do cabeçalho do painel da empresa. Dono: Início, Financeiro, Empresa, Serviços, Horários, Agenda, Profissionais, Link de horários, Secretária.
  * Administrador atuando numa empresa: o mesmo, mais "Empresas" para voltar à administração.
  * Funcionário: sem configuração, sem links.
  */
@@ -12,6 +12,7 @@ export function navegacaoDoPainel(sessao: SessaoAtual): readonly LinkNav[] {
   }
   const configuracao: readonly LinkNav[] = [
     { texto: "Início", href: "/painel" },
+    { texto: "Financeiro", href: "/painel/financeiro" },
     { texto: "Empresa", href: "/painel/empresa" },
     { texto: "Serviços", href: "/painel/servicos" },
     { texto: "Horários", href: "/painel/horarios" },

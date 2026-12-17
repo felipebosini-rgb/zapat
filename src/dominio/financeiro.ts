@@ -145,3 +145,22 @@ export function valorValido(valor: unknown): valor is number {
     valor <= VALOR_MAXIMO_CENTAVOS
   );
 }
+
+const FORMATO_INICIO_DE_MES = /^(\d{4})-(0[1-9]|1[0-2])-01$/;
+
+/**
+ * Soma `n` meses (pode ser negativo) a um início de mês: de `"AAAA-MM-01"` para `"AAAA-MM-01"`,
+ * virando o ano quando preciso ("2026-12-01" + 1 = "2027-01-01"). Lança `RangeError` se o formato
+ * não for um início de mês ou se `n` não for inteiro. Usada pelo "Paguei" (limite do mês) e pelas
+ * setas de mês da tela.
+ */
+export function somarMeses(ini: string, n: number): string {
+  const m = typeof ini === "string" ? FORMATO_INICIO_DE_MES.exec(ini) : null;
+  if (m === null || !Number.isSafeInteger(n)) {
+    throw new RangeError('somarMeses espera "AAAA-MM-01" e um número inteiro de meses');
+  }
+  const total = Number(m[1]) * 12 + (Number(m[2]) - 1) + n;
+  const ano = Math.floor(total / 12);
+  const mes = (total % 12) + 1;
+  return `${String(ano).padStart(4, "0")}-${String(mes).padStart(2, "0")}-01`;
+}

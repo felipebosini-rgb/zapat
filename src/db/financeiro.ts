@@ -15,6 +15,7 @@ import {
   type Forma,
   lerMes,
   type Solicitante,
+  somarMeses,
   type Tipo,
   taxaDaForma,
   valorValido,
@@ -200,7 +201,15 @@ export type MotivoLancar =
   | "agendamento_nao_confirmado"
   | "agendamento_futuro"
   | "agendamento_de_teste"
-  | "conta_cancelada";
+  | "conta_cancelada"
+  // Fatia 2.5b-1: limites do "Paguei" da conta fixa e do "Recebido".
+  | "conta_desativada"
+  | "conta_nao_comecou"
+  | "mes_adiantado"
+  | "antes_do_atendimento"
+  // Chave do pedido (toque duplo em "Entrou/Saiu"): `pedido` não é um UUID; `ja_lancado` é o repetido.
+  | "pedido"
+  | "ja_lancado";
 
 export interface TaxaGravada {
   readonly lancamentoId: string;
@@ -232,6 +241,12 @@ export interface DadosLancar {
   /** "AAAA-MM-DD" no calendário da empresa; padrão: hoje. De hoje menos 366 dias até hoje. */
   readonly data?: string;
   readonly descricao?: string | null;
+  /**
+   * Chave do pedido: um UUID gerado pelo servidor ao abrir o formulário e devolvido com ele. O banco
+   * recusa o segundo lançamento com o mesmo número na empresa (`ja_lancado`), então o toque duplo
+   * grava uma vez só, até com pedidos simultâneos. Opcional: sem ele, não há proteção. Não UUID: `pedido`.
+   */
+  readonly pedido?: string;
 }
 
 export interface DadosReceberAtendimento {
@@ -436,6 +451,8 @@ function mapearLancar(origem: OrigemDaGravacao) {
         return { ok: false, motivo: "ja_pago" };
       case "lancamentos_conta_indisponivel":
         return { ok: false, motivo: "conta_cancelada" };
+      case "lancamentos_pedido_key":
+        return { ok: false, motivo: "ja_lancado" };
       case "lancamentos_categoria_fk":
         return { ok: false, motivo: "categoria" };
       case "lancamentos_agendamento_fk":
@@ -628,6 +645,10 @@ export function criarFinanceiro(opcoes: OpcoesFinanceiro): Financeiro {
       if (descricao === undefined) {
         return recusa("descricao");
       }
+      const pedido = d.pedido === undefined ? null : lerUuid(d.pedido);
+      if (d.pedido !== undefined && pedido === null) {
+        return recusa("pedido");
+      }
       const cifrado =
         descricao === null
           ? null
@@ -650,8 +671,8 @@ export function criarFinanceiro(opcoes: OpcoesFinanceiro): Financeiro {
           const { rows } = await tx.query<{ id: string }>(
             `INSERT INTO public.lancamentos
                (empresa_id, tipo, valor_centavos, data, forma, categoria_padrao, categoria_id,
-                descricao, origem)
-             VALUES ($1, $2, $3, $4::date, $5, $6, $7, $8, 'manual')
+                descricao, origem, pedido)
+             VALUES ($1, $2, $3, $4::date, $5, $6, $7, $8, 'manual', $9)
              RETURNING id`,
             [
               empresa,
@@ -662,6 +683,7 @@ export function criarFinanceiro(opcoes: OpcoesFinanceiro): Financeiro {
               categoria.padrao ?? null,
               categoria.id ?? null,
               cifrado,
+              pedido,
             ],
           );
           const lancamentoId = rows[0]?.id ?? "";
@@ -709,10 +731,13 @@ export function criarFinanceiro(opcoes: OpcoesFinanceiro): Financeiro {
             status: string;
             preco_centavos: number;
             futuro: boolean;
+            dia_atendimento: string;
           }>(
             `SELECT a.status, a.preco_centavos,
                     ((lower(a.periodo) AT TIME ZONE e.fuso_horario)::date
-                       > (clock_timestamp() AT TIME ZONE e.fuso_horario)::date) AS futuro
+                       > (clock_timestamp() AT TIME ZONE e.fuso_horario)::date) AS futuro,
+                    to_char((lower(a.periodo) AT TIME ZONE e.fuso_horario)::date, 'YYYY-MM-DD')
+                      AS dia_atendimento
                FROM public.agendamentos a JOIN public.empresas e ON e.id = a.empresa_id
               WHERE a.empresa_id = $1 AND a.id = $2`,
             [empresa, agendamentoId],
@@ -734,6 +759,11 @@ export function criarFinanceiro(opcoes: OpcoesFinanceiro): Financeiro {
           const dia = await lerDiaDaEmpresa(tx, empresa, data);
           if (!dia.dataOk) {
             return recusa("data");
+          }
+          // O dinheiro não entra antes do atendimento (comparação de texto "AAAA-MM-DD", segura).
+          // Sem data, `dia.data` é hoje, e um atendimento que não é futuro já é de hoje ou antes.
+          if (dia.data < ag.dia_atendimento) {
+            return recusa("antes_do_atendimento");
           }
           const { rows } = await tx.query<{ id: string }>(
             `INSERT INTO public.lancamentos
@@ -780,23 +810,41 @@ export function criarFinanceiro(opcoes: OpcoesFinanceiro): Financeiro {
         empresa,
         quem,
         async (tx): Promise<ResultadoLancar> => {
+          // FOR SHARE: se "parar de cobrar" está em andamento, o pagamento espera e relê a linha já
+          // desativada; se o pagamento trava primeiro, desativar espera. Dois pagamentos ao mesmo
+          // tempo seguem compatíveis (trava compartilhada): quem decide é o índice da `vez`.
           const molde = await tx.query<{
             categoria_padrao: string | null;
             categoria_id: string | null;
+            ativa: boolean;
+            inicio_mes: string;
           }>(
-            `SELECT categoria_padrao, categoria_id FROM public.contas_fixas
-              WHERE empresa_id = $1 AND id = $2`,
+            `SELECT categoria_padrao, categoria_id, ativa,
+                    to_char(inicio_mes, 'YYYY-MM-DD') AS inicio_mes
+               FROM public.contas_fixas WHERE empresa_id = $1 AND id = $2
+                FOR SHARE`,
             [empresa, contaFixaId],
           );
           const m = molde.rows[0];
           if (m === undefined) {
             return recusa("nao_encontrado");
           }
+          if (!m.ativa) {
+            return recusa("conta_desativada");
+          }
           const dia = await lerDiaDaEmpresa(tx, empresa, data);
           if (!dia.dataOk) {
             return recusa("data");
           }
-          const referencia = mes ?? `${dia.hoje.slice(0, 7)}-01`;
+          // "Mês atual" no fuso da empresa, lido do banco na mesma transação (nunca `new Date()`).
+          const atual = `${dia.hoje.slice(0, 7)}-01`;
+          const referencia = mes ?? atual;
+          if (referencia < m.inicio_mes) {
+            return recusa("conta_nao_comecou");
+          }
+          if (referencia > somarMeses(atual, 1)) {
+            return recusa("mes_adiantado");
+          }
           const { rows } = await tx.query<{ id: string }>(
             `INSERT INTO public.lancamentos
                (empresa_id, tipo, valor_centavos, data, forma, categoria_padrao, categoria_id,
@@ -1234,10 +1282,7 @@ export function criarFinanceiro(opcoes: OpcoesFinanceiro): Financeiro {
 
 /** "2026-12-01" vira "2026-11-01". */
 function anteriorDe(ini: string): string {
-  const ano = Number(ini.slice(0, 4));
-  const mes = Number(ini.slice(5, 7));
-  const [a, m] = mes === 1 ? [ano - 1, 12] : [ano, mes - 1];
-  return `${String(a).padStart(4, "0")}-${String(m).padStart(2, "0")}-01`;
+  return somarMeses(ini, -1);
 }
 
 // ---------------------------------------------------------------------------------------------

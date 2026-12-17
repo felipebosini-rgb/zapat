@@ -558,6 +558,7 @@ Entrada em débito ou crédito com taxa configurada grava, na mesma transação,
 | `lancamentos_vinculo_ativo`, `lancamentos_atendimento_vez_key` | 23505 | `ja_recebido` (atendimento) ou `ja_pago` (conta) |
 | `lancamentos_conta_fixa_vez_key`, `lancamentos_conta_avulsa_vez_key` | 23505 | `ja_pago` |
 | `lancamentos_conta_indisponivel` | 23514 | `conta_cancelada` |
+| `lancamentos_pedido_key` (2.5b-1) | 23505 | `ja_lancado` |
 | `lancamentos_categoria_fk` | 23503 | `categoria` |
 | `lancamentos_agendamento_fk`, `lancamentos_conta_fixa_fk`, `lancamentos_conta_avulsa_fk` | 23503 | `nao_encontrado` |
 | `lancamentos_estorno_de_key` | 23505 | desfazer: `ja_desfeito` |
@@ -568,7 +569,7 @@ Entrada em débito ou crédito com taxa configurada grava, na mesma transação,
 
 ### R15: o financeiro é do dono
 
-O banco não conhece o papel (ele não está no contexto da transação). A trava é o serviço: toda função recebe um `Solicitante` (`contaId`, `papel`, `empresaId`) e `exigirAcesso` lança `ErroFinanceiro("sem_acesso")` **antes** de qualquer consulta, cofre ou chamada ao simulador, para funcionário, administrador sem empresa em atuação e papel desconhecido (falha fechada). A 2.5b liga a rota e a guarda a esse serviço. Os atores de sistema (link público, secretária) são barrados no banco (`app.financeiro_ator_pessoa`): só conta de pessoa grava. Testes: `test/financeiro-papel.test.ts`.
+O banco não conhece o papel (ele não está no contexto da transação). A trava é o serviço: toda função recebe um `Solicitante` (`contaId`, `papel`, `empresaId`) e `exigirAcesso` lança `ErroFinanceiro("sem_acesso")` **antes** de qualquer consulta, cofre ou chamada ao simulador, para funcionário, administrador sem empresa em atuação e papel desconhecido (falha fechada). A 2.5b-1 liga a rota e a guarda a esse serviço: `exigirFinanceiro` (`src/web/guarda-financeiro.ts`), com o 404 igual ao do sistema para quem não pode (subseção abaixo). Os atores de sistema (link público, secretária) são barrados no banco (`app.financeiro_ator_pessoa`): só conta de pessoa grava. Testes: `test/financeiro-papel.test.ts`.
 
 **Regra para quem escrever telas depois:** toda leitura de `public.auditoria` para funcionário precisa filtrar as cinco tabelas do financeiro, senão a auditoria vaza valores.
 
@@ -595,6 +596,41 @@ Sempre calculado, nunca guardado. Regime de caixa: vale a `data` do lançamento 
 ### Reversão
 
 A migração só adiciona (tabelas, funções, triggers). O bloco `down` é vazio, como nas demais. Não reverter o código mantendo o esquema novo: o código antigo não conhece os campos cifrados novos.
+
+### Financeiro, telas do dia a dia (fatia 2.5b-1)
+
+Migração `20261227000001_financeiro_pedido.sql` (só acrescenta). Código novo ou alterado: `src/db/financeiro.ts` (ajustes e motivos), `src/db/financeiro-dia.ts`, `src/dominio/financeiro.ts` (`somarMeses`), `src/web/guarda-financeiro.ts` e `src/web/financeiro-comum.ts` (peças das telas), `src/web/rotas/financeiro*.ts` (as 15 rotas). Decisões e regras de negócio: `docs/premissas.md`, seção 20.
+
+**Coluna `pedido` e índice único.** `lancamentos.pedido` (uuid, anulável) guarda o número único que cada formulário de "Entrou dinheiro" e "Saiu dinheiro" leva. O CHECK `lancamentos_pedido_so_manual` só aceita `pedido` em lançamento manual que não seja estorno; o índice único parcial `lancamentos_pedido_key (empresa_id, pedido) WHERE pedido IS NOT NULL` recusa o segundo toque (23505). O serviço devolve `ja_lancado` (a tela mostra "foi guardado uma vez só"); um `pedido` que não é UUID devolve o motivo `pedido`; sem `pedido` (campo opcional no serviço) não há proteção contra toque duplo, e a tela sempre o envia. O estorno não copia o `pedido`. Não muda nenhum privilégio: o `GRANT SELECT, INSERT` da tabela já cobre a coluna, e a tabela segue sem UPDATE. O código antigo continua valendo (deixa a coluna nula).
+
+**Motivos novos de `MotivoLancar` e a mensagem que a tela mostra** (em `MENSAGEM_DO_MOTIVO`, que o tipo obriga a cobrir; o serviço continua olhando só `code` e `constraint`, nunca `.message`):
+
+| Motivo | Quando | Mensagem na tela | HTTP |
+| --- | --- | --- | --- |
+| `conta_desativada` | `pagarContaFixa` em conta com `ativa = false` | "Você parou de cobrar esta conta. Para pagar, ative de novo em Ajustes." | 409 |
+| `conta_nao_comecou` | mês pago anterior ao `inicio_mes` da conta | "Esta conta só começa em {mês}." (com o ano se não for o atual) | 409 |
+| `mes_adiantado` | mês pago além do mês atual + 1 | "Só dá para pagar esta conta até o mês que vem." | 409 |
+| `antes_do_atendimento` | `receberAtendimento` com data anterior ao dia do atendimento | "O dia do recebimento não pode ser antes do dia do atendimento ({dd/mm})." | 409 (erro no campo data) |
+| `pedido` | `pedido` informado que não é UUID | "Não deu para confirmar este envio. Volte e tente de novo." | 400 |
+| `ja_lancado` | `lancamentos_pedido_key` (23505): mesmo pedido de novo | não é erro: 303 para o início com "Você tocou duas vezes, mas foi guardado uma vez só." | 303 |
+
+Também viram aviso calmo, não erro (303 com aviso informativo): `ja_recebido`, `ja_pago` e, no desfazer, `ja_desfeito`. A linha `lancamentos_pedido_key` (23505, `ja_lancado`) já consta na tabela "Mapa constraint para motivo" acima.
+
+**`FOR SHARE` em `pagarContaFixa`.** O molde da conta é lido com `FOR SHARE`, junto de `ativa` e `inicio_mes` (texto `AAAA-MM-DD`). Se "parar de cobrar" está em andamento, o pagamento espera, relê a linha já com `ativa = false` e é recusado (`conta_desativada`); se o pagamento trava primeiro, desativar espera e o pagamento fica registrado com a conta ativa. Pagamentos simultâneos da mesma conta continuam compatíveis entre si (trava compartilhada); quem decide é o índice `lancamentos_conta_fixa_vez_key`. Depois de validar valor, forma e formato da data, a ordem das recusas é: conta não achada, desativada, data fora do limite, antes do início, mês adiantado. O mês atual vem de `lerDiaDaEmpresa` na mesma transação do INSERT (fuso da empresa), nunca de `new Date()`.
+
+**`financeiro-dia.ts`.** `hojeDoFinanceiro(quem)` devolve `{ hoje, fuso }` com `clock_timestamp() AT TIME ZONE fuso_horario` lido do banco. Fica fora de `criarFinanceiro` porque o teste FP5 fixa a lista exata das funções desse objeto. A primeira linha é `exigirAcesso(quem)` (R15, antes de qualquer consulta); qualquer outro erro vira `ErroFinanceiro("erro_interno")` com a causa só em `cause`. A tela usa para "ver outro dia", "ontem", vencidas, "isto muda o resultado de dezembro", hora do atendimento e "desfeito em".
+
+**Guarda.** `exigirFinanceiro` e `solicitanteDaRequisicao` estão em `src/web/guarda-financeiro.ts` (e não em `guardas.ts`) por causa do teste FP6, que proíbe o domínio do financeiro em tudo que o link público e a secretária importam. Ordem: sem sessão, 303 `/entrar`; administrador sem empresa em atuação, 303 `/admin`; sem empresa do financeiro (funcionário, papel desconhecido, dono sem empresa), o 404 de `paginaNaoEncontrada()`, sem consulta ao banco. O CSRF roda antes do guarda, então POST sem `_csrf` recebe 403 em qualquer rota. O teste G1 (`test/financeiro-guarda.test.ts`) coleta toda rota registrada (`aoRegistrarRota`) e confere o `preHandler` de cada uma.
+
+**Limite R4: anotação ilegível.** `lancamentosDoMes` decifra todas as anotações de uma vez e lança `dado_ilegivel` se uma não decifra (por exemplo, chave trocada). A lista do mês, o resultado e o desfazer ficam então com a página 500 "Algo deu errado" (sem o texto do erro). Correção futura no serviço: ler linha a linha, como a lista de avisos da 1.5a.
+
+**Outros limites registrados.** Se a taxa da maquininha mudar entre a conferência e o Confirmar, o banco grava a vigente no Confirmar (a mensagem final é genérica). Atendimento remarcado depois de recebido segue podendo ser recebido de novo (limite da 2.5a; o aviso fica para a 2.5b-2).
+
+**Limites conhecidos das rotas (revisão de segurança).** (a) Para o funcionário, um POST com tipo de corpo não aceito (JSON, multipart) numa rota do financeiro dá 415, em vez do 403 de um endereço inexistente: revela só que a rota existe, sem dado nenhum; corrigir exigiria mudar o tratamento global de corpos (decisão futura). (b) Pedido repetido com conteúdo diferente (a resposta se perdeu e o dono mudou o valor na mesma página) é tratado como toque duplo: o índice único de `pedido` mantém o valor do primeiro envio e a tela avisa "guardado uma vez só".
+
+**Para testes.** `test/ajudantes/financeiro-web.ts` (`abrirAmbienteFinanceiroWeb`, `recomecarFinanceiroWeb`, `fecharAmbienteFinanceiroWeb`, `textoVisivel`, `valorDoCampo`, `opcaoMarcada`, `avisosDe`, `palavraProibidaEm`). Arquivos: `test/financeiro-servico-limites.test.ts` (FL1 a FL7), `test/financeiro-guarda.test.ts` (G1 a G7), `test/financeiro-painel-{inicio,receber,lancar,pagar,mes,resultado}.test.ts` e `test/financeiro-textos.test.ts` (funções puras e a varredura de palavras proibidas, `<script` e `style="` em todas as telas, com banco).
+
+**Reversão.** Sem conversão de dados. Reverter o código deixa a coluna e o índice (anuláveis, inofensivos, ignorados pelo código anterior); os ajustes do Paguei e do Recebido voltam ao comportamento da 2.5a.
 
 ## Orçamentos (fatia 2.1a)
 
