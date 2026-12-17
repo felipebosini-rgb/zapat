@@ -979,7 +979,7 @@ async function executarOrcamento(
         case "sem_confirmacao_do_cliente":
           return recusa(
             "sem_confirmacao_do_cliente",
-            "Pergunte ao cliente se aceita o valor e espere a resposta dele: só um sim claro (por exemplo 'aceito'), depois de ele ver o valor, vale.",
+            "Mostre o valor do orçamento ao cliente de novo (confira em ver_orcamentos). Pergunte ao cliente se aceita o valor e espere a resposta dele: só um sim claro (por exemplo 'aceito'), dado depois de ele ver o valor, vale.",
           );
         case "dado_invalido":
           return recusa("dado_invalido");
