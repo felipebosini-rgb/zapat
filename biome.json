@@ -139,6 +139,58 @@
       }
     },
     {
+      "includes": ["src/db/secretaria-*.ts", "src/secretaria/**"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "paths": {
+                  "pg": "Importar 'pg' so dentro de src/db, e a secretaria usa so comEmpresa."
+                },
+                "patterns": [
+                  {
+                    "group": [
+                      "**/db/agenda",
+                      "**/db/agenda.ts",
+                      "**/db/agenda.js",
+                      "./agenda",
+                      "./agenda.ts",
+                      "./agenda.js"
+                    ],
+                    "message": "A secretaria nunca importa db/agenda (R12): so com-empresa, chaves, clientes, disponibilidade e dominio/* (a agenda dela e secretaria-agenda)."
+                  },
+                  {
+                    "group": [
+                      "**/db/configuracao",
+                      "**/db/configuracao.ts",
+                      "**/db/configuracao.js",
+                      "./configuracao",
+                      "./configuracao.ts",
+                      "./configuracao.js"
+                    ],
+                    "message": "A secretaria nunca importa db/configuracao."
+                  },
+                  {
+                    "group": [
+                      "**/db/pool",
+                      "**/db/pool.ts",
+                      "**/db/pool.js",
+                      "./pool",
+                      "./pool.ts",
+                      "./pool.js"
+                    ],
+                    "message": "A secretaria usa so comEmpresa; o pool e interno a src/db."
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    {
       "includes": ["src/db/link-publico.ts"],
       "linter": {
         "rules": {

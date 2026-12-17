@@ -124,8 +124,8 @@ export interface Agendamento {
   readonly remarcadoDeId: string | null;
   readonly encerradoEm: Date | null;
   readonly motivoCancelamento: string | null;
-  /** De onde veio: o painel ou o link público de horários (fatia 1.3d). */
-  readonly origem: "painel" | "link";
+  /** De onde veio: o painel, o link público de horários (1.3d) ou a secretária (1.5a). */
+  readonly origem: "painel" | "link" | "secretaria";
   /**
    * WhatsApp do cliente cadastrado (E.164), decifrado de `clientes.telefone`. `null` nos
    * agendamentos sem cliente cadastrado (todos os do painel).
@@ -802,7 +802,7 @@ interface LinhaAgendamento {
   remarcado_de_id: string | null;
   encerrado_em: Date | null;
   motivo_cancelamento: Buffer | null;
-  origem: "painel" | "link";
+  origem: "painel" | "link" | "secretaria";
   /** Bytes cifrados de `clientes.telefone`; `null` sem cliente cadastrado. */
   cliente_telefone: Buffer | null;
 }

@@ -34,7 +34,13 @@ export type CampoCifrado =
   | "agendamentos.observacao"
   | "agendamentos.motivo_cancelamento"
   | "clientes.nome"
-  | "clientes.telefone";
+  | "clientes.telefone"
+  // Secretária (fatia 1.5a): conversas, mensagens, histórico do modelo, propostas e avisos.
+  | "conversas.telefone"
+  | "mensagens.texto"
+  | "historico_modelo.blocos"
+  | "propostas_agendamento.cliente_nome"
+  | "avisos_dono.resumo";
 
 export type CodigoErroCifra =
   "formato_invalido" | "versao_desconhecida" | "autenticacao_falhou" | "chave_mestra_desconhecida";

@@ -7,7 +7,7 @@ import {
 } from "../dominio/agenda.ts";
 import type { EmpresaId } from "../dominio/empresa-id.ts";
 import { lerUuid } from "../dominio/uuid.ts";
-import { comEmpresa } from "./com-empresa.ts";
+import { comEmpresa, type Transacao } from "./com-empresa.ts";
 
 /**
  * Horários livres de um profissional num dia local. Só lê `app.horarios_livres` (que devolve
@@ -231,4 +231,65 @@ export async function instanteLocal(
     );
     return rows[0]?.instante ?? null;
   });
+}
+
+// Predicado de horário livre e serviço do profissional, dentro de uma transação já aberta.
+// Mora aqui para o link e a secretária nunca divergirem (fatia 1.5a).
+
+/**
+ * O instante é um horário livre para a duração? É o MESMO predicado da grade pública, usado pelo
+ * link (marcar e remarcar) e pela secretária (propor e confirmar), numa transação já aberta (movido
+ * de `link-marcacao.ts` na fatia 1.5a, com o SQL byte a byte igual):
+ * `app.horarios_livres` sem agendamento a desconsiderar, com o relógio do banco, grade de 15
+ * minutos (mais o encaixe colado) e o dia dentro dos 60 dias do link. Cobre funcionamento, pausa,
+ * compromisso pessoal, agendamento ativo, antecedência, passado, horizonte e empresa inativa (sem
+ * empresa ativa não há dia), sem dizer qual.
+ * Um instante fora da grade (10:07) não é livre aqui, ao contrário do painel.
+ */
+export async function horarioLivreNaTransacao(
+  tx: Transacao,
+  empresaId: EmpresaId,
+  profissionalId: string,
+  duracaoMin: number,
+  inicio: Date,
+): Promise<boolean> {
+  const { rows } = await tx.query<{ livre: boolean }>(
+    `WITH e AS (SELECT fuso_horario, (clock_timestamp() AT TIME ZONE fuso_horario)::date AS hoje
+                  FROM public.empresas WHERE id = $1::uuid AND ativo),
+          d AS (SELECT ($2::timestamptz AT TIME ZONE e.fuso_horario)::date AS dia FROM e)
+     SELECT EXISTS (
+       SELECT 1 FROM e, d,
+              app.horarios_livres($3::uuid, $4::int, d.dia, NULL::uuid, clock_timestamp(),
+                                  $5::int) h
+        WHERE h.inicio = $2::timestamptz AND d.dia BETWEEN e.hoje AND e.hoje + $6::int) AS livre`,
+    [empresaId, inicio, profissionalId, duracaoMin, PASSO_PADRAO_MINUTOS, DIAS_LINK_PUBLICO - 1],
+  );
+  return rows[0]?.livre === true;
+}
+
+export interface ServicoDoProfissional {
+  readonly duracaoMin: number;
+  readonly precoCentavos: number;
+}
+
+/** Serviço ativo que o profissional ativo faz (sem travar nada). `null` = não vale. */
+export async function servicoDoProfissionalNaTransacao(
+  tx: Transacao,
+  servicoId: string,
+  profissionalId: string,
+): Promise<ServicoDoProfissional | null> {
+  const { rows } = await tx.query<{ duracao_min: number; preco_centavos: number }>(
+    `SELECT s.duracao_min, s.preco_centavos
+       FROM public.servicos s
+       JOIN public.profissionais_servicos ps
+         ON ps.empresa_id = s.empresa_id AND ps.servico_id = s.id
+       JOIN public.profissionais p
+         ON p.empresa_id = ps.empresa_id AND p.id = ps.profissional_id
+      WHERE s.id = $1 AND s.ativo AND p.id = $2 AND p.ativo`,
+    [servicoId, profissionalId],
+  );
+  const linha = rows[0];
+  return linha === undefined
+    ? null
+    : { duracaoMin: linha.duracao_min, precoCentavos: linha.preco_centavos };
 }
