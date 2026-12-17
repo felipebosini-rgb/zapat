@@ -425,14 +425,6 @@ Cancelar é um UPDATE atômico (status `cancelado`, sem motivo; `motivo_cancelam
 
 As rotas em `src/web/rotas/link-marcacao.ts` chamam só `plataforma.marcacaoDoLink(codigo)` (a empresa, se mostra preços e `gestaoValidaDesde`, que segue sem conversão para `gestaoPorToken`, `cancelarPeloLink` e `remarcarPeloLink`) e as funções de `db/link-marcacao.ts`; nada de SQL novo. A hora e o dia da revisão vêm de `gradeDoDia` (o horário só aparece se for um candidato livre da grade do dia pedido). A contagem do painel usa `contarMarcacoesDoLinkHoje`. Nenhuma função nova no banco; `semTokenCsrf` (em `contexto.ts` e `protecao.ts`) é só da camada web.
 
-### Aviso das guardas como mensagem de sistema (PR C)
-
-Migração `20261224000001_historico_papel_system.sql`: só troca o CHECK `historico_modelo_papel_valido` para aceitar também `'system'` (afrouxa; não converte dado nem muda privilégio, e a tabela segue só com SELECT e INSERT). O código anterior continua valendo (ele só grava `user` e `assistant`).
-
-O aviso das guardas de saída (`AVISO_AO_MODELO`) deixa de ir como mensagem `user` com o prefixo "[aviso do sistema]" e vai como `{role: "system"}` dentro de `messages` (Haiku 5.5 e Sonnet 5.5, sem beta). Regras da API que o laço respeita: a mensagem de sistema vem logo depois de uma `user`, é a última ou é seguida por uma `assistant`, nunca é a primeira, só leva texto. Por isso a resposta que a guarda barrou **não entra no histórico** (o laço só grava a `assistant` depois das guardas): o histórico fica `[..., user, system, assistant(corrigida)]` e a chamada seguinte começa byte a byte com a anterior (só cresce). Se o turno acaba com o aviso por último (barrada duas vezes e o dono foi chamado, ou outra saída), o laço fecha o histórico com a mensagem fixa que o cliente recebeu, como `assistant`, para a próxima mensagem do cliente (depois de o dono liberar a conversa) não deixar `system` seguida de `user` (400 na API). O parâmetro `avisoDasGuardas` (`system`, padrão, ou `user`, o comportamento do PR B) existe só para a suíte comparar os dois.
-
-Suíte de conversas reais: `pnpm secretaria:suite` (`scripts/secretaria-suite.ts`, `suite/**`). Chama a API de verdade (custa dinheiro; nunca roda no CI) e usa só o banco de testes (nome termina em `_teste`), zerado e migrado de novo a cada rodada. Sem `ANTHROPIC_API_KEY` imprime "Suíte pulada: ANTHROPIC_API_KEY não definida." e sai com 0. Testes: `test/secretaria-sistema.test.ts` e `test/secretaria-suite.test.ts`.
-
 ### Reversão
 
 A migração só adiciona (coluna com valor padrão, tabela nova, funções, trigger, constraints) e não exige tabela vazia. O bloco `down` é vazio, como nas demais: reverter é recriar o banco de desenvolvimento. **Não reverter o código mantendo o esquema novo**: o código antigo não conhece `cliente_id` obrigatório para `origem = 'link'` nem o trigger do ator do link.
@@ -508,6 +500,18 @@ Campos novos em `CampoCifrado`: `conversas.telefone`, `mensagens.texto`, `histor
 Nada de ponto flutuante: `custo_nano_usd` (bigint) e `custo_microcentavos` (bigint), `micro = teto(nano * câmbio / 1000)` em `BigInt` (`microcentavosDeNano`), com o câmbio (centavos por dólar) gravado na chamada. O CHECK do banco confere a mesma conta. As colunas bigint são lidas como texto e convertidas para `BigInt` (valores acima de 2^53 voltam exatos). A soma das chamadas é igual ao custo da conversa, e o custo só cresce.
 
 No código da secretária (PR B) o custo de cada chamada sai de `custoNanoUsd(modelo, uso)` (`src/secretaria/precos.ts`): preço por token em nano-dólar (inteiro, bigint), com a faixa de prompt longo do Haiku (acima de 100 mil tokens, contando as leituras e escritas de cache). Uma chamada cuja vez já tinha acabado entra por `registrarChamadaTardia` (só números), para o custo nunca ficar fora do teto.
+
+### Aviso das guardas como mensagem de sistema (PR C)
+
+Migração `20261224000001_historico_papel_system.sql`: só troca o CHECK `historico_modelo_papel_valido` para aceitar também `'system'` (afrouxa; não converte dado nem muda privilégio, e a tabela segue só com SELECT e INSERT). O código anterior continua valendo (ele só grava `user` e `assistant`).
+
+O aviso das guardas de saída (`AVISO_AO_MODELO`) deixa de ir como mensagem `user` com o prefixo "[aviso do sistema]" e vai como `{role: "system"}` dentro de `messages` (Haiku 5.5 e Sonnet 5.5, sem beta). Regras da API que o laço respeita: a mensagem de sistema vem logo depois de uma `user`, é a última ou é seguida por uma `assistant`, nunca é a primeira, só leva texto. Por isso a resposta que a guarda barrou **não entra no histórico** (o laço só grava a `assistant` depois das guardas): o histórico fica `[..., user, system, assistant(corrigida)]` e a chamada seguinte começa byte a byte com a anterior (só cresce). Se o turno acaba com o aviso por último (barrada duas vezes e o dono foi chamado, ou outra saída), o laço fecha o histórico com a mensagem fixa que o cliente recebeu, como `assistant`, para a próxima mensagem do cliente (depois de o dono liberar a conversa) não deixar `system` seguida de `user` (400 na API). Se o processo caiu ou a vez venceu com o aviso por último, o turno seguinte fecha com o texto neutro `TEXTO_RESPOSTA_NAO_ENVIADA` ("(resposta anterior não enviada)"), porque o cliente não recebeu nada. O parâmetro `avisoDasGuardas` (`system`, padrão, ou `user`, o comportamento do PR B) existe só para a suíte comparar os dois.
+
+Suíte de conversas reais: `pnpm secretaria:suite` (`scripts/secretaria-suite.ts`, `suite/**`). Chama a API de verdade (custa dinheiro; nunca roda no CI) e usa só o banco de testes (nome termina em `_teste`), zerado e migrado de novo a cada rodada. Sem `ANTHROPIC_API_KEY` imprime "Suíte pulada: ANTHROPIC_API_KEY não definida." e sai com 0. Testes: `test/secretaria-sistema.test.ts` e `test/secretaria-suite.test.ts`.
+
+### Telas do painel (PR C)
+
+Rotas em `src/web/rotas/secretaria.ts` (configuração, avisos, custos) e `src/web/rotas/secretaria-simulador.ts` (simulador), com peças comuns em `src/web/secretaria-comum.ts`. Leituras novas do painel em `src/db/secretaria-painel.ts` (avisos pendentes, contagem do início do painel, aviso de cota, conversas recentes com custo, agendamentos vindos do simulador); todas por `comEmpresa` (RLS) e com `empresa_id` da sessão. Um aviso cujo resumo ou telefone não decifra aparece como "resumo indisponível" ou "telefone indisponível", sem derrubar a lista. `liberarConversa`, `custoDaConversa` e `usoDoMes` não conferem papel: as rotas conferem antes (dono ou administrador atuando; custo só administrador atuando). Testes: `test/secretaria-painel-config.test.ts`, `test/secretaria-painel-simulador.test.ts`, `test/secretaria-painel-avisos.test.ts`.
 
 ### Para testes
 
