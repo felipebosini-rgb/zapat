@@ -22,6 +22,7 @@ import {
   cifradoDeTeste,
   comoDonoAtor,
   decifradoDeTeste,
+  semearProfissional,
   semearServico,
 } from "./agenda.ts";
 import { criarConta } from "./banco.ts";
@@ -30,6 +31,7 @@ import {
   CONTEXTO_TESTE,
   lerComoDono,
   MODELO_HAIKU,
+  mundoSecretaria,
   type Secretaria,
   telefoneReal,
   telefoneTeste,
@@ -465,4 +467,66 @@ export async function mensagensDe(
     autor: r.autor,
     texto: decifradoDeTeste(empresa, "mensagens.texto", r.texto),
   }));
+}
+
+// ---------------------------------------------------------------------------------------------
+// Datas no fuso da empresa (o rótulo "DD/MM" do último dia em que o orçamento vale)
+// ---------------------------------------------------------------------------------------------
+
+/** "DD/MM" do dia (hoje no fuso + `dias`), calculado no Node, sem o banco. */
+export function rotuloDeHoje(dias: number, fuso = "America/Sao_Paulo", agora = new Date()): string {
+  const partes = new Intl.DateTimeFormat("en-CA", {
+    timeZone: fuso,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(agora);
+  const [ano, mes, dia] = partes.split("-").map(Number);
+  const d = new Date(Date.UTC(ano ?? 1970, (mes ?? 1) - 1, (dia ?? 1) + dias));
+  const dd = String(d.getUTCDate()).padStart(2, "0");
+  const mm = String(d.getUTCMonth() + 1).padStart(2, "0");
+  return `${dd}/${mm}`;
+}
+
+/** Os dois rótulos possíveis (antes e depois da chamada), por causa da virada do dia no fuso. */
+export async function rotulosPossiveis<T>(
+  dias: number,
+  fuso: string,
+  chamada: () => Promise<T>,
+): Promise<{ resultado: T; aceitos: string[] }> {
+  const antes = rotuloDeHoje(dias, fuso);
+  const resultado = await chamada();
+  const depois = rotuloDeHoje(dias, fuso);
+  return { resultado, aceitos: [...new Set([antes, depois])] };
+}
+
+// ---------------------------------------------------------------------------------------------
+// A cena completa dos testes de secretária e painel
+// ---------------------------------------------------------------------------------------------
+
+export interface CenaOrc extends MundoOrc {
+  readonly conta: ContaId;
+  readonly conv: Conversa;
+  /** Faz Mechas e Progressiva (o `profissional` do mundo base só faz o Corte). */
+  readonly profissionalOrc: string;
+}
+
+/**
+ * Empresa de São Paulo com Corte (fixo, R$ 50,00), Mechas (sob orçamento) e Progressiva (a partir
+ * de R$ 180,00); regras: 10 % de desconto, limite de R$ 300,00; uma conta de dono e uma conversa
+ * do simulador com orçamentos ligados.
+ */
+export async function cenaOrcamentos(
+  a: Ambiente,
+  s: Secretaria,
+  regras: OpcoesRegras = { desconto: 10, limite: 30_000 },
+): Promise<CenaOrc> {
+  const base = await mundoOrcamentos(a, await mundoSecretaria(a), regras);
+  const conta = await contaDeDono(a, base.empresa);
+  const conv = await abrirConversaOrc(s, base.empresa);
+  const profissionalOrc = await semearProfissional(a, base.empresa, {
+    nome: "Bia",
+    servicos: [base.mechas, base.progressiva],
+  });
+  return { ...base, conta, conv, profissionalOrc };
 }
