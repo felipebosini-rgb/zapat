@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { ComEmpresa } from "../src/db/com-empresa.ts";
 import { ErroFinanceiro } from "../src/db/financeiro.ts";
@@ -400,5 +401,143 @@ describe("FL6 hojeDoFinanceiro", () => {
     const dia = criarFinanceiroDia({ comEmpresa: semLinha });
     const erro = await dia.hojeDoFinanceiro(quem).catch((e: unknown) => e);
     expect((erro as ErroFinanceiro).codigo).toBe("erro_interno");
+  });
+});
+
+describe("FL7 chave do pedido: toque duplo em Entrou e Saiu (decisão 1)", () => {
+  const manual = (pedido?: unknown, extra: Record<string, unknown> = {}) => ({
+    tipo: "entrou" as const,
+    valorCentavos: 8000,
+    forma: "pix" as const,
+    categoria: { padrao: "outras_entradas" as const },
+    ...(pedido === undefined ? {} : { pedido: pedido as string }),
+    ...extra,
+  });
+
+  /** O `pedido` das linhas da empresa (lido como dono, que também é filtrado pela RLS). */
+  async function pedidosGravados(empresa = c.empresa): Promise<(string | null)[]> {
+    return comoDonoAtor(a.dono, empresa, a.ator, async (cx) => {
+      const { rows } = await cx.query<{ pedido: string | null }>(
+        "SELECT pedido FROM public.lancamentos ORDER BY id",
+      );
+      return rows.map((r) => r.pedido);
+    });
+  }
+
+  it("o mesmo pedido duas vezes: a segunda devolve ja_lancado e há uma linha só", async () => {
+    const pedido = randomUUID();
+    expect((await fin.lancar(quem, manual(pedido))).ok).toBe(true);
+    expect(await fin.lancar(quem, manual(pedido))).toEqual({ ok: false, motivo: "ja_lancado" });
+    expect(await lancamentosDe(a, c.empresa)).toHaveLength(1);
+    expect(await pedidosGravados()).toEqual([pedido]);
+  });
+
+  it("o pedido vale também para a saída, e em maiúsculas é o mesmo pedido", async () => {
+    const pedido = randomUUID();
+    const saida = manual(pedido, {
+      tipo: "saiu",
+      categoria: { padrao: "outras_saidas" as const },
+    });
+    expect((await fin.lancar(quem, saida)).ok).toBe(true);
+    expect(await fin.lancar(quem, { ...saida, pedido: pedido.toUpperCase() })).toEqual({
+      ok: false,
+      motivo: "ja_lancado",
+    });
+  });
+
+  it("oito toques ao mesmo tempo: só um grava", async () => {
+    const pedido = randomUUID();
+    const rs = await Promise.all(Array.from({ length: 8 }, () => fin.lancar(quem, manual(pedido))));
+    expect(rs.filter((r) => r.ok)).toHaveLength(1);
+    for (const r of rs) {
+      if (!r.ok) {
+        expect(r.motivo).toBe("ja_lancado");
+      }
+    }
+    expect(await lancamentosDe(a, c.empresa)).toHaveLength(1);
+  });
+
+  it("entrada de cartão com taxa: o toque duplo não grava a entrada nem a taxa de novo", async () => {
+    await cad.salvarTaxas(quem, { debitoBp: 199, creditoBp: 399 });
+    const pedido = randomUUID();
+    const cartao = manual(pedido, { forma: "cartao_credito" as const });
+    const r1 = await fin.lancar(quem, cartao);
+    expect(r1.ok && r1.taxa !== null).toBe(true);
+    expect(await fin.lancar(quem, cartao)).toEqual({ ok: false, motivo: "ja_lancado" });
+    expect(await lancamentosDe(a, c.empresa)).toHaveLength(2);
+  });
+
+  it("pedidos diferentes, ou sem pedido, gravam normalmente", async () => {
+    expect((await fin.lancar(quem, manual(randomUUID()))).ok).toBe(true);
+    expect((await fin.lancar(quem, manual(randomUUID()))).ok).toBe(true);
+    expect((await fin.lancar(quem, manual())).ok).toBe(true);
+    expect((await fin.lancar(quem, manual())).ok).toBe(true);
+    expect(await lancamentosDe(a, c.empresa)).toHaveLength(4);
+  });
+
+  it("outra empresa pode usar o mesmo número", async () => {
+    const outra = await semearEmpresa(a, { nome: "Outra" });
+    const pedido = randomUUID();
+    expect((await fin.lancar(quem, manual(pedido))).ok).toBe(true);
+    expect((await fin.lancar(donoDe(a, outra), manual(pedido))).ok).toBe(true);
+  });
+
+  it("desfazer não copia o pedido, e desfazer a entrada não libera o pedido", async () => {
+    const pedido = randomUUID();
+    const r = await fin.lancar(quem, manual(pedido));
+    if (!r.ok) {
+      throw new Error("esperava ok");
+    }
+    expect((await fin.desfazer(quem, r.lancamentoId)).ok).toBe(true);
+    // Original com o pedido, estorno sem: só uma linha tem o número.
+    expect((await pedidosGravados()).filter((p) => p !== null)).toEqual([pedido]);
+    // O toque duplo que chega depois do desfazer continua sendo repetido.
+    expect(await fin.lancar(quem, manual(pedido))).toEqual({ ok: false, motivo: "ja_lancado" });
+  });
+
+  it("a taxa gerada junto com a entrada não leva o pedido", async () => {
+    await cad.salvarTaxas(quem, { debitoBp: 199, creditoBp: 399 });
+    const pedido = randomUUID();
+    const r = await fin.lancar(quem, manual(pedido, { forma: "cartao_debito" as const }));
+    expect(r.ok && r.taxa !== null).toBe(true);
+    expect((await pedidosGravados()).filter((p) => p !== null)).toEqual([pedido]);
+  });
+
+  it("o CHECK do banco recusa pedido fora de origem manual (SQL como dono)", async () => {
+    const ag = await semearAtendimento(a, c);
+    const erro = await comoDonoAtor(a.dono, c.empresa, a.ator, (cx) =>
+      cx.query(
+        `INSERT INTO public.lancamentos
+           (empresa_id, tipo, valor_centavos, data, forma, categoria_padrao, origem, agendamento_id,
+            pedido)
+         VALUES ($1, 'entrou', 100, $2::date, 'pix', 'atendimentos', 'atendimento', $3, $4)`,
+        [c.empresa, diaDeHoje(), ag, randomUUID()],
+      ),
+    ).catch((e: unknown) => e);
+    expect((erro as { constraint?: string }).constraint).toBe("lancamentos_pedido_so_manual");
+  });
+
+  it("o CHECK do banco recusa pedido num estorno (SQL como dono)", async () => {
+    const r = await fin.lancar(quem, manual(randomUUID()));
+    if (!r.ok) {
+      throw new Error("esperava ok");
+    }
+    const erro = await comoDonoAtor(a.dono, c.empresa, a.ator, (cx) =>
+      cx.query(
+        "INSERT INTO public.lancamentos (empresa_id, estorno_de, pedido) VALUES ($1, $2, $3)",
+        [c.empresa, r.lancamentoId, randomUUID()],
+      ),
+    ).catch((e: unknown) => e);
+    expect((erro as { constraint?: string }).constraint).toBe("lancamentos_pedido_so_manual");
+  });
+
+  it("pedido inválido: motivo pedido, sem gravar nada", async () => {
+    for (const ruim of ["abc", "", "   ", 123, null, "00000000-0000-0000-0000-000000000000x"]) {
+      expect(await fin.lancar(quem, manual(ruim)), String(ruim)).toEqual({
+        ok: false,
+        motivo: "pedido",
+      });
+    }
+    expect(await lancamentosDe(a, c.empresa)).toHaveLength(0);
   });
 });

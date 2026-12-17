@@ -206,7 +206,10 @@ export type MotivoLancar =
   | "conta_desativada"
   | "conta_nao_comecou"
   | "mes_adiantado"
-  | "antes_do_atendimento";
+  | "antes_do_atendimento"
+  // Chave do pedido (toque duplo em "Entrou/Saiu"): `pedido` não é um UUID; `ja_lancado` é o repetido.
+  | "pedido"
+  | "ja_lancado";
 
 export interface TaxaGravada {
   readonly lancamentoId: string;
@@ -238,6 +241,12 @@ export interface DadosLancar {
   /** "AAAA-MM-DD" no calendário da empresa; padrão: hoje. De hoje menos 366 dias até hoje. */
   readonly data?: string;
   readonly descricao?: string | null;
+  /**
+   * Chave do pedido: um UUID gerado pelo servidor ao abrir o formulário e devolvido com ele. O banco
+   * recusa o segundo lançamento com o mesmo número na empresa (`ja_lancado`), então o toque duplo
+   * grava uma vez só, até com pedidos simultâneos. Opcional: sem ele, não há proteção. Não UUID: `pedido`.
+   */
+  readonly pedido?: string;
 }
 
 export interface DadosReceberAtendimento {
@@ -442,6 +451,8 @@ function mapearLancar(origem: OrigemDaGravacao) {
         return { ok: false, motivo: "ja_pago" };
       case "lancamentos_conta_indisponivel":
         return { ok: false, motivo: "conta_cancelada" };
+      case "lancamentos_pedido_key":
+        return { ok: false, motivo: "ja_lancado" };
       case "lancamentos_categoria_fk":
         return { ok: false, motivo: "categoria" };
       case "lancamentos_agendamento_fk":
@@ -634,6 +645,10 @@ export function criarFinanceiro(opcoes: OpcoesFinanceiro): Financeiro {
       if (descricao === undefined) {
         return recusa("descricao");
       }
+      const pedido = d.pedido === undefined ? null : lerUuid(d.pedido);
+      if (d.pedido !== undefined && pedido === null) {
+        return recusa("pedido");
+      }
       const cifrado =
         descricao === null
           ? null
@@ -656,8 +671,8 @@ export function criarFinanceiro(opcoes: OpcoesFinanceiro): Financeiro {
           const { rows } = await tx.query<{ id: string }>(
             `INSERT INTO public.lancamentos
                (empresa_id, tipo, valor_centavos, data, forma, categoria_padrao, categoria_id,
-                descricao, origem)
-             VALUES ($1, $2, $3, $4::date, $5, $6, $7, $8, 'manual')
+                descricao, origem, pedido)
+             VALUES ($1, $2, $3, $4::date, $5, $6, $7, $8, 'manual', $9)
              RETURNING id`,
             [
               empresa,
@@ -668,6 +683,7 @@ export function criarFinanceiro(opcoes: OpcoesFinanceiro): Financeiro {
               categoria.padrao ?? null,
               categoria.id ?? null,
               cifrado,
+              pedido,
             ],
           );
           const lancamentoId = rows[0]?.id ?? "";
