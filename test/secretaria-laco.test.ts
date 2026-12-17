@@ -90,7 +90,7 @@ describe("P4 laço: um turno", () => {
     const primeira = pedido?.mensagens[0];
     expect(primeira?.papel).toBe("user");
     expect(String(primeira?.blocos[0]?.text)).toMatch(
-      /^\[mensagem do cliente, [^,]+ \d{2}\/\d{2}\/\d{4} \d{2}:\d{2}, horário de São Paulo\]\nOi, bom dia$/u,
+      /^\[mensagem do cliente, [^,]+ \d{2}\/\d{2}\/\d{4} \d{2}:\d{2}, horário de São Paulo\]\n<mensagem_do_cliente>\nOi, bom dia\n<\/mensagem_do_cliente>$/u,
     );
 
     const conversa = await w.conversa();
@@ -216,7 +216,7 @@ describe("P4 laço: um turno", () => {
     expect(r).toMatchObject({ situacao: "respondida", respostas: ["Respondi as três."] });
     expect(w.modelo.pedidos).toHaveLength(2);
     const blocos = w.modelo.pedidos[1]?.mensagens.at(-1)?.blocos ?? [];
-    expect(blocos.map((b) => String(b.text).split("\n")[1])).toEqual(["uma", "duas", "três"]);
+    expect(blocos.map((b) => String(b.text).split("\n")[2])).toEqual(["uma", "duas", "três"]);
     const conversa = await w.conversa();
     expect(conversa.mensagensCliente).toBe(4);
     expect(await s.conversas.pendentesDoCliente(w.m.empresa, conversa.id)).toEqual([]);
