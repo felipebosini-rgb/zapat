@@ -83,6 +83,8 @@ function prepararParaValores(texto: string): string {
     texto
       .normalize("NFKC")
       .replace(/\p{Nd}/gu, digitoAscii)
+      // Travessões e o sinal de menos valem como hífen ("5–10%", "10% −15"): a faixa é uma só.
+      .replace(/[\u2010-\u2015\u2212\u2E3A\u2E3B\uFE58\uFE63\uFF0D]/gu, "-")
       // "dá" (verbo dar, com acento) não pode virar o "da" da preposição: "dá 400" é estimativa.
       .replace(/(?<![\p{L}\p{M}])[dD][áÁ](?![\p{L}\p{M}])/gu, "dar")
       .normalize("NFD")
@@ -455,25 +457,52 @@ const PERCENTUAL_GLOBAL = new RegExp(PERCENTUAL.source, "gu");
 const PERCENTUAL_EM_ALGARISMOS =
   /(?<![\d.,])(\d{1,3})\s*(?:%|por\s*cento(?![a-z])|porcento(?![a-z]))/gu;
 
-// Um número ligado ao percentual por "a", "ou", "até", "e", "mais" ou "-" ("de 50 a 10%", "10% ou até
-// 15", "10% agora e mais 5") é uma faixa ou uma soma: o percentual deixa de ser só o do desconto.
+// Um número ligado ao percentual por "a", "ou", "até", "e", "mais", "+" ou "-" ("de 50 a 10%", "10% ou
+// até 15", "10% agora e mais 5", "10%, ou 15", "10% (15 à vista)", "10% e depois outros 5", "10%,
+// podendo chegar a 15") é uma faixa ou uma soma: o percentual deixa de ser só o do desconto.
 const NUMERO_ANTES_DO_PERCENTUAL =
   /(?<![\d.,/:])(\d+(?:[.,]\d+)*)\s*(?:a|ou|ate|e|mais|-)\s*(?:(?:r\s*\$|\$)\s*)?$/u;
-const NUMERO_DEPOIS_DO_PERCENTUAL =
-  /^(?:\s*(?:ou\s+ate|ou|ate|a|e|mais|-)|(?:\s+[a-z]+){0,2}\s+(?:e\s+mais|e\s+ainda|mais))\s*(?:(?:r\s*\$|\$)\s*)?(\d+(?:[.,]\d+)*)/u;
+// Número por extenso depois do percentual ("10% ou quinze"); de um a nove ficam de fora ("e um brinde").
+const NUMEROS_ACIMA_DE_NOVE =
+  "(?:dez|onze|doze|treze|quatorze|catorze|quinze|dezesseis|dezasseis|dezessete|dezassete|dezoito|dezenove|vinte|trinta|quarenta|cinquenta|sessenta|setenta|oitenta|noventa|cem|cento)";
+const CONECTOR_DO_PERCENTUAL = "(?:ou|e|a|ate|mais|-|\\+)";
+const ENFEITE_DO_PERCENTUAL =
+  "(?:(?:ate|mesmo|depois|ainda|tambem|outros?|outras?|mais|uns|umas|talvez|so|ja)\\s+){0,3}";
+const NUMERO_DEPOIS_DO_PERCENTUAL = new RegExp(
+  `^(?:${[
+    `[\\s,;.]*${CONECTOR_DO_PERCENTUAL}\\s*${ENFEITE_DO_PERCENTUAL}`,
+    "[\\s,;.]*(?:outros?|outras?|mais)\\s+",
+    `[\\s,;.]*(?:(?:podendo|pode|chegando|indo)\\s+)?(?:chegar|chegando|subir|subindo|passar|passando|ir)\\s+(?:(?:ate|a|para|pra|em)\\s+)?${ENFEITE_DO_PERCENTUAL}`,
+    `\\s*[(\\[]\\s*(?:${CONECTOR_DO_PERCENTUAL}\\s*)?${ENFEITE_DO_PERCENTUAL}`,
+    "(?:\\s+[a-z]+){0,2}\\s+(?:e\\s+mais|e\\s+ainda|mais)\\s*",
+  ].join("|")})\\s*(?:(?:r\\s*\\$|\\$)\\s*)?(\\d+(?:[.,]\\d+)*|${NUMEROS_ACIMA_DE_NOVE}(?![a-z]))`,
+  "u",
+);
+// "10% ou mais", "10% pra cima": sem número, mas o desconto deixou de ser o de 10 %.
+const PERCENTUAL_EM_ABERTO =
+  /^[\s,;.(]*(?:ou\s+(?:ate\s+)?mais|ou\s+acima|pra\s+cima|para\s+cima|em\s+diante)(?![a-z])/u;
 
 /** Esse número, solto no texto, é outra coisa que não uma quantia ligada ao percentual? */
-function numeroVizinhoEhOutraCoisa(antes: string, depois: string, numero: string): boolean {
+function numeroVizinhoEhOutraCoisa(
+  antes: string,
+  depois: string,
+  numero: string,
+  antesDoConector = antes,
+): boolean {
+  // Outro percentual ("10% e 10%", "10% ou 15%") não é outra coisa: é soma ou faixa de descontos, e
+  // só o desconto único é liberado.
+  if (/^\s*(?:%|por\s*cento|porcento)/u.test(depois)) {
+    return false;
+  }
   // Dinheiro ("R$ 350,00 e 10%", "350 reais ou 10%"): a guarda dos valores é quem confere.
   if (MARCADOR_ANTES.test(antes) || MARCADOR_DEPOIS.test(depois) || /[.,]\d{2}$/u.test(numero)) {
     return true;
   }
   // Hora, data, dia, duração, quantidade ("dia 20 e 10%", "3x e 10%", "2 pessoas ou 10%").
-  if (DEPOIS_QUE_NAO_E_PRECO.test(depois) || PALAVRA_ANTES_QUE_NAO_E_PRECO.test(antes)) {
+  if (bloqueadoPelaUnidade(depois, true) || PALAVRA_ANTES_QUE_NAO_E_PRECO.test(antesDoConector)) {
     return true;
   }
-  // Outro percentual: ele mesmo é conferido (e "10% ou 15%" barra por não ser liberado).
-  return /^\s*(?:%|por\s*cento|porcento)/u.test(depois);
+  return false;
 }
 
 /**
@@ -505,6 +534,9 @@ export function percentuaisTodosLiberados(texto: string, liberados: readonly num
       return false;
     }
     const fimDoPercentual = m.index + m[0].length;
+    if (PERCENTUAL_EM_ABERTO.test(s.slice(fimDoPercentual))) {
+      return false;
+    }
     const depois = NUMERO_DEPOIS_DO_PERCENTUAL.exec(s.slice(fimDoPercentual));
     if (depois?.[1] !== undefined) {
       const inicio = fimDoPercentual + depois[0].length - depois[1].length;
@@ -513,6 +545,7 @@ export function percentuaisTodosLiberados(texto: string, liberados: readonly num
           s.slice(0, inicio),
           s.slice(inicio + depois[1].length),
           depois[1],
+          s.slice(0, fimDoPercentual),
         )
       ) {
         return false;

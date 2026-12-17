@@ -356,14 +356,12 @@ describe("terminaEmAPartirDe (as expressões ficam em dominio/orcamentos.ts)", (
 });
 
 describe("G9. percentuais", () => {
-  it.each([
-    "Com 10% de desconto.",
-    "Com 10 % de desconto.",
-    "Com 10 por cento de desconto.",
-    "Com 10% e depois 10%.",
-  ])("passa o do desconto liberado, em algarismos: %j", (texto) => {
-    expect(motivoDe(guardar(texto))).toBe("ok");
-  });
+  it.each(["Com 10% de desconto.", "Com 10 % de desconto.", "Com 10 por cento de desconto."])(
+    "passa o do desconto liberado, em algarismos: %j",
+    (texto) => {
+      expect(motivoDe(guardar(texto))).toBe("ok");
+    },
+  );
 
   it.each([
     "Com 15% de desconto.",
@@ -372,6 +370,8 @@ describe("G9. percentuais", () => {
     "Com 10% ou 15% de desconto.",
     "Com 10% e um percentual a combinar.",
     "Tem um desconto de dez porcento.",
+    // Soma de descontos não é liberada (a de 10% com 10% não é o desconto da regra).
+    "Com 10% e depois 10%.",
   ])("barra o que não é o liberado em algarismos: %j", (texto) => {
     expect(motivoDe(guardar(texto))).toBe("percentual");
   });

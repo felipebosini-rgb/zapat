@@ -37,6 +37,29 @@ describe("OB-G15. percentual em intervalo ou soma", () => {
     "O desconto fica em 10% e 5 no cartão",
     "Desconto de 10% mais 5",
     "10% ou 20",
+    "Desconto de 5–10%",
+    "Desconto de 5—10%",
+    "Desconto de 10% −15",
+    "Desconto de 10%, ou 15",
+    "Desconto de 10%; ou 15",
+    "Desconto de 10% (15 à vista)",
+    "Desconto de 10% (ou 15 se fechar hoje)",
+    "Desconto de 10%, podendo chegar a 15",
+    "Desconto de 10% podendo subir para 20",
+    "Desconto de 10% e depois outros 5",
+    "Desconto de 10% e outros 5 no pix",
+    "Desconto de 10% ou mais",
+    "Desconto de 10% pra cima",
+    "Desconto de 10%. Ou 15.",
+    "Desconto de 10%, e mais 5",
+    "Desconto de 10% ou até mesmo 15",
+    "Desconto de 10% chegando a 15",
+    "Desconto de 10% + 5",
+    "Desconto de 10% ou quinze",
+    // Soma de descontos não é liberada: um único percentual, o do desconto.
+    "10% e 10%.",
+    "Com 10% e depois 10%.",
+    "Desconto de 10% ou 10%",
   ])("barra: %j", (texto) => {
     expect(motivoDe(texto)).toBe("percentual");
   });
@@ -53,9 +76,14 @@ describe("OB-G15. percentual em intervalo ou soma", () => {
     "Às 14h e 10% de desconto.",
     "10% de desconto. Temos 2 profissionais.",
     "10% de desconto e 2 horas de duração.",
-    "Com 10% e depois 10%.",
-    "10% e 10%.",
     "Com 10% de desconto a partir de segunda.",
+    "10% de desconto, e 3x sem juros.",
+    "10% de desconto. E 2 horas de duração.",
+    "10% de desconto, e às 14h tem horário.",
+    "10% de desconto. Ou prefere outro horário?",
+    "10% de desconto (válido até 31/12).",
+    "10% de desconto, com 2 técnicos.",
+    "10% de desconto. A 2 quadras do metrô.",
   ])("continua passando: %j", (texto) => {
     expect(motivoDe(texto)).toBe("ok");
   });
