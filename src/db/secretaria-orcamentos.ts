@@ -175,6 +175,16 @@ export interface OrcamentoDoCliente {
   readonly usado: boolean;
 }
 
+/** O corte, feito no banco, das consultas que não podem perder um orçamento por excesso de pedidos. */
+export interface FiltroOrcamentosDoCliente {
+  readonly id?: string;
+  readonly servicoId?: string;
+  /** O estado de verdade (`enviado` vencido é `vencido`). */
+  readonly estado?: EstadoOrcamento;
+  /** Só os que nenhum agendamento confirmado usou. */
+  readonly naoUsado?: boolean;
+}
+
 /** Para cada serviço ativo: o que a secretária precisa saber do preço (nunca o número interno). */
 export interface RegraDePreco {
   readonly servicoId: string;
@@ -242,7 +252,15 @@ export interface SecretariaOrcamentos {
     servicoId: string,
     percentual: number,
   ): Promise<ResultadoDesconto>;
-  orcamentosDoCliente(ctx: ContextoConversa): Promise<OrcamentoDoCliente[]>;
+  /**
+   * Os orçamentos do telefone (os 20 mais recentes). Com `filtro`, o corte é feito no SQL, ANTES do
+   * limite: quem confere um aceite ou a regra do "sob orçamento" nunca perde um orçamento por excesso
+   * de pedidos antigos (PR B).
+   */
+  orcamentosDoCliente(
+    ctx: ContextoConversa,
+    filtro?: FiltroOrcamentosDoCliente,
+  ): Promise<OrcamentoDoCliente[]>;
   /**
    * A proposta ABERTA desta conversa é uma marcação de serviço "sob orçamento" SEM orçamento aceito
    * ligado a ela? É a corrida da regra do "sob orçamento": a proposta nasceu sem aceite e o modelo
@@ -865,8 +883,14 @@ export function criarSecretariaOrcamentos({
       );
     },
 
-    async orcamentosDoCliente(ctx) {
+    async orcamentosDoCliente(ctx, filtro) {
       if (!contextoSao(ctx)) {
+        return [];
+      }
+      const idFiltro = filtro?.id === undefined ? undefined : lerUuid(filtro.id);
+      const servicoFiltro = filtro?.servicoId === undefined ? undefined : lerUuid(filtro.servicoId);
+      if (idFiltro === null || servicoFiltro === null) {
+        // Id que nem é um uuid não casa com nada (e nunca vai ao SQL).
         return [];
       }
       return naSecretaria(
@@ -897,9 +921,23 @@ export function criarSecretariaOrcamentos({
                JOIN public.empresas e ON e.id = o.empresa_id
                LEFT JOIN public.servicos s ON s.empresa_id = o.empresa_id AND s.id = o.servico_id
               WHERE o.empresa_id = $1 AND o.telefone_indice = $2
+                AND ($3::uuid IS NULL OR o.id = $3::uuid)
+                AND ($4::uuid IS NULL OR o.servico_id = $4::uuid)
+                AND ($5::text IS NULL OR ${ESTADO_EFETIVO} = $5::text)
+                AND (NOT $6::boolean OR NOT EXISTS (
+                      SELECT 1 FROM public.propostas_agendamento p
+                       WHERE p.empresa_id = o.empresa_id AND p.orcamento_id = o.id
+                         AND p.estado = 'confirmada'))
               ORDER BY o.criado_em DESC, o.id DESC
               LIMIT 20`,
-            [ctx.empresaId, conversa.telefoneIndice],
+            [
+              ctx.empresaId,
+              conversa.telefoneIndice,
+              idFiltro ?? null,
+              servicoFiltro ?? null,
+              filtro?.estado ?? null,
+              filtro?.naoUsado === true,
+            ],
           );
           return rows.map((l): OrcamentoDoCliente => {
             const mostraValor = l.estado === "enviado" || l.estado === "aceito";

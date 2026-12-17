@@ -937,7 +937,8 @@ async function executarOrcamento(
       // R5 aplicada ao aceite: só o aceite exige o "sim" do cliente, depois do envio do valor.
       let aceiteConferido = false;
       if (resposta === "aceito") {
-        const item = (await orc.modulo.orcamentosDoCliente(ctx)).find((o) => o.id === id);
+        // Consulta própria (por id, no SQL): um aceite nunca se perde por excesso de pedidos antigos.
+        const item = (await orc.modulo.orcamentosDoCliente(ctx, { id })).find((o) => o.id === id);
         aceiteConferido =
           item !== undefined && item.estado === "enviado" && (await orc.conferirAceite(item));
       }
@@ -1019,7 +1020,12 @@ async function exigeAceiteParaSobOrcamento(
       "Este serviço é sob orçamento e não dá para marcá-lo por aqui: use chamar_dono (motivo orcamento).",
     );
   }
-  const lista = await orc.modulo.orcamentosDoCliente(amb.ctx);
+  // Só os aceitos deste serviço e ainda não usados, cortados no SQL (o limite de 20 não os esconde).
+  const lista = await orc.modulo.orcamentosDoCliente(amb.ctx, {
+    servicoId,
+    estado: "aceito",
+    naoUsado: true,
+  });
   const aceito = lista.some((o) => o.servicoId === servicoId && o.estado === "aceito" && !o.usado);
   if (aceito) {
     return null;
