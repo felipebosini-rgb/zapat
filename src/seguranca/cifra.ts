@@ -130,25 +130,28 @@ export interface CifradorEmpresa {
 }
 
 /**
- * O cifrador que `criarCifrador` devolve: o de texto mais a cifra de bytes (a foto do orçamento,
- * fatia 2.1a), no MESMO formato do texto (byte 0x01, versão, nonce, tag, AES-256-GCM, campo na AAD).
- * Fica numa interface à parte para que quem monta um `CifradorEmpresa` só de texto (um embrulho de
- * teste, por exemplo) continue válido; quem precisa de bytes usa `exigirBytes`.
+ * Cifra de bytes (a foto do orçamento, fatia 2.1a), no MESMO formato do texto (byte 0x01, versão,
+ * nonce, tag, AES-256-GCM, campo na AAD). Não fica no objeto do cifrador: o cifrador continua com
+ * só os 4 métodos de sempre (teste do cofre), e quem precisa de bytes pede a `exigirBytes`, que acha
+ * a capacidade num registro privado deste módulo. Um `CifradorEmpresa` montado à mão (embrulho de
+ * teste) não tem cifra de bytes, e `exigirBytes` recusa.
  */
-export interface CifradorEmpresaComBytes extends CifradorEmpresa {
+export interface CifraDeBytes {
   /** Cifra bytes não vazios (vazio: `formato_invalido`). O tamanho máximo é do chamador. */
   cifrarBytes(campo: CampoCifrado, bytes: Uint8Array): Buffer;
   /** Decifra e autentica bytes cifrados por `cifrarBytes`. Falha com `ErroCifra`. */
   decifrarBytes(campo: CampoCifrado, valor: Uint8Array): Buffer;
 }
 
-/** O cifrador sabe cifrar bytes? Senão, `ErroCifra("formato_invalido")` (nunca cifra pela metade). */
-export function exigirBytes(cifrador: CifradorEmpresa): CifradorEmpresaComBytes {
-  const c = cifrador as Partial<CifradorEmpresaComBytes>;
-  if (typeof c.cifrarBytes !== "function" || typeof c.decifrarBytes !== "function") {
+const cifrasDeBytes = new WeakMap<CifradorEmpresa, CifraDeBytes>();
+
+/** A cifra de bytes deste cifrador; sem ela, `ErroCifra("formato_invalido")` (nunca cifra pela metade). */
+export function exigirBytes(cifrador: CifradorEmpresa): CifraDeBytes {
+  const bytes = cifrasDeBytes.get(cifrador);
+  if (bytes === undefined) {
     throw new ErroCifra("formato_invalido");
   }
-  return cifrador as CifradorEmpresaComBytes;
+  return bytes;
 }
 
 /** Uma DEK (32 bytes) de uma versão. O chamador pode zerar o buffer depois da chamada. */
@@ -165,7 +168,7 @@ export interface ChaveDaEmpresa {
 export function criarCifrador(
   empresaId: EmpresaId,
   chaves: readonly ChaveDaEmpresa[],
-): CifradorEmpresaComBytes {
+): CifradorEmpresa {
   if (chaves.length === 0) {
     throw new ErroCifra("versao_desconhecida");
   }
@@ -241,7 +244,7 @@ export function criarCifrador(
     }
   }
 
-  return {
+  const cifrador: CifradorEmpresa = {
     versaoAtual,
 
     cifrar(campo, texto) {
@@ -261,6 +264,16 @@ export function criarCifrador(
       }
     },
 
+    indiceTelefone(e164) {
+      if (typeof e164 !== "string" || !/^\+[1-9]\d{7,14}$/.test(e164)) {
+        throw new ErroCifra("formato_invalido");
+      }
+      return createHmac("sha256", chaveIndice)
+        .update(PREFIXO_INDICE_TELEFONE + e164, "utf8")
+        .digest();
+    },
+  };
+  cifrasDeBytes.set(cifrador, {
     cifrarBytes(campo, bytes) {
       if (!(bytes instanceof Uint8Array) || bytes.length === 0) {
         throw new ErroCifra("formato_invalido");
@@ -271,14 +284,6 @@ export function criarCifrador(
     decifrarBytes(campo, valor) {
       return decifrarBuffer(campo, valor);
     },
-
-    indiceTelefone(e164) {
-      if (typeof e164 !== "string" || !/^\+[1-9]\d{7,14}$/.test(e164)) {
-        throw new ErroCifra("formato_invalido");
-      }
-      return createHmac("sha256", chaveIndice)
-        .update(PREFIXO_INDICE_TELEFONE + e164, "utf8")
-        .digest();
-    },
-  };
+  });
+  return cifrador;
 }

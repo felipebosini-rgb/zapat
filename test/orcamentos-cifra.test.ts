@@ -329,12 +329,13 @@ describe("OA22. cifra dos campos de orçamento", () => {
 describe("OA22b. cifra de bytes (cifrarBytes e decifrarBytes)", () => {
   it("o formato é o do texto: 0x01, versão, nonce, tag; 33 bytes a mais; nonce novo a cada cifra", async () => {
     const c = await cenaOrcamentos(a, s);
-    const cifrador = exigirBytes(await prepararCifra(c.empresa));
+    const deTexto = await prepararCifra(c.empresa);
+    const cifrador = exigirBytes(deTexto);
     const bytes = Buffer.from([1, 2, 3, 4, 5, 250, 251, 0, 0, 7]);
     const x = cifrador.cifrarBytes("fotos_orcamento.arquivo", bytes);
     const y = cifrador.cifrarBytes("fotos_orcamento.arquivo", bytes);
     expect(x[0]).toBe(0x01);
-    expect(x.readUInt32BE(1)).toBe(cifrador.versaoAtual);
+    expect(x.readUInt32BE(1)).toBe(deTexto.versaoAtual);
     expect(x.length).toBe(bytes.length + SOBRECARGA_CIFRA);
     expect(x.equals(y)).toBe(false);
     expect(cifrador.decifrarBytes("fotos_orcamento.arquivo", x).equals(bytes)).toBe(true);
@@ -343,7 +344,8 @@ describe("OA22b. cifra de bytes (cifrarBytes e decifrarBytes)", () => {
 
   it("o campo entra na autenticação: cifrado para um campo não abre em outro", async () => {
     const c = await cenaOrcamentos(a, s);
-    const cifrador = exigirBytes(await prepararCifra(c.empresa));
+    const deTexto = await prepararCifra(c.empresa);
+    const cifrador = exigirBytes(deTexto);
     const bytes = Buffer.from("conteudo da foto");
     const x = cifrador.cifrarBytes("fotos_orcamento.arquivo", bytes);
     for (const outroCampo of [
@@ -354,7 +356,7 @@ describe("OA22b. cifra de bytes (cifrarBytes e decifrarBytes)", () => {
       expect(() => cifrador.decifrarBytes(outroCampo, x), outroCampo).toThrow(ErroCifra);
     }
     // E o texto de um campo de orçamento não abre como foto.
-    const t = cifrador.cifrar("orcamentos.descricao", "texto");
+    const t = deTexto.cifrar("orcamentos.descricao", "texto");
     expect(() => cifrador.decifrarBytes("fotos_orcamento.arquivo", t)).toThrow(ErroCifra);
   });
 
