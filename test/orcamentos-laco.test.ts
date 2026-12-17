@@ -726,3 +726,29 @@ describe("OB-L7. a guarda no laço", () => {
     expect(await contar(a, w.m.empresa, "orcamentos")).toBe(0);
   });
 });
+
+// ---------------------------------------------------------------------------------------------
+// Falha ao ler se os orçamentos estão ligados
+// ---------------------------------------------------------------------------------------------
+
+describe("OB-L8. falha ao ler se os orçamentos estão ligados", () => {
+  it("a conversa abre como desligada (9 ferramentas), responde, e o log leva só o tipo do erro", async () => {
+    const quebrado = {
+      ...o.sec,
+      orcamentosLigados: async () => {
+        throw new TypeError("segredo-da-falha 123");
+      },
+    } as unknown as Orcamentos["sec"];
+    const w = await montarLacoOrc(a, s, o, () => [texto("Oi! Como posso ajudar?")], {
+      modulo: quebrado,
+    });
+    const r = await w.enviar("oi");
+    expect(r.situacao).toBe("respondida");
+    expect((await w.conversa()).orcamentosLigados).toBe(false);
+    expect(w.modelo.pedidos[0]?.ferramentas).toHaveLength(9);
+    const falhas = w.logs.filter((l) => l.nivel === "error");
+    expect(falhas).toHaveLength(1);
+    expect(falhas[0]?.campos).toMatchObject({ empresaId: w.m.empresa, tipo: "TypeError" });
+    expect(JSON.stringify(w.logs)).not.toContain("segredo-da-falha");
+  });
+});

@@ -951,8 +951,19 @@ export function criarLaco(o: OpcoesLaco): Secretaria {
     }
 
     // Orçamentos ligados: lido do banco agora e congelado na abertura (conversa que já existe mantém).
-    const ligadosAgora =
-      o.orcamentos !== undefined && (await o.orcamentos.orcamentosLigados(empresaId));
+    let ligadosAgora = false;
+    if (o.orcamentos !== undefined) {
+      try {
+        ligadosAgora = await o.orcamentos.orcamentosLigados(empresaId);
+      } catch (erro) {
+        // Não leu: segue como desligado (a conversa atende como sempre atendeu), só o tipo do erro vai ao log.
+        ligadosAgora = false;
+        o.log.error(
+          { empresaId, tipo: erro instanceof Error ? erro.name : "desconhecido" },
+          "falha ao ler se os orçamentos estão ligados; conversa aberta sem eles",
+        );
+      }
+    }
     const aberta = await conversas.abrirOuAcharConversa({
       empresaId,
       canal: m.canal,
