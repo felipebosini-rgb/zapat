@@ -62,9 +62,9 @@ Este documento é a fonte das premissas do sistema. Todo contrato de tarefa o ci
 | R10 | Agendamento e orçamento não são apagados; cancelamento muda o estado e fica no histórico | Sem DELETE para o usuário do app + auditoria |
 | R11 | Conversas contam para o limite do plano pelo recorte de 24 h; aviso ao dono em 80 % | Teste |
 | R12 | O link público de agendamento mostra só horários livres e "indisponível"; nunca título, descrição, local, cliente ou motivo de nenhum compromisso | A consulta do link devolve só faixas de horário + teste que procura textos dos compromissos na resposta |
-| R13 | Valores em dinheiro são centavos inteiros; nenhuma conta com ponto flutuante | Coluna inteira no banco + teste |
-| R14 | Lançamento financeiro não é apagado nem editado; erro se corrige com estorno | Sem UPDATE e DELETE para a aplicação + teste |
-| R15 | Financeiro só é visto pelo dono (e pela Axiordos atuando na empresa) | Guarda de papel + teste |
+| R13 | Valores em dinheiro são centavos inteiros; nenhuma conta com ponto flutuante | Coluna inteira no banco + teste (teste: `financeiro-*`) |
+| R14 | Lançamento financeiro não é apagado nem editado; erro se corrige com estorno | Sem UPDATE e DELETE para a aplicação + teste (teste: `financeiro-*`) |
+| R15 | Financeiro só é visto pelo dono (e pela Axiordos atuando na empresa) | Guarda de papel + teste (teste: `financeiro-*`) |
 
 R1 a R11 confirmadas pelo Felipe.
 
@@ -147,6 +147,8 @@ A etapa 1 do MVP (atende e agenda) foi quebrada em fatias de uma sessão cada. A
 Dependência externa: a fatia 1.4 precisa do Meta Business da Axiordos verificado.
 
 Nota (17/12/2026): a 1.5 foi dividida, e a 1.5a (secretária testada pelo simulador do painel) veio antes da 1.4. Ver seção 18.
+
+Nota (17/12/2026): a etapa 2 (financeiro) começou pela fatia 2.5a, banco e regras do financeiro simples, sem telas. Ver seção 19.
 
 ## 8. Testes, implantação e desenvolvimento com IA
 
@@ -458,3 +460,25 @@ A 1.5 foi dividida: a 1.5a (secretária conversando, testada pelo simulador do p
 | Suíte real | `pnpm secretaria:suite`, 22 roteiros, modos `so_haiku`, `so_sonnet`, `haiku_com_subida`; flags `--esforco` e `--aviso` para comparar esforço e aviso; nunca roda no CI | M10 |
 | Pendente | Modo `haiku_esforco` (troca de esforço por mensagem, aprovado em 17.5 item 4) ainda não implementado: entra depois da primeira medição real | O PR C mede primeiro com esforço fixo por conversa |
 | Testes existentes alterados | PR B: o teste de fronteira do PR A (aprovado). PR C: 3 testes que afirmavam que `system` era papel inválido passaram a usar `tool` como inválido e o aviso como `system` (consequência direta da decisão aprovada) | Lista fechada |
+
+## 19. Decisões da fatia 2.5a (financeiro: banco e regras, 17/12/2026)
+
+Primeira fatia da etapa 2: o financeiro simples do dono (entradas, saídas, contas a pagar, balanço do mês), só banco, regras e testes; rotas e telas vêm na 2.5b. Plano aprovado pelo Felipe em 17/12/2026, com três decisões: o desfazer grava o estorno com a data do lançamento original; as categorias são prontas e fixas (o dono só cria e desativa as dele); o agendamento do simulador aparece em "Atendimentos de hoje" com o selo "teste", mas não pode ser recebido. Detalhes técnicos em `docs/banco.md`, seção "Financeiro (fatia 2.5a)".
+
+| Tema | Decisão | Motivo |
+| --- | --- | --- |
+| Tabelas | `lancamentos`, `categorias_financeiras`, `contas_fixas`, `contas_avulsas` e `financeiro_config`, todas com RLS, ator e auditoria; só `lancamentos` não tem UPDATE | Cada tabela só altera o que a regra permite |
+| R13 | Centavos inteiros de 1 a R$ 1.000.000,00 por lançamento; taxa do cartão em pontos-base inteiros (1,99 % = 199, de 0 a 20 %); soma em `bigint` com conversão segura | Nenhuma conta com ponto flutuante |
+| R14 | `lancamentos` só tem INSERT; o trigger recusa UPDATE e DELETE até para o dono do banco | Erro se corrige com estorno, nunca apagando |
+| Desfazer | O estorno copia o original, conta com o sinal trocado e leva a data do original (o dia em que se desfez fica em `criado_em` e na auditoria); não se desfaz duas vezes nem se desfaz o desfazer | Pergunta 1 do Felipe; o balanço do mês fecha em zero |
+| Taxa do cartão | Gerada na mesma transação da entrada, com o valor conferido pelo banco; desfazer a entrada desfaz a taxa; taxa em branco, zero ou que arredonda a zero não desconta; o lançamento antigo guarda a taxa que valia | A taxa é parte da entrada e não pode divergir |
+| Coluna `vez` | Um pagamento ativo por atendimento, por conta fixa e mês e por conta avulsa; desfazer libera e o seguinte é a vez 2 | Dois cliques ao mesmo tempo nunca pagam duas vezes |
+| Contas | Conta fixa é molde: nada é gravado antes do "Paguei"; o estado da conta avulsa (aberta, atrasada, paga, cancelada) é derivado dos lançamentos | Sem estado duplicado para ficar desencontrado |
+| Categorias | As prontas são chaves fixas no código e no CHECK do banco; as do dono ficam em tabela e só se criam, renomeiam e desativam; nome igual ao de uma pronta é recusado | Pergunta 2 do Felipe |
+| Balanço | Por caixa, sempre calculado, nunca guardado; vale a data local do lançamento e o mês do fuso da empresa; "saiu" não inclui a retirada do dono | O dono olha o dinheiro que entrou e saiu no mês |
+| R15 | Garantida no serviço (`Solicitante`), antes de qualquer consulta; a rota e a guarda vêm na 2.5b | O banco não conhece o papel |
+| Atores de sistema | O link público e a secretária não gravam no financeiro (barrados no banco) | Só conta de pessoa mexe em dinheiro |
+| Cifra | Descrição do lançamento, motivo do desfazer e descrição da conta avulsa são cifrados; nomes de categoria e de conta fixa ficam em claro | Texto livre pode ter dado pessoal; nomes aparecem em listas e filtros |
+| Auditoria | As cinco tabelas auditam; toda leitura de auditoria para funcionário precisa filtrar essas tabelas | Senão a auditoria vaza valores |
+| Atendimentos de hoje | Lista só de leitura dos confirmados do dia, com o que já foi recebido; atendimento do simulador aparece com o selo "teste" e não pode ser recebido (`agendamento_de_teste`) | Pergunta 3 do Felipe; dinheiro de teste não é real |
+| Limites conhecidos | R15 não é do banco; `app.ator_id` forjável por SQL arbitrário e dono do banco pode desligar triggers; atendimento remarcado depois de recebido pode ser recebido de novo; fixas e avulsas do balanço são lidas em consultas separadas | Registrados em `docs/banco.md` |
