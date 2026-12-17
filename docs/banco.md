@@ -584,6 +584,7 @@ Sempre calculado, nunca guardado. Regime de caixa: vale a `data` do lançamento 
 
 - A R15 não é regra do banco (acima); o `app.ator_id` pode ser forjado por SQL arbitrário e o dono do banco pode desligar triggers ou dar TRUNCATE, como já aceito nas fatias 1.2b e 1.3a.
 - Atendimento recebido e depois remarcado: o agendamento novo tem outro id e poderia ser recebido de novo (raro; a 2.5b pode avisar).
+- Taxa do cartão gravada por SQL direto, em transação separada da entrada, enquanto outra transação desfaz a entrada: a cascata não vê a taxa ainda não confirmada e ela fica ativa (pode ser desfeita à mão). O serviço sempre grava entrada e taxa juntas, então só SQL arbitrário chega aqui.
 - Leitura do balanço: o agrupamento de lançamentos é uma só consulta, mas contas fixas e avulsas são consultas à parte (READ COMMITTED).
 - Atendimento do simulador aparece com o selo "teste" e **não** pode ser recebido (`agendamento_de_teste`).
 

@@ -334,6 +334,21 @@ describe("FB3. R14: lançamento não se edita nem se apaga", () => {
     expect(col.message).toMatch(/permission denied/);
   });
 
+  it("criado_em é sempre o relógio do banco, mesmo se o INSERT mandar outro", async () => {
+    await comoDonoAtor(a.dono, c.empresa, a.ator, (d) =>
+      d.query(
+        `INSERT INTO public.lancamentos
+           (empresa_id, tipo, valor_centavos, data, forma, categoria_padrao, origem, criado_em)
+         VALUES ($1, 'entrou', 100, CURRENT_DATE, 'pix', 'outras_entradas', 'manual',
+                 '2000-01-01T00:00:00Z')`,
+        [c.empresa],
+      ),
+    );
+    const [linha] = await lancamentosDe(a, c.empresa);
+    expect(linha?.criado_em.getUTCFullYear()).toBeGreaterThan(2000);
+    expect(Math.abs(Date.now() - (linha?.criado_em.getTime() ?? 0))).toBeLessThan(10 * 60_000);
+  });
+
   it("como dono do banco: UPDATE e DELETE dão lancamento_imutavel (42501)", async () => {
     await inserirLancamento(a, c.empresa, manual());
     const upd = await erroDe(

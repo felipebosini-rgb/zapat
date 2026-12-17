@@ -502,7 +502,17 @@ const ATIVO_SEM_ESTORNO = `l.estorno_de IS NULL
 
 export function criarFinanceiro(opcoes: OpcoesFinanceiro): Financeiro {
   const { cifradorDaEmpresa, cifrar, decifrar, naEmpresa } = criarBaseFinanceiro(opcoes);
-  const { agendamentosDeTeste } = opcoes;
+  /** O selo "teste" vem de outro serviço: falha dele vira `erro_interno` do financeiro. */
+  async function agendamentosDeTeste(
+    empresa: EmpresaId,
+    ids: readonly string[],
+  ): Promise<ReadonlySet<string>> {
+    try {
+      return await opcoes.agendamentosDeTeste(empresa, ids);
+    } catch (erro) {
+      throw new ErroFinanceiro("erro_interno", { cause: erro });
+    }
+  }
 
   /** O mês pedido ("AAAA-MM", validado) ou o corrente da empresa, como "AAAA-MM-01". */
   async function resolverMes(

@@ -315,6 +315,8 @@ DECLARE
 BEGIN
   -- 1. autor
   NEW.autor_id := nullif(pg_catalog.current_setting('app.ator_id', true), '')::uuid;
+  -- O momento da gravação é do banco, nunca do app (o dia em que se desfez fica aqui).
+  NEW.criado_em := pg_catalog.now();
 
   -- 2. desfazer
   IF NEW.estorno_de IS NOT NULL THEN

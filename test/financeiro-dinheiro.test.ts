@@ -245,6 +245,10 @@ describe("DN8. R15 pura e mês", () => {
     expect(lerMes("2026-1")).toBeNull();
     expect(lerMes("2026-12-01")).toBeNull();
     expect(lerMes("")).toBeNull();
+    expect(lerMes("0000-01")).toBeNull();
+    expect(lerMes("1899-12")).toBeNull();
+    expect(lerMes("2201-01")).toBeNull();
+    expect(lerMes("1900-01")).toBe("1900-01-01");
     expect(lerMes(undefined)).toBeNull();
     expect(lerMes(202612)).toBeNull();
   });

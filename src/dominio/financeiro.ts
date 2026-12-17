@@ -100,7 +100,12 @@ export function lerMes(valor: unknown): string | null {
     return null;
   }
   const m = FORMATO_MES.exec(valor);
-  return m === null ? null : `${m[1]}-${m[2]}-01`;
+  if (m === null) {
+    return null;
+  }
+  // Mesma faixa de anos de `lerDia` (agenda): fora dela o banco recusaria a data como erro interno.
+  const ano = Number(m[1]);
+  return ano >= 1900 && ano <= 2200 ? `${m[1]}-${m[2]}-01` : null;
 }
 
 /** As taxas do cartão da empresa em pontos-base; `null` = em branco (nada é descontado). */
