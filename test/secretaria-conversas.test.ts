@@ -23,6 +23,7 @@ import {
   definirCota,
   deslocarJanela,
   envelhecerVez,
+  guardarVez,
   inserirConversaDireta,
   lerComoDono,
   MODELO_HAIKU,
@@ -71,6 +72,8 @@ async function vezDe(empresa: EmpresaId, conversaId: string) {
   if (vez === null) {
     throw new Error("sem a vez");
   }
+  // As gravações da agenda (marcarPelaSecretaria etc.) usam a mesma vez.
+  guardarVez(vez);
   return vez;
 }
 

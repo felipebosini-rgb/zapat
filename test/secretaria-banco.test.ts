@@ -24,6 +24,7 @@ import {
   contar,
   ctxDe,
   envelhecerProposta,
+  guardarVez,
   marcarPelaSecretaria,
   mundoSecretaria,
   proporOk,
@@ -32,6 +33,7 @@ import {
   secretariaDe,
   telefoneReal,
   telefoneTeste,
+  vezDe,
 } from "./ajudantes/secretaria.ts";
 
 let a: Ambiente;
@@ -665,6 +667,7 @@ describe("S2. isolamento (R2): uma empresa não vê nem altera linha de outra", 
     if (vez === null) {
       throw new Error("sem vez");
     }
+    guardarVez(vez);
     await s.conversas.anexarHistorico(vez, "user", [{ type: "text", text: "oi" }]);
     await s.conversas.registrarChamada(vez, {
       modelo: "claude-haiku-5-5",
@@ -1160,7 +1163,9 @@ describe("S4. propostas: 15 minutos, uma aberta por conversa, transições e nã
     );
     expect(e.constraint === "propostas_uma_aberta_idx" || e.code === "23503").toBe(true);
     // A proposta substituída não confirma.
-    expect(await s.agenda.confirmarProposta(ctxDe(conv), p1.propostaId)).toEqual({
+    expect(
+      await s.agenda.confirmarProposta(ctxDe(conv), await vezDe(s, conv), p1.propostaId),
+    ).toEqual({
       ok: false,
       motivo: "vencida",
     });
@@ -1206,10 +1211,12 @@ describe("S4. propostas: 15 minutos, uma aberta por conversa, transições e nã
     const conv = await abrirConversa(s, m.empresa);
     const { propostaId } = await proporOk(s, m, conv, diaDeHoje(3), "10:00");
     await envelhecerProposta(a, m.empresa, propostaId, 16);
-    expect(await s.agenda.confirmarProposta(ctxDe(conv), propostaId)).toEqual({
-      ok: false,
-      motivo: "vencida",
-    });
+    expect(await s.agenda.confirmarProposta(ctxDe(conv), await vezDe(s, conv), propostaId)).toEqual(
+      {
+        ok: false,
+        motivo: "vencida",
+      },
+    );
     expect((await propostasDe(a, m.empresa))[0]?.estado).toBe("vencida");
     expect(await contar(a, m.empresa, "agendamentos")).toBe(0);
     // Mesmo que o código errasse, o banco recusa confirmar uma proposta vencida.
@@ -1244,7 +1251,7 @@ describe("S4. propostas: 15 minutos, uma aberta por conversa, transições e nã
       tokenNovo(),
     );
     expect(doLink.ok).toBe(true);
-    const r = await s.agenda.confirmarProposta(ctxDe(conv), propostaId);
+    const r = await s.agenda.confirmarProposta(ctxDe(conv), await vezDe(s, conv), propostaId);
     expect(r).toEqual({ ok: false, motivo: "indisponivel" });
     expect((await propostasDe(a, m.empresa))[0]?.estado).toBe("indisponivel");
     const linhas = await agendamentosDe(a, m.empresa);
@@ -1261,15 +1268,19 @@ describe("S4. propostas: 15 minutos, uma aberta por conversa, transições e nã
     const outra = await abrirConversa(s, m.empresa, { telefone: telefoneTeste(2) });
     const { propostaId } = await proporOk(s, m, conv, diaDeHoje(3), "10:00");
     // Id de uma proposta que é de OUTRA conversa não se confirma por esta.
-    expect(await s.agenda.confirmarProposta(ctxDe(outra), propostaId)).toEqual({
+    expect(
+      await s.agenda.confirmarProposta(ctxDe(outra), await vezDe(s, outra), propostaId),
+    ).toEqual({
       ok: false,
       motivo: "nao_encontrada",
     });
-    expect(await s.agenda.confirmarProposta(ctxDe(conv), "nao-e-uuid")).toEqual({
+    expect(
+      await s.agenda.confirmarProposta(ctxDe(conv), await vezDe(s, conv), "nao-e-uuid"),
+    ).toEqual({
       ok: false,
       motivo: "nao_encontrada",
     });
-    const ok = await s.agenda.confirmarProposta(ctxDe(conv), propostaId);
+    const ok = await s.agenda.confirmarProposta(ctxDe(conv), await vezDe(s, conv), propostaId);
     expect(ok).toMatchObject({ ok: true, repetido: false, tipo: "marcar" });
     const [p] = await propostasDe(a, m.empresa);
     expect(p?.estado).toBe("confirmada");

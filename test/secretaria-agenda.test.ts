@@ -36,6 +36,7 @@ import {
   contar,
   ctxDe,
   deslocarJanela,
+  envelhecerVez,
   lerComoDono,
   marcarPelaSecretaria,
   mundoSecretaria,
@@ -47,6 +48,7 @@ import {
   secretariaDe,
   semearAgendamentoDaSecretaria,
   telefoneReal,
+  vezDe,
 } from "./ajudantes/secretaria.ts";
 
 let a: Ambiente;
@@ -68,11 +70,9 @@ const conversaDe = (m: MundoLink, n: number) =>
   abrirConversa(s, m.empresa, { canal: "whatsapp", telefone: telefoneReal(n) });
 
 const chamarDonoDe = async (m: MundoLink, conversaId: string): Promise<void> => {
-  const vez = await s.conversas.pegarVez(m.empresa, conversaId);
-  if (vez === null) {
-    throw new Error("sem a vez");
-  }
-  await s.conversas.chamarDono(vez, { motivo: "outro" });
+  await s.conversas.chamarDono(await vezDe(s, { id: conversaId, empresaId: m.empresa }), {
+    motivo: "outro",
+  });
 };
 
 const alterarEmpresa = (m: MundoLink, sql: string, valores: unknown[] = []) =>
@@ -173,6 +173,7 @@ describe("S5. horários (R3): a secretária vê exatamente o que o link público
     });
     const comSegundos = await s.agenda.proporMarcacao(
       ctx,
+      await vezDe(s, conv),
       {
         servicoId: m.servico,
         profissionalId: m.profissional,
@@ -250,21 +251,29 @@ describe("S9. R2: o agendamento é do telefone da conversa; qualquer outro caso 
     const naoExiste = "0198d3a0-0000-7000-8000-00000000abcd";
     const destino = { inicio: sp(diaDeHoje(6), "11:00") };
     for (const id of [alvo, alvoB, naoExiste]) {
-      expect(await s.agenda.proporCancelamento(ctxDe(outra), id, 1), id).toEqual({
+      expect(
+        await s.agenda.proporCancelamento(ctxDe(outra), await vezDe(s, outra), id, 1),
+        id,
+      ).toEqual({
         ok: false,
         motivo: "nao_encontrado",
       });
-      expect(await s.agenda.proporRemarcacao(ctxDe(outra), id, destino, 1), id).toEqual({
+      expect(
+        await s.agenda.proporRemarcacao(ctxDe(outra), await vezDe(s, outra), id, destino, 1),
+        id,
+      ).toEqual({
         ok: false,
         motivo: "nao_encontrado",
       });
     }
     // O próprio dono (telefone 1) acha o dele e não acha o da outra empresa.
-    expect(await s.agenda.proporCancelamento(ctxDe(dona), alvoB, 1)).toEqual({
+    expect(await s.agenda.proporCancelamento(ctxDe(dona), await vezDe(s, dona), alvoB, 1)).toEqual({
       ok: false,
       motivo: "nao_encontrado",
     });
-    expect(await s.agenda.proporCancelamento(ctxDe(dona), alvo, 1)).toMatchObject({ ok: true });
+    expect(
+      await s.agenda.proporCancelamento(ctxDe(dona), await vezDe(s, dona), alvo, 1),
+    ).toMatchObject({ ok: true });
     // Nada mudou no banco por causa dos palpites.
     expect((await agendamentosDe(a, A.empresa)).map((l) => l.status)).toEqual(["confirmado"]);
     expect((await agendamentosDe(a, B.empresa)).map((l) => l.status)).toEqual(["confirmado"]);
@@ -291,7 +300,9 @@ describe("S9. R2: o agendamento é do telefone da conversa; qualquer outro caso 
     });
     expect(JSON.stringify(lista)).not.toMatch(/Maria|Outra Pessoa|9\d{8}/);
     // Cancelado e passado não aparecem.
-    expect(await s.agenda.proporCancelamento(ctxDe(dona), dois, 2)).toMatchObject({ ok: true });
+    expect(
+      await s.agenda.proporCancelamento(ctxDe(dona), await vezDe(s, dona), dois, 2),
+    ).toMatchObject({ ok: true });
     expect(await cancelar(m.empresa, a.ator, dois)).toBe("ok");
     expect((await s.agenda.agendamentosDoCliente(ctxDe(dona))).map((x) => x.id)).toEqual([um]);
   });
@@ -305,13 +316,14 @@ describe("S9. R2: o agendamento é do telefone da conversa; qualquer outro caso 
     const clienteDaDona = (await agendamentosDe(a, A.empresa))[0]?.cliente_id ?? null;
     expect(clienteDaDona).not.toBeNull();
     const nao = { ok: false, motivo: "nao_encontrado" } as const;
+    const vezIntrusa = await vezDe(s, intrusa);
     // clienteId forjado na conversa da intrusa
     const forjado: ContextoConversa = { ...ctxDe(intrusa), clienteId: clienteDaDona };
-    expect(await s.agenda.proporCancelamento(forjado, alvo, 1)).toEqual(nao);
+    expect(await s.agenda.proporCancelamento(forjado, vezIntrusa, alvo, 1)).toEqual(nao);
     expect(await s.agenda.agendamentosDoCliente(forjado)).toEqual([]);
     // índice da dona na conversa da intrusa: a conversa não confere
     const misturado: ContextoConversa = { ...ctxDe(intrusa), telefoneIndice: dona.telefoneIndice };
-    expect(await s.agenda.proporCancelamento(misturado, alvo, 1)).toEqual({
+    expect(await s.agenda.proporCancelamento(misturado, vezIntrusa, alvo, 1)).toEqual({
       ok: false,
       motivo: "dado_invalido",
     });
@@ -319,6 +331,7 @@ describe("S9. R2: o agendamento é do telefone da conversa; qualquer outro caso 
     expect(await propor(s, A, intrusa, diaDeHoje(6), "10:00")).toMatchObject({ ok: true });
     const misturadoPropor = await s.agenda.proporMarcacao(
       misturado,
+      vezIntrusa,
       {
         servicoId: A.servico,
         profissionalId: A.profissional,
@@ -330,10 +343,15 @@ describe("S9. R2: o agendamento é do telefone da conversa; qualquer outro caso 
     expect(misturadoPropor).toEqual({ ok: false, motivo: "dado_invalido" });
     // empresa de outra: a conversa não existe lá
     const deOutraEmpresa: ContextoConversa = { ...ctxDe(dona), empresaId: B.empresa };
-    expect(await s.agenda.proporCancelamento(deOutraEmpresa, alvo, 1)).toEqual({
-      ok: false,
-      motivo: "dado_invalido",
-    });
+    // (a vez da dona é da empresa A: com o contexto de B não combina, e nada é gravado)
+    await expect(
+      s.agenda.proporCancelamento(deOutraEmpresa, await vezDe(s, dona), alvo, 1),
+    ).rejects.toMatchObject({ codigo: "vez_perdida" });
+    // vez e contexto forjados juntos para a empresa B: a conversa não existe lá, sem vez
+    const vezDeOutraEmpresa = { ...(await vezDe(s, dona)), empresaId: B.empresa };
+    await expect(
+      s.agenda.proporCancelamento(deOutraEmpresa, vezDeOutraEmpresa, alvo, 1),
+    ).rejects.toMatchObject({ codigo: "vez_perdida" });
     expect(await s.agenda.agendamentosDoCliente(deOutraEmpresa)).toEqual([]);
     // índice com tamanho errado e conversa que não é uuid
     expect(
@@ -342,12 +360,18 @@ describe("S9. R2: o agendamento é do telefone da conversa; qualquer outro caso 
     expect(await s.agenda.agendamentosDoCliente({ ...ctxDe(dona), conversaId: "ruim" })).toEqual(
       [],
     );
-    expect(await s.agenda.proporCancelamento(ctxDe(dona), "ruim", 1)).toEqual({
-      ok: false,
-      motivo: "dado_invalido",
-    });
+    expect(await s.agenda.proporCancelamento(ctxDe(dona), await vezDe(s, dona), "ruim", 1)).toEqual(
+      {
+        ok: false,
+        motivo: "dado_invalido",
+      },
+    );
     expect(
-      await s.agenda.confirmarProposta({ ...ctxDe(dona), telefoneIndice: Buffer.alloc(5) }, alvo),
+      await s.agenda.confirmarProposta(
+        { ...ctxDe(dona), telefoneIndice: Buffer.alloc(5) },
+        await vezDe(s, dona),
+        alvo,
+      ),
     ).toEqual({
       ok: false,
       motivo: "nao_encontrada",
@@ -362,10 +386,18 @@ describe("S9. R2: o agendamento é do telefone da conversa; qualquer outro caso 
     const cb = await conversaDe(B, 1);
     const { propostaId } = await proporOk(s, A, c1, diaDeHoje(5), "10:00");
     const nao = { ok: false, motivo: "nao_encontrada" } as const;
-    expect(await s.agenda.confirmarProposta(ctxDe(c2), propostaId)).toEqual(nao);
-    expect(await s.agenda.confirmarProposta(ctxDe(cb), propostaId)).toEqual(nao);
+    expect(await s.agenda.confirmarProposta(ctxDe(c2), await vezDe(s, c2), propostaId)).toEqual(
+      nao,
+    );
+    expect(await s.agenda.confirmarProposta(ctxDe(cb), await vezDe(s, cb), propostaId)).toEqual(
+      nao,
+    );
     expect(
-      await s.agenda.confirmarProposta({ ...ctxDe(c2), conversaId: c1.id }, propostaId),
+      await s.agenda.confirmarProposta(
+        { ...ctxDe(c2), conversaId: c1.id },
+        await vezDe(s, c1),
+        propostaId,
+      ),
     ).toEqual(nao);
     expect(await contar(a, A.empresa, "agendamentos")).toBe(0);
     expect((await propostasDe(a, A.empresa))[0]?.estado).toBe("aberta");
@@ -379,27 +411,31 @@ describe("S9. R8: conversa que chamou o dono ou com a janela vencida não mexe n
     const feito = await marcarPelaSecretaria(s, m, conv, diaDeHoje(5), "10:00");
     const aberta = await proporOk(s, m, conv, diaDeHoje(6), "10:00");
     await chamarDonoDe(m, conv.id);
-    expect(await propor(s, m, conv, diaDeHoje(6), "11:00")).toEqual({
-      ok: false,
-      motivo: "dado_invalido",
-    });
-    expect(await s.agenda.proporCancelamento(ctxDe(conv), feito, 3)).toEqual({
-      ok: false,
-      motivo: "dado_invalido",
-    });
-    expect(
-      await s.agenda.proporRemarcacao(ctxDe(conv), feito, { inicio: sp(diaDeHoje(7), "10:00") }, 3),
-    ).toEqual({
-      ok: false,
-      motivo: "dado_invalido",
-    });
-    expect(await s.agenda.confirmarProposta(ctxDe(conv), aberta.propostaId)).toEqual({
-      ok: false,
-      motivo: "nao_encontrada",
-    });
+    // R8: a conversa saiu de `ativa`, então a vez do turno não vale mais para a agenda (a corrida
+    // com `chamarDono` está fechada pela trava da conversa): nada é proposto nem confirmado.
+    const vez = await vezDe(s, conv);
+    const perdida = { codigo: "vez_perdida" };
+    await expect(propor(s, m, conv, diaDeHoje(6), "11:00")).rejects.toMatchObject(perdida);
+    await expect(s.agenda.proporCancelamento(ctxDe(conv), vez, feito, 3)).rejects.toMatchObject(
+      perdida,
+    );
+    await expect(
+      s.agenda.proporRemarcacao(ctxDe(conv), vez, feito, { inicio: sp(diaDeHoje(7), "10:00") }, 3),
+    ).rejects.toMatchObject(perdida);
+    await expect(
+      s.agenda.confirmarProposta(ctxDe(conv), vez, aberta.propostaId),
+    ).rejects.toMatchObject(perdida);
+    expect(await s.agenda.servicosDaSecretaria(ctxDe(conv))).toEqual([]);
+    expect(await s.agenda.horariosDaSecretaria(ctxDe(conv), m.servico, diaDeHoje(3))).toEqual([]);
+    expect((await propostasDe(a, m.empresa)).map((p) => p.estado)).toEqual([
+      "confirmada",
+      "aberta",
+    ]);
     expect(await contar(a, m.empresa, "agendamentos")).toBe(1);
     expect(await s.conversas.liberarConversa(m.empresa, conv.id, a.ator)).toBe(true);
-    expect(await s.agenda.confirmarProposta(ctxDe(conv), aberta.propostaId)).toMatchObject({
+    expect(
+      await s.agenda.confirmarProposta(ctxDe(conv), await vezDe(s, conv), aberta.propostaId),
+    ).toMatchObject({
       ok: true,
     });
     expect(await contar(a, m.empresa, "agendamentos")).toBe(2);
@@ -414,10 +450,12 @@ describe("S9. R8: conversa que chamou o dono ou com a janela vencida não mexe n
       ok: false,
       motivo: "dado_invalido",
     });
-    expect(await s.agenda.confirmarProposta(ctxDe(conv), propostaId)).toEqual({
-      ok: false,
-      motivo: "nao_encontrada",
-    });
+    expect(await s.agenda.confirmarProposta(ctxDe(conv), await vezDe(s, conv), propostaId)).toEqual(
+      {
+        ok: false,
+        motivo: "nao_encontrada",
+      },
+    );
     expect(await contar(a, m.empresa, "agendamentos")).toBe(0);
   });
 });
@@ -505,9 +543,9 @@ describe("confirmar a marcação: cliente, preço, origem e idempotência", () =
     const m = await mundoSecretaria(a);
     const conv = await conversaDe(m, 1);
     const { propostaId } = await proporOk(s, m, conv, diaDeHoje(4), "10:00");
-    const r1 = await s.agenda.confirmarProposta(ctxDe(conv), propostaId);
-    const r2 = await s.agenda.confirmarProposta(ctxDe(conv), propostaId);
-    const r3 = await s.agenda.confirmarProposta(ctxDe(conv), propostaId);
+    const r1 = await s.agenda.confirmarProposta(ctxDe(conv), await vezDe(s, conv), propostaId);
+    const r2 = await s.agenda.confirmarProposta(ctxDe(conv), await vezDe(s, conv), propostaId);
+    const r3 = await s.agenda.confirmarProposta(ctxDe(conv), await vezDe(s, conv), propostaId);
     expect(r1).toMatchObject({ ok: true, repetido: false });
     expect(r2).toEqual({ ...r1, repetido: true });
     expect(r3).toEqual(r2);
@@ -526,16 +564,20 @@ describe("confirmar a marcação: cliente, preço, origem e idempotência", () =
       inicio: sp(diaDeHoje(4), "10:00"),
       fim: sp(diaDeHoje(4), "10:30"),
     });
-    expect(await s.agenda.confirmarProposta(ctxDe(conv), propostaId)).toEqual({
-      ok: false,
-      motivo: "indisponivel",
-    });
+    expect(await s.agenda.confirmarProposta(ctxDe(conv), await vezDe(s, conv), propostaId)).toEqual(
+      {
+        ok: false,
+        motivo: "indisponivel",
+      },
+    );
     expect(await contar(a, m.empresa, "clientes")).toBe(0);
     expect((await propostasDe(a, m.empresa))[0]?.estado).toBe("indisponivel");
-    expect(await s.agenda.confirmarProposta(ctxDe(conv), propostaId)).toEqual({
-      ok: false,
-      motivo: "vencida",
-    });
+    expect(await s.agenda.confirmarProposta(ctxDe(conv), await vezDe(s, conv), propostaId)).toEqual(
+      {
+        ok: false,
+        motivo: "vencida",
+      },
+    );
     expect((await s.conversas.lerConversa(m.empresa, conv.id))?.clienteId).toBeNull();
   });
 
@@ -582,12 +624,12 @@ describe("S8. R10: cancelar só muda o estado; remarcar copia os bytes e o preç
     const conv = await conversaDe(m, 1);
     const id = await marcarPelaSecretaria(s, m, conv, diaDeHoje(4), "10:00");
     const [antes] = await agendamentosDe(a, m.empresa);
-    const p = await s.agenda.proporCancelamento(ctxDe(conv), id, 2);
+    const p = await s.agenda.proporCancelamento(ctxDe(conv), await vezDe(s, conv), id, 2);
     expect(p.ok && p.resumo).toMatch(/^Cancelar Corte com Ju, .+ 10:00$/);
     if (!p.ok) {
       throw new Error("sem proposta");
     }
-    const r = await s.agenda.confirmarProposta(ctxDe(conv), p.propostaId);
+    const r = await s.agenda.confirmarProposta(ctxDe(conv), await vezDe(s, conv), p.propostaId);
     expect(r).toMatchObject({ ok: true, repetido: false, tipo: "cancelar", agendamentoId: id });
     const todos = await agendamentosDe(a, m.empresa);
     expect(todos).toHaveLength(1);
@@ -608,7 +650,9 @@ describe("S8. R10: cancelar só muda o estado; remarcar copia os bytes e o preç
       agendamento_alvo_id: id,
     });
     // Idempotente, e o horário voltou a ficar livre.
-    expect(await s.agenda.confirmarProposta(ctxDe(conv), p.propostaId)).toMatchObject({
+    expect(
+      await s.agenda.confirmarProposta(ctxDe(conv), await vezDe(s, conv), p.propostaId),
+    ).toMatchObject({
       ok: true,
       repetido: true,
     });
@@ -618,7 +662,7 @@ describe("S8. R10: cancelar só muda o estado; remarcar copia os bytes e o preç
       ),
     ).toContain("10:00");
     // O agendamento cancelado não aparece mais nem pode ser cancelado de novo.
-    expect(await s.agenda.proporCancelamento(ctxDe(conv), id, 3)).toEqual({
+    expect(await s.agenda.proporCancelamento(ctxDe(conv), await vezDe(s, conv), id, 3)).toEqual({
       ok: false,
       motivo: "nao_encontrado",
     });
@@ -635,6 +679,7 @@ describe("S8. R10: cancelar só muda o estado; remarcar copia os bytes e o preç
     ]);
     const p = await s.agenda.proporRemarcacao(
       ctxDe(conv),
+      await vezDe(s, conv),
       id,
       { inicio: sp(diaDeHoje(6), "16:00") },
       2,
@@ -645,7 +690,7 @@ describe("S8. R10: cancelar só muda o estado; remarcar copia os bytes e o preç
     if (!p.ok) {
       throw new Error("sem proposta");
     }
-    const r = await s.agenda.confirmarProposta(ctxDe(conv), p.propostaId);
+    const r = await s.agenda.confirmarProposta(ctxDe(conv), await vezDe(s, conv), p.propostaId);
     expect(r).toMatchObject({ ok: true, repetido: false, tipo: "remarcar" });
     const todos = await agendamentosDe(a, m.empresa);
     expect(todos.map((l) => l.status)).toEqual(["remarcado", "confirmado"]);
@@ -662,7 +707,9 @@ describe("S8. R10: cancelar só muda o estado; remarcar copia os bytes e o preç
     expect(novo?.inicio.getTime()).toBe(sp(diaDeHoje(6), "16:00").getTime());
     expect(novo?.fim.getTime()).toBe(sp(diaDeHoje(6), "16:30").getTime());
     expect(velho?.id).toBe(id);
-    expect(await s.agenda.confirmarProposta(ctxDe(conv), p.propostaId)).toMatchObject({
+    expect(
+      await s.agenda.confirmarProposta(ctxDe(conv), await vezDe(s, conv), p.propostaId),
+    ).toMatchObject({
       ok: true,
       repetido: true,
     });
@@ -684,6 +731,7 @@ describe("S8. R10: cancelar só muda o estado; remarcar copia os bytes e o preç
     ]);
     const p = await s.agenda.proporRemarcacao(
       ctxDe(conv),
+      await vezDe(s, conv),
       semeado.id,
       { inicio: sp(diaDeHoje(5), "11:00") },
       1,
@@ -692,13 +740,17 @@ describe("S8. R10: cancelar só muda o estado; remarcar copia os bytes e o preç
     if (!p.ok) {
       return;
     }
-    expect(await s.agenda.confirmarProposta(ctxDe(conv), p.propostaId)).toMatchObject({ ok: true });
+    expect(
+      await s.agenda.confirmarProposta(ctxDe(conv), await vezDe(s, conv), p.propostaId),
+    ).toMatchObject({ ok: true });
     const todos = await agendamentosDe(a, m.empresa);
     expect(todos.map((l) => [l.status, l.origem])).toEqual([
       ["remarcado", "link"],
       ["confirmado", "link"],
     ]);
     expect(todos[1]?.cliente_nome.equals(todos[0]?.cliente_nome ?? Buffer.alloc(0))).toBe(true);
+    // Como no painel, a linha nova não ganha código de gestão: só a antiga (agora 'remarcado') tem.
+    expect((await gestoesDe(a, m.empresa)).map((g) => g.agendamento_id)).toEqual([semeado.id]);
     // Trocar de profissional, desde que faça o serviço: vale; um que não faz, não.
     const ana = await semearProfissional(a, m.empresa, { nome: "Ana", servicos: [m.servico] });
     const semServico = await semearProfissional(a, m.empresa, { nome: "Bia" });
@@ -706,6 +758,7 @@ describe("S8. R10: cancelar só muda o estado; remarcar copia os bytes e o preç
     expect(
       await s.agenda.proporRemarcacao(
         ctxDe(conv),
+        await vezDe(s, conv),
         novoId,
         { profissionalId: semServico, inicio: sp(diaDeHoje(5), "12:30") },
         2,
@@ -713,6 +766,7 @@ describe("S8. R10: cancelar só muda o estado; remarcar copia os bytes e o preç
     ).toEqual({ ok: false, motivo: "indisponivel" });
     const troca = await s.agenda.proporRemarcacao(
       ctxDe(conv),
+      await vezDe(s, conv),
       novoId,
       { profissionalId: ana, inicio: sp(diaDeHoje(5), "14:00") },
       2,
@@ -737,14 +791,26 @@ describe("S8. R10: cancelar só muda o estado; remarcar copia os bytes e o preç
       sp(diaDeHoje(10), "10:07"),
       sp(diaDeHoje(-1), "10:00"),
     ]) {
-      expect(await s.agenda.proporRemarcacao(ctxDe(conv), id, { inicio: quando }, 2)).toMatchObject(
-        {
-          ok: false,
-        },
-      );
+      expect(
+        await s.agenda.proporRemarcacao(
+          ctxDe(conv),
+          await vezDe(s, conv),
+          id,
+          { inicio: quando },
+          2,
+        ),
+      ).toMatchObject({
+        ok: false,
+      });
     }
     expect(
-      await s.agenda.proporRemarcacao(ctxDe(conv), id, { inicio: sp(diaDeHoje(10), "10:00") }, 2),
+      await s.agenda.proporRemarcacao(
+        ctxDe(conv),
+        await vezDe(s, conv),
+        id,
+        { inicio: sp(diaDeHoje(10), "10:00") },
+        2,
+      ),
     ).toEqual({ ok: false, motivo: "indisponivel" });
     // O dono aumenta a antecedência para 7 dias: o que começa antes disso passa do prazo.
     await alterarEmpresa(m, "UPDATE public.empresas SET antecedencia_min = 10080 WHERE id = $1", [
@@ -755,13 +821,16 @@ describe("S8. R10: cancelar só muda o estado; remarcar copia os bytes e o preç
       fim: sp(diaDeHoje(3), "10:30"),
       telefone: telefoneReal(1),
     });
-    expect(await s.agenda.proporCancelamento(ctxDe(conv), semeado, 2)).toEqual({
+    expect(
+      await s.agenda.proporCancelamento(ctxDe(conv), await vezDe(s, conv), semeado, 2),
+    ).toEqual({
       ok: false,
       motivo: "fora_do_prazo",
     });
     expect(
       await s.agenda.proporRemarcacao(
         ctxDe(conv),
+        await vezDe(s, conv),
         semeado,
         { inicio: sp(diaDeHoje(12), "10:00") },
         2,
@@ -783,6 +852,7 @@ describe("S8. R10: cancelar só muda o estado; remarcar copia os bytes e o preç
     // 1. O painel cancela o agendamento depois da proposta de remarcar.
     const p1 = await s.agenda.proporRemarcacao(
       ctxDe(conv),
+      await vezDe(s, conv),
       id,
       { inicio: sp(diaDeHoje(6), "10:00") },
       2,
@@ -791,21 +861,25 @@ describe("S8. R10: cancelar só muda o estado; remarcar copia os bytes e o preç
     if (!p1.ok) {
       throw new Error("sem proposta");
     }
-    expect(await s.agenda.confirmarProposta(ctxDe(conv), p1.propostaId)).toEqual({
+    expect(
+      await s.agenda.confirmarProposta(ctxDe(conv), await vezDe(s, conv), p1.propostaId),
+    ).toEqual({
       ok: false,
       motivo: "ja_alterado",
     });
     expect((await agendamentosDe(a, m.empresa)).map((l) => l.status)).toEqual(["cancelado"]);
     // 2. O dono aumenta a antecedência: o cancelamento proposto passa do prazo.
     const id2 = await marcarPelaSecretaria(s, m, conv, diaDeHoje(4), "11:00");
-    const p2 = await s.agenda.proporCancelamento(ctxDe(conv), id2, 3);
+    const p2 = await s.agenda.proporCancelamento(ctxDe(conv), await vezDe(s, conv), id2, 3);
     await alterarEmpresa(m, "UPDATE public.empresas SET antecedencia_min = 10080 WHERE id = $1", [
       m.empresa,
     ]);
     if (!p2.ok) {
       throw new Error("sem proposta");
     }
-    expect(await s.agenda.confirmarProposta(ctxDe(conv), p2.propostaId)).toEqual({
+    expect(
+      await s.agenda.confirmarProposta(ctxDe(conv), await vezDe(s, conv), p2.propostaId),
+    ).toEqual({
       ok: false,
       motivo: "fora_do_prazo",
     });
@@ -819,6 +893,7 @@ describe("S8. R10: cancelar só muda o estado; remarcar copia os bytes e o preç
     // 3. O destino da remarcação é ocupado por outra pessoa antes do 'sim'.
     const p3 = await s.agenda.proporRemarcacao(
       ctxDe(conv),
+      await vezDe(s, conv),
       id2,
       { inicio: sp(diaDeHoje(6), "15:00") },
       4,
@@ -833,7 +908,9 @@ describe("S8. R10: cancelar só muda o estado; remarcar copia os bytes e o preç
     if (!p3.ok) {
       throw new Error("sem proposta");
     }
-    expect(await s.agenda.confirmarProposta(ctxDe(conv), p3.propostaId)).toEqual({
+    expect(
+      await s.agenda.confirmarProposta(ctxDe(conv), await vezDe(s, conv), p3.propostaId),
+    ).toEqual({
       ok: false,
       motivo: "indisponivel",
     });
@@ -871,7 +948,9 @@ describe("S7. limite de 4 futuros da secretária por telefone", () => {
       motivo: "limite_agendamentos",
     });
     // Um passado da secretária (já aconteceu) também não conta: com 3 futuros, volta a caber um.
-    expect(await s.agenda.proporCancelamento(ctxDe(conv), ids[0] ?? "", 2)).toMatchObject({
+    expect(
+      await s.agenda.proporCancelamento(ctxDe(conv), await vezDe(s, conv), ids[0] ?? "", 2),
+    ).toMatchObject({
       ok: true,
     });
     expect(await cancelar(m.empresa, a.ator, ids[0] ?? "")).toBe("ok");
@@ -904,7 +983,9 @@ describe("S7. limite de 4 futuros da secretária por telefone", () => {
       fim: sp(diaDeHoje(12), "10:30"),
       telefone: telefoneReal(1),
     });
-    expect(await s.agenda.confirmarProposta(ctxDe(conv), p1.propostaId)).toEqual({
+    expect(
+      await s.agenda.confirmarProposta(ctxDe(conv), await vezDe(s, conv), p1.propostaId),
+    ).toEqual({
       ok: false,
       motivo: "limite_agendamentos",
     });
@@ -1071,7 +1152,7 @@ describe("S10. R12: todo 'não' tem a mesma cara, seja qual for o motivo", () =>
               : "16:00";
       const { propostaId } = await proporOk(s, m, conv, dia, hora);
       await fazer();
-      const r = await s.agenda.confirmarProposta(ctxDe(conv), propostaId);
+      const r = await s.agenda.confirmarProposta(ctxDe(conv), await vezDe(s, conv), propostaId);
       resultados.push([nome, r]);
       expect(r, nome).toEqual({ ok: false, motivo: "indisponivel" });
       await alterarEmpresa(m, "UPDATE public.profissionais SET ativo = true WHERE id = $1", [
@@ -1138,7 +1219,9 @@ describe("S11. cifra na confirmação: nome e telefone são decifrados e cifrado
         );
       });
     });
-    const e = await s.agenda.confirmarProposta(ctxDe(conv), propostaId).catch((x: unknown) => x);
+    const e = await s.agenda
+      .confirmarProposta(ctxDe(conv), await vezDe(s, conv), propostaId)
+      .catch((x: unknown) => x);
     expect(e).toBeInstanceOf(ErroSecretariaAgenda);
     expect(e).toMatchObject({ codigo: "dado_ilegivel", message: "dado_ilegivel" });
     expect(await contar(a, m.empresa, "agendamentos")).toBe(0);
@@ -1163,7 +1246,9 @@ describe("S11. cifra na confirmação: nome e telefone são decifrados e cifrado
         "ALTER TABLE public.propostas_agendamento ENABLE TRIGGER propostas_agendamento_1_transicao",
       );
     });
-    await expect(s.agenda.confirmarProposta(ctxDe(conv), propostaId)).rejects.toMatchObject({
+    await expect(
+      s.agenda.confirmarProposta(ctxDe(conv), await vezDe(s, conv), propostaId),
+    ).rejects.toMatchObject({
       codigo: "dado_ilegivel",
     });
     expect(await contar(a, m.empresa, "agendamentos")).toBe(0);
@@ -1179,7 +1264,9 @@ describe("S11. cifra na confirmação: nome e telefone são decifrados e cifrado
       "UPDATE public.conversas SET telefone = set_byte(telefone, 25, get_byte(telefone, 25) # 255) WHERE id = $1",
       [conv.id],
     );
-    await expect(s.agenda.confirmarProposta(ctxDe(conv), propostaId)).rejects.toMatchObject({
+    await expect(
+      s.agenda.confirmarProposta(ctxDe(conv), await vezDe(s, conv), propostaId),
+    ).rejects.toMatchObject({
       codigo: "dado_ilegivel",
     });
     expect(await contar(a, m.empresa, "agendamentos")).toBe(0);
@@ -1219,3 +1306,257 @@ describe("S11. cifra na confirmação: nome e telefone são decifrados e cifrado
 
 // Reexporta para os testes de concorrência não repetirem o mundo da cifra: nada aqui.
 void erroDe;
+
+// ---------------------------------------------------------------------------------------------
+// A vez do turno protege toda gravação da agenda
+// ---------------------------------------------------------------------------------------------
+
+describe("S12. a vez do turno: propor e confirmar só gravam com a vez do turno, vigente e conversa ativa", () => {
+  const perdida = { codigo: "vez_perdida" };
+
+  /** Quantas linhas as tabelas que a agenda toca têm agora. */
+  const retrato = async (m: MundoLink) => ({
+    agendamentos: await contar(a, m.empresa, "agendamentos"),
+    clientes: await contar(a, m.empresa, "clientes"),
+    propostas: (await propostasDe(a, m.empresa)).map((p) => [p.id, p.estado]),
+  });
+
+  it("turno vencido (mais de 3 minutos): marcar, remarcar, cancelar e confirmar lançam vez_perdida e nada é gravado", async () => {
+    const m = await mundoSecretaria(a);
+    const conv = await conversaDe(m, 1);
+    const feito = await marcarPelaSecretaria(s, m, conv, diaDeHoje(5), "10:00");
+    const aberta = await proporOk(s, m, conv, diaDeHoje(6), "10:00");
+    const vez = await vezDe(s, conv);
+    const antes = await retrato(m);
+    // Dentro dos 3 minutos ainda vale.
+    await envelhecerVez(a, m.empresa, conv.id, 2);
+    expect(await propor(s, m, conv, diaDeHoje(6), "11:00")).toMatchObject({ ok: true });
+    const depoisDe2 = await retrato(m);
+    await envelhecerVez(a, m.empresa, conv.id, 2); // agora são 4 minutos
+    await expect(propor(s, m, conv, diaDeHoje(7), "10:00")).rejects.toMatchObject(perdida);
+    await expect(
+      s.agenda.proporRemarcacao(ctxDe(conv), vez, feito, { inicio: sp(diaDeHoje(8), "10:00") }, 5),
+    ).rejects.toMatchObject(perdida);
+    await expect(s.agenda.proporCancelamento(ctxDe(conv), vez, feito, 5)).rejects.toMatchObject(
+      perdida,
+    );
+    const aberta2 = (await propostasDe(a, m.empresa)).find((p) => p.estado === "aberta");
+    await expect(
+      s.agenda.confirmarProposta(ctxDe(conv), vez, aberta2?.id ?? aberta.propostaId),
+    ).rejects.toMatchObject(perdida);
+    expect(await retrato(m)).toEqual(depoisDe2);
+    expect(depoisDe2.agendamentos).toBe(antes.agendamentos);
+    expect(depoisDe2.clientes).toBe(antes.clientes);
+    expect((await propostasDe(a, m.empresa)).filter((p) => p.estado === "aberta")).toHaveLength(1);
+  });
+
+  it("turno vencido na confirmação da primeira marcação: nenhum agendamento, nenhum cliente novo, a proposta segue aberta", async () => {
+    const m = await mundoSecretaria(a);
+    const conv = await conversaDe(m, 1);
+    const { propostaId } = await proporOk(s, m, conv, diaDeHoje(5), "10:00");
+    await envelhecerVez(a, m.empresa, conv.id, 4);
+    await expect(
+      s.agenda.confirmarProposta(ctxDe(conv), await vezDe(s, conv), propostaId),
+    ).rejects.toMatchObject(perdida);
+    expect(await contar(a, m.empresa, "agendamentos")).toBe(0);
+    expect(await contar(a, m.empresa, "clientes")).toBe(0);
+    expect((await propostasDe(a, m.empresa)).map((p) => p.estado)).toEqual(["aberta"]);
+    expect((await s.conversas.lerConversa(m.empresa, conv.id))?.clienteId).toBeNull();
+  });
+
+  it("turno trocado: quem tinha a vez antes não grava mais; o novo dono da vez grava", async () => {
+    const m = await mundoSecretaria(a);
+    const conv = await conversaDe(m, 1);
+    const { propostaId } = await proporOk(s, m, conv, diaDeHoje(5), "10:00");
+    const antiga = await vezDe(s, conv);
+    await envelhecerVez(a, m.empresa, conv.id, 4);
+    const nova = await s.conversas.pegarVez(m.empresa, conv.id);
+    expect(nova).not.toBeNull();
+    if (nova === null) {
+      throw new Error("sem vez");
+    }
+    expect(nova.turnoId).not.toBe(antiga.turnoId);
+    await expect(
+      s.agenda.proporMarcacao(
+        ctxDe(conv),
+        antiga,
+        {
+          servicoId: m.servico,
+          profissionalId: m.profissional,
+          inicio: sp(diaDeHoje(6), "10:00"),
+          nomeCliente: "Maria",
+        },
+        2,
+      ),
+    ).rejects.toMatchObject(perdida);
+    await expect(s.agenda.confirmarProposta(ctxDe(conv), antiga, propostaId)).rejects.toMatchObject(
+      perdida,
+    );
+    expect(await contar(a, m.empresa, "agendamentos")).toBe(0);
+    expect(await contar(a, m.empresa, "clientes")).toBe(0);
+    const ok = await s.agenda.confirmarProposta(ctxDe(conv), nova, propostaId);
+    expect(ok).toMatchObject({ ok: true, repetido: false });
+    expect(await contar(a, m.empresa, "agendamentos")).toBe(1);
+  });
+
+  it("vez solta ou de outra conversa, de outra empresa ou com turno inválido: vez_perdida, sem gravar", async () => {
+    const m = await mundoSecretaria(a);
+    const outraEmpresa = await mundoSecretaria(a, { nome: "Outra" });
+    const conv = await conversaDe(m, 1);
+    const outra = await conversaDe(m, 2);
+    const { propostaId } = await proporOk(s, m, conv, diaDeHoje(5), "10:00");
+    const vez = await vezDe(s, conv);
+    const vezOutra = await vezDe(s, outra);
+    const formas = [
+      vezOutra, // de outra conversa
+      { ...vez, empresaId: outraEmpresa.empresa }, // de outra empresa
+      { ...vez, turnoId: "nao-e-uuid" },
+      { ...vez, turnoId: "0198d3a0-0000-7000-8000-00000000abcd" }, // turno que não é o da conversa
+    ];
+    for (const forma of formas) {
+      await expect(
+        s.agenda.confirmarProposta(ctxDe(conv), forma, propostaId),
+      ).rejects.toMatchObject(perdida);
+      await expect(
+        s.agenda.proporCancelamento(ctxDe(conv), forma, propostaId, 3),
+      ).rejects.toMatchObject(perdida);
+    }
+    // Vez solta (`soltarVez`): a conversa fica sem turno.
+    expect(await s.conversas.soltarVez(vez)).toBe(true);
+    await expect(s.agenda.confirmarProposta(ctxDe(conv), vez, propostaId)).rejects.toMatchObject(
+      perdida,
+    );
+    expect(await contar(a, m.empresa, "agendamentos")).toBe(0);
+    expect(await contar(a, m.empresa, "clientes")).toBe(0);
+    expect((await propostasDe(a, m.empresa)).map((p) => p.estado)).toEqual(["aberta"]);
+  });
+
+  it("a conversa chama o dono entre propor e confirmar: confirmar recusa e nada é gravado (R8)", async () => {
+    const m = await mundoSecretaria(a);
+    const conv = await conversaDe(m, 1);
+    const { propostaId } = await proporOk(s, m, conv, diaDeHoje(5), "10:00");
+    await chamarDonoDe(m, conv.id);
+    expect((await s.conversas.lerConversa(m.empresa, conv.id))?.estado).toBe("precisa_do_dono");
+    await expect(
+      s.agenda.confirmarProposta(ctxDe(conv), await vezDe(s, conv), propostaId),
+    ).rejects.toMatchObject(perdida);
+    expect(await contar(a, m.empresa, "agendamentos")).toBe(0);
+    expect(await contar(a, m.empresa, "clientes")).toBe(0);
+    expect((await propostasDe(a, m.empresa)).map((p) => p.estado)).toEqual(["aberta"]);
+    // O dono libera e a mesma vez volta a valer.
+    expect(await s.conversas.liberarConversa(m.empresa, conv.id, a.ator)).toBe(true);
+    expect(
+      await s.agenda.confirmarProposta(ctxDe(conv), await vezDe(s, conv), propostaId),
+    ).toMatchObject({ ok: true });
+  });
+
+  it("entrada inválida segue dado_invalido sem exigir a vez (nada é gravado de um jeito ou de outro)", async () => {
+    const m = await mundoSecretaria(a);
+    const conv = await conversaDe(m, 1);
+    const vez = await vezDe(s, conv);
+    await envelhecerVez(a, m.empresa, conv.id, 4);
+    expect(await s.agenda.proporCancelamento(ctxDe(conv), vez, "ruim", 1)).toEqual({
+      ok: false,
+      motivo: "dado_invalido",
+    });
+    expect(await s.agenda.confirmarProposta(ctxDe(conv), vez, "ruim")).toEqual({
+      ok: false,
+      motivo: "nao_encontrada",
+    });
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// Empresa inativa e contexto forjado nas leituras
+// ---------------------------------------------------------------------------------------------
+
+describe("S13. empresa inativa: a secretária não lista nem grava nada na agenda", () => {
+  it("propor recusa, confirmar vira 'indisponivel' sem agendamento nem cliente novo, e as listas vêm vazias", async () => {
+    const m = await mundoSecretaria(a);
+    const antiga = await conversaDe(m, 1);
+    const nova = await conversaDe(m, 2);
+    const feito = await marcarPelaSecretaria(s, m, antiga, diaDeHoje(5), "10:00");
+    const { propostaId } = await proporOk(s, m, nova, diaDeHoje(6), "10:00", { nome: "Joana" });
+    const abertaAntiga = await proporOk(s, m, antiga, diaDeHoje(7), "10:00", { seq: 2 });
+    expect(await s.agenda.servicosDaSecretaria(ctxDe(nova))).not.toEqual([]);
+    expect(await s.agenda.horariosDaSecretaria(ctxDe(nova), m.servico, diaDeHoje(3))).not.toEqual(
+      [],
+    );
+    await comoDonoAtor(a.dono, m.empresa, a.ator, (c) =>
+      c.query("UPDATE public.empresas SET ativo = false WHERE id = $1", [m.empresa]),
+    );
+    const invalido = { ok: false, motivo: "dado_invalido" } as const;
+    expect(await propor(s, m, nova, diaDeHoje(6), "11:00", { seq: 3 })).toEqual(invalido);
+    expect(
+      await s.agenda.proporCancelamento(ctxDe(antiga), await vezDe(s, antiga), feito, 3),
+    ).toEqual(invalido);
+    expect(
+      await s.agenda.proporRemarcacao(
+        ctxDe(antiga),
+        await vezDe(s, antiga),
+        feito,
+        { inicio: sp(diaDeHoje(8), "10:00") },
+        3,
+      ),
+    ).toEqual(invalido);
+    expect(await s.agenda.servicosDaSecretaria(ctxDe(nova))).toEqual([]);
+    expect(await s.agenda.horariosDaSecretaria(ctxDe(nova), m.servico, diaDeHoje(3))).toEqual([]);
+    // Confirmar: a proposta de uma cliente que ainda nem tem cadastro e a de remarcar/marcar da outra.
+    expect(await s.agenda.confirmarProposta(ctxDe(nova), await vezDe(s, nova), propostaId)).toEqual(
+      {
+        ok: false,
+        motivo: "indisponivel",
+      },
+    );
+    expect(
+      await s.agenda.confirmarProposta(
+        ctxDe(antiga),
+        await vezDe(s, antiga),
+        abertaAntiga.propostaId,
+      ),
+    ).toEqual({ ok: false, motivo: "indisponivel" });
+    expect(await contar(a, m.empresa, "agendamentos")).toBe(1);
+    expect(await contar(a, m.empresa, "clientes")).toBe(1);
+    expect(await clientePorTelefone(m.empresa, telefoneReal(2))).toBeNull();
+    const estados = new Map((await propostasDe(a, m.empresa)).map((p) => [p.id, p.estado]));
+    expect(estados.get(propostaId)).toBe("indisponivel");
+    expect(estados.get(abertaAntiga.propostaId)).toBe("indisponivel");
+    expect((await s.conversas.lerConversa(m.empresa, nova.id))?.clienteId).toBeNull();
+  });
+});
+
+describe("S14. leituras com contexto forjado: a conversa tem de valer, como nas gravações", () => {
+  it("conversa de outra empresa, inexistente, com outro telefone, fechada ou que chamou o dono: lista vazia", async () => {
+    const A = await mundoSecretaria(a, { nome: "A" });
+    const B = await mundoSecretaria(a, { nome: "B" });
+    const dona = await conversaDe(A, 1);
+    const ctx = ctxDe(dona);
+    expect((await s.agenda.servicosDaSecretaria(ctx)).length).toBeGreaterThan(0);
+    expect(
+      (await s.agenda.horariosDaSecretaria(ctx, A.servico, diaDeHoje(3))).length,
+    ).toBeGreaterThan(0);
+    const forjados: ContextoConversa[] = [
+      { ...ctx, empresaId: B.empresa }, // a conversa é da empresa A
+      { ...ctx, conversaId: "0198d3a0-0000-7000-8000-00000000abcd" },
+      { ...ctx, conversaId: "ruim" },
+      { ...ctx, telefoneIndice: Buffer.alloc(32, 7) },
+      { ...ctx, telefoneIndice: Buffer.alloc(5) },
+    ];
+    for (const f of forjados) {
+      expect(await s.agenda.servicosDaSecretaria(f)).toEqual([]);
+      expect(await s.agenda.horariosDaSecretaria(f, B.servico, diaDeHoje(3))).toEqual([]);
+      expect(await s.agenda.horariosDaSecretaria(f, A.servico, diaDeHoje(3))).toEqual([]);
+    }
+    // Janela de 24 horas vencida e conversa que chamou o dono: a lista também some (como a gravação).
+    const velha = await conversaDe(A, 2);
+    await deslocarJanela(a, A.empresa, velha.id, 25);
+    expect(await s.agenda.servicosDaSecretaria(ctxDe(velha))).toEqual([]);
+    expect(await s.agenda.horariosDaSecretaria(ctxDe(velha), A.servico, diaDeHoje(3))).toEqual([]);
+    const chamada = await conversaDe(A, 3);
+    await chamarDonoDe(A, chamada.id);
+    expect(await s.agenda.servicosDaSecretaria(ctxDe(chamada))).toEqual([]);
+    expect(await s.agenda.horariosDaSecretaria(ctxDe(chamada), A.servico, diaDeHoje(3))).toEqual(
+      [],
+    );
+  });
+});

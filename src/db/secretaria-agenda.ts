@@ -13,6 +13,7 @@ import {
   LIMITE_FUTUROS_SECRETARIA_POR_TELEFONE,
   MAX_HORARIOS_POR_CHAMADA,
   type TipoProposta,
+  VEZ_VALIDADE_MINUTOS,
 } from "../dominio/secretaria.ts";
 import { lerUuid } from "../dominio/uuid.ts";
 import { type CifradorEmpresa, type Cofre, obterCofre } from "./chaves.ts";
@@ -50,24 +51,48 @@ export type { ContextoConversa } from "../dominio/secretaria.ts";
  * Nenhuma função recebe empresa, telefone ou cliente "vindos do modelo": tudo vem do
  * `ContextoConversa`, montado pelo backend a partir da conversa. E o banco manda: a conversa tem de
  * existir na empresa, com o mesmo índice de telefone, aberta (janela de 24 h) e `ativa` (R8); o
- * cliente é sempre o do telefone da conversa, achado pelo índice cego (o `clienteId` do contexto é
- * só dica e nunca é usado). Toda gravação usa `comEmpresa(..., { atorId: ATOR_SECRETARIA })`, com o
- * cofre obtido ANTES (regra de `chaves.ts`).
+ * cliente é sempre o do telefone da conversa, achado pelo índice cego (o `clienteId` de
+ * `ContextoConversa` é IGNORADO aqui: campo herdado, nunca lido nem confiado). Toda gravação usa
+ * `comEmpresa(..., { atorId: ATOR_SECRETARIA })`, com o cofre obtido ANTES (regra de `chaves.ts`).
  *
- * Ordem fixa das travas da confirmação: proposta (FOR UPDATE), empresa (FOR SHARE), cliente (achar
- * ou criar), trava consultiva do cliente (a MESMA classe do link, para link e secretária se
- * enfileirarem no mesmo cliente), profissional (FOR UPDATE), linha do agendamento alvo. O painel
- * não toma a trava do cliente e o link e a secretária a tomam sempre antes do profissional: sem ciclo.
+ * A VEZ do turno (a mesma de `secretaria-conversas.ts`) protege toda gravação da agenda: propor
+ * (marcar, remarcar, cancelar) e confirmar recebem a `VezDoTurno` e, como PRIMEIRA coisa dentro da
+ * transação, conferem na linha da conversa que o `turno_id` ainda é o dela, que a vez não passou de
+ * 3 minutos (relógio do banco) e que a conversa continua `ativa` (fecha a corrida com
+ * `chamarDono`, R8). Sem isso: `ErroSecretariaAgenda("vez_perdida")` e nada é gravado.
+ *
+ * Ordem fixa das travas: CONVERSA (`FOR NO KEY UPDATE`, a mesma de `comVez`: ela conflita com o
+ * `UPDATE` do estado em `chamarDono`, o que serializa as duas, e não conflita com o `FOR KEY SHARE`
+ * das chaves estrangeiras nem bloqueia a leitura; um `FOR KEY SHARE` NÃO serviria, porque não
+ * conflita com esse `UPDATE`), proposta (FOR UPDATE), empresa (FOR SHARE), cliente (achar ou
+ * criar), trava consultiva do cliente (a MESMA classe do link, para link e secretária se
+ * enfileirarem no mesmo cliente), profissional (FOR UPDATE), linha do agendamento alvo. A conversa
+ * vem sempre primeiro (como em `comVez`) e ninguém a pega depois de empresa, cliente, profissional
+ * ou agendamento: o painel não toma a trava do cliente nem toca na conversa, e o link e a secretária
+ * tomam a trava do cliente sempre antes do profissional: sem ciclo.
  */
 
 /** Erro inesperado da agenda da secretária: o código é fixo; a causa (sem texto) fica em `cause`. */
 export class ErroSecretariaAgenda extends Error {
-  readonly codigo: "erro_interno" | "dado_ilegivel";
-  constructor(codigo: "erro_interno" | "dado_ilegivel", opcoes?: { cause?: unknown }) {
+  readonly codigo: "erro_interno" | "dado_ilegivel" | "vez_perdida";
+  constructor(
+    codigo: "erro_interno" | "dado_ilegivel" | "vez_perdida",
+    opcoes?: { cause?: unknown },
+  ) {
     super(codigo, opcoes);
     this.name = "ErroSecretariaAgenda";
     this.codigo = codigo;
   }
+}
+
+/**
+ * A vez do turno (mesma forma de `Vez` em `secretaria-conversas.ts`, que este módulo não importa:
+ * fronteira SF1). `Vez` é atribuível a ela.
+ */
+export interface VezDoTurno {
+  readonly empresaId: EmpresaId;
+  readonly conversaId: string;
+  readonly turnoId: string;
 }
 
 /** Classe da trava consultiva "cliente": a mesma de `link-marcacao.ts` (7301). */
@@ -168,12 +193,17 @@ export interface PropostaAberta {
 }
 
 export interface SecretariaAgenda {
-  /** Serviços ativos da empresa, com duração, preço (só se `informar_precos`) e profissionais ativos. */
+  /**
+   * Serviços ativos da empresa, com duração, preço (só se `informar_precos`) e profissionais
+   * ativos. Contexto que não vale (conversa de outra empresa, inexistente, fechada ou chamada ao
+   * dono) ou empresa inativa: lista vazia.
+   */
   servicosDaSecretaria(ctx: ContextoConversa): Promise<ServicoDaSecretaria[]>;
   /**
    * Horários LIVRES do dia (no máximo 40, por início): para cada profissional ativo que faz o
    * serviço (ou só o pedido), a grade do link público com só os `livre`. Dia fora da janela
-   * (de hoje a hoje + 59 dias) ou dado inválido: lista vazia.
+   * (de hoje a hoje + 59 dias), dado inválido, contexto que não vale ou empresa inativa: lista
+   * vazia.
    */
   horariosDaSecretaria(
     ctx: ContextoConversa,
@@ -186,9 +216,13 @@ export interface SecretariaAgenda {
    * proposta aberta anterior. Confere serviço do profissional, horário livre (R3) e o limite de 4
    * futuros da secretária (pré-checagem; a confirmação confere de novo sob trava).
    * `seqCliente`: a última mensagem do cliente agora (base do "sim na mensagem seguinte").
+   * Toda proposta e a confirmação exigem a `vez` do turno (veja o topo do arquivo); sem ela (trocada,
+   * vencida, de outra conversa ou conversa que já chamou o dono) lançam
+   * `ErroSecretariaAgenda("vez_perdida")` e não gravam nada.
    */
   proporMarcacao(
     ctx: ContextoConversa,
+    vez: VezDoTurno,
     dados: DadosProposta,
     seqCliente: number,
   ): Promise<ResultadoProposta>;
@@ -199,6 +233,7 @@ export interface SecretariaAgenda {
    */
   proporRemarcacao(
     ctx: ContextoConversa,
+    vez: VezDoTurno,
     agendamentoId: string,
     destino: DestinoProposta,
     seqCliente: number,
@@ -206,6 +241,7 @@ export interface SecretariaAgenda {
   /** Proposta de cancelar: as mesmas regras de dono e prazo. */
   proporCancelamento(
     ctx: ContextoConversa,
+    vez: VezDoTurno,
     agendamentoId: string,
     seqCliente: number,
   ): Promise<ResultadoPropostaAlteracao>;
@@ -213,9 +249,14 @@ export interface SecretariaAgenda {
    * Executa a proposta aberta (marcar, remarcar ou cancelar) com as travas, a conferência de R1 e
    * R3 e o limite de 4. Idempotente: confirmar de novo devolve o mesmo resultado (`repetido`). O
    * "sim" do cliente (R5) é conferido ANTES, no laço; aqui se confere o que depende do banco:
-   * proposta aberta, da conversa e não vencida (relógio do banco).
+   * proposta aberta, da conversa e não vencida (relógio do banco), e a vez do turno (a conversa
+   * que virou `precisa_do_dono` depois de propor não confirma mais: R8).
    */
-  confirmarProposta(ctx: ContextoConversa, propostaId: string): Promise<ResultadoConfirmacao>;
+  confirmarProposta(
+    ctx: ContextoConversa,
+    vez: VezDoTurno,
+    propostaId: string,
+  ): Promise<ResultadoConfirmacao>;
   /** Futuros confirmados do cliente do telefone da conversa (achado pelo índice cego). */
   agendamentosDoCliente(ctx: ContextoConversa): Promise<AgendamentoDoCliente[]>;
   /** A proposta aberta da conversa, se houver. */
@@ -292,6 +333,35 @@ interface QuandoLocal {
 
 const rotuloQuando = (q: QuandoLocal): string => `${DIAS_SEMANA[q.dow] ?? ""} ${q.dm} às ${q.hm}`;
 
+/** A vez é desta conversa e tem forma de vez? (O banco decide se ainda vale: `travarVez`.) */
+function vezCombina(ctx: ContextoConversa, vez: VezDoTurno): boolean {
+  return (
+    vez.empresaId === ctx.empresaId &&
+    vez.conversaId === ctx.conversaId &&
+    lerUuid(vez.turnoId) !== null
+  );
+}
+
+/**
+ * PRIMEIRA coisa de toda gravação da agenda: a vez do turno vale (é o `turno_id` da conversa, tem
+ * menos de 3 minutos no relógio do banco) e a conversa está `ativa` (R8). Trava a linha da conversa
+ * com `FOR NO KEY UPDATE`, a mesma de `comVez`: serializa com `chamarDono` e com as demais
+ * gravações do turno e fica até o fim da transação. Sem a vez: `vez_perdida`, nada gravado.
+ */
+async function travarVez(tx: Transacao, vez: VezDoTurno): Promise<void> {
+  const { rowCount } = await tx.query(
+    `SELECT 1 FROM public.conversas
+      WHERE empresa_id = $1 AND id = $2 AND turno_id = $3
+        AND turno_desde > clock_timestamp() - make_interval(mins => $4::int)
+        AND estado = 'ativa'
+        FOR NO KEY UPDATE`,
+    [vez.empresaId, vez.conversaId, vez.turnoId, VEZ_VALIDADE_MINUTOS],
+  );
+  if (!rowCount) {
+    throw new ErroSecretariaAgenda("vez_perdida");
+  }
+}
+
 async function travarEmpresaAtiva(tx: Transacao, empresaId: EmpresaId): Promise<boolean> {
   const { rowCount } = await tx.query(
     "SELECT 1 FROM public.empresas WHERE id = $1 AND ativo FOR SHARE",
@@ -330,6 +400,17 @@ async function conversaValida(
     [ctx.empresaId, ctx.telefoneIndice],
   );
   return { clienteId: achados[0]?.id ?? conversa.cliente_id };
+}
+
+/**
+ * Pré-condição das LEITURAS (serviços e horários): empresa ativa e a mesma conversa que as
+ * gravações exigem (`conversaValida`). Leitura simples, sem trava: não há gravação a proteger.
+ */
+async function leituraValida(tx: Transacao, ctx: ContextoConversa): Promise<boolean> {
+  const { rowCount } = await tx.query("SELECT 1 FROM public.empresas WHERE id = $1 AND ativo", [
+    ctx.empresaId,
+  ]);
+  return (rowCount ?? 0) > 0 && (await conversaValida(tx, ctx)) !== null;
 }
 
 /** Quantos futuros confirmados de origem "secretaria" o cliente já tem. */
@@ -559,6 +640,7 @@ export function criarSecretariaAgenda({
   /** A proposta de remarcar ou cancelar: o agendamento alvo é do cliente da conversa. */
   async function proporAlteracao(
     ctx: ContextoConversa,
+    vez: VezDoTurno,
     agendamentoIdBruto: string,
     destino: DestinoProposta | null,
     seqCliente: number,
@@ -577,9 +659,13 @@ export function criarSecretariaAgenda({
     ) {
       return { ok: false, motivo: "dado_invalido" };
     }
+    if (!vezCombina(ctx, vez)) {
+      throw new ErroSecretariaAgenda("vez_perdida");
+    }
     return naSecretaria(
       ctx.empresaId,
       async (tx): Promise<ResultadoPropostaAlteracao> => {
+        await travarVez(tx, vez);
         if (!(await travarEmpresaAtiva(tx, ctx.empresaId))) {
           return { ok: false, motivo: "dado_invalido" };
         }
@@ -654,9 +740,15 @@ export function criarSecretariaAgenda({
 
   return {
     async servicosDaSecretaria(ctx) {
+      if (!contextoSao(ctx)) {
+        return [];
+      }
       return naSecretaria(
         ctx.empresaId,
         async (tx) => {
+          if (!(await leituraValida(tx, ctx))) {
+            return [];
+          }
           const { rows } = await tx.query<{
             servico_id: string;
             servico_nome: string;
@@ -714,12 +806,15 @@ export function criarSecretariaAgenda({
       const dia = lerDia(diaBruto);
       const profissionalId =
         profissionalIdBruto === undefined ? undefined : lerUuid(profissionalIdBruto);
-      if (servicoId === null || dia === null || profissionalId === null) {
+      if (servicoId === null || dia === null || profissionalId === null || !contextoSao(ctx)) {
         return [];
       }
       const profissionais = await naSecretaria(
         ctx.empresaId,
         async (tx) => {
+          if (!(await leituraValida(tx, ctx))) {
+            return [];
+          }
           const { rows } = await tx.query<{ id: string; nome: string }>(
             `SELECT p.id, p.nome
                FROM public.servicos s
@@ -764,7 +859,7 @@ export function criarSecretariaAgenda({
       return livres.slice(0, MAX_HORARIOS_POR_CHAMADA);
     },
 
-    async proporMarcacao(ctx, dados, seqCliente) {
+    async proporMarcacao(ctx, vez, dados, seqCliente) {
       const servicoId = lerUuid(dados.servicoId);
       const profissionalId = lerUuid(dados.profissionalId);
       const nome = lerTextoObrigatorio(dados.nomeCliente, CLIENTE_NOME_MAX);
@@ -778,6 +873,9 @@ export function criarSecretariaAgenda({
         !seqValido(seqCliente)
       ) {
         return { ok: false, motivo: "dado_invalido" };
+      }
+      if (!vezCombina(ctx, vez)) {
+        throw new ErroSecretariaAgenda("vez_perdida");
       }
       const inicio = dados.inicio;
 
@@ -796,6 +894,7 @@ export function criarSecretariaAgenda({
       return naSecretaria(
         ctx.empresaId,
         async (tx): Promise<ResultadoProposta> => {
+          await travarVez(tx, vez);
           if (!(await travarEmpresaAtiva(tx, ctx.empresaId))) {
             return { ok: false, motivo: "dado_invalido" };
           }
@@ -845,18 +944,21 @@ export function criarSecretariaAgenda({
       );
     },
 
-    proporRemarcacao(ctx, agendamentoId, destino, seqCliente) {
-      return proporAlteracao(ctx, agendamentoId, destino, seqCliente);
+    proporRemarcacao(ctx, vez, agendamentoId, destino, seqCliente) {
+      return proporAlteracao(ctx, vez, agendamentoId, destino, seqCliente);
     },
 
-    proporCancelamento(ctx, agendamentoId, seqCliente) {
-      return proporAlteracao(ctx, agendamentoId, null, seqCliente);
+    proporCancelamento(ctx, vez, agendamentoId, seqCliente) {
+      return proporAlteracao(ctx, vez, agendamentoId, null, seqCliente);
     },
 
-    async confirmarProposta(ctx, propostaIdBruto) {
+    async confirmarProposta(ctx, vez, propostaIdBruto) {
       const propostaId = lerUuid(propostaIdBruto);
       if (propostaId === null || !contextoSao(ctx)) {
         return { ok: false, motivo: "nao_encontrada" };
+      }
+      if (!vezCombina(ctx, vez)) {
+        throw new ErroSecretariaAgenda("vez_perdida");
       }
       const cifrador = await cifradorDaEmpresa(ctx.empresaId);
       if (cifrador === null) {
@@ -910,6 +1012,10 @@ export function criarSecretariaAgenda({
       return naSecretaria(
         ctx.empresaId,
         async (tx): Promise<ResultadoConfirmacao> => {
+          // 0. A vez do turno (e a conversa `ativa`), com a linha da conversa travada: antes de
+          // tudo, para a proposta e a agenda nunca mudarem sem ela.
+          await travarVez(tx, vez);
+
           // 1. A proposta, travada.
           const { rows } = await tx.query<{
             id: string;
@@ -967,7 +1073,8 @@ export function criarSecretariaAgenda({
             return { ok: false, motivo };
           };
 
-          // 2. Travas, nesta ordem: empresa, cliente, trava do cliente, profissional, alvo.
+          // 2. Travas, nesta ordem (depois da conversa e da proposta): empresa, cliente, trava do
+          // cliente, profissional, alvo.
           if (!(await travarEmpresaAtiva(tx, ctx.empresaId))) {
             return recusar("indisponivel");
           }
@@ -1332,27 +1439,29 @@ export const horariosDaSecretaria: SecretariaAgenda["horariosDaSecretaria"] = (
 ) => padrao().horariosDaSecretaria(ctx, servicoId, dia, profissionalId);
 
 /** Propõe marcar, com o cofre e o pool da aplicação. */
-export const proporMarcacao: SecretariaAgenda["proporMarcacao"] = (ctx, dados, seqCliente) =>
-  padrao().proporMarcacao(ctx, dados, seqCliente);
+export const proporMarcacao: SecretariaAgenda["proporMarcacao"] = (ctx, vez, dados, seqCliente) =>
+  padrao().proporMarcacao(ctx, vez, dados, seqCliente);
 
 /** Propõe remarcar, com o pool da aplicação. */
 export const proporRemarcacao: SecretariaAgenda["proporRemarcacao"] = (
   ctx,
+  vez,
   agendamentoId,
   destino,
   seqCliente,
-) => padrao().proporRemarcacao(ctx, agendamentoId, destino, seqCliente);
+) => padrao().proporRemarcacao(ctx, vez, agendamentoId, destino, seqCliente);
 
 /** Propõe cancelar, com o pool da aplicação. */
 export const proporCancelamento: SecretariaAgenda["proporCancelamento"] = (
   ctx,
+  vez,
   agendamentoId,
   seqCliente,
-) => padrao().proporCancelamento(ctx, agendamentoId, seqCliente);
+) => padrao().proporCancelamento(ctx, vez, agendamentoId, seqCliente);
 
 /** Confirma a proposta aberta, com o cofre e o pool da aplicação. */
-export const confirmarProposta: SecretariaAgenda["confirmarProposta"] = (ctx, propostaId) =>
-  padrao().confirmarProposta(ctx, propostaId);
+export const confirmarProposta: SecretariaAgenda["confirmarProposta"] = (ctx, vez, propostaId) =>
+  padrao().confirmarProposta(ctx, vez, propostaId);
 
 /** Futuros do cliente da conversa, com o pool da aplicação. */
 export const agendamentosDoCliente: SecretariaAgenda["agendamentosDoCliente"] = (ctx) =>

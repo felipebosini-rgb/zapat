@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { cancelar, marcar } from "../src/db/agenda.ts";
+import type { Conversa } from "../src/db/secretaria-conversas.ts";
 import {
   type Ambiente,
   abrirAmbiente,
@@ -19,6 +20,7 @@ import {
 import {
   abrirConversa,
   avisosDe,
+  confirmar,
   contar,
   ctxDe,
   definirCota,
@@ -31,6 +33,7 @@ import {
   type Secretaria,
   secretariaDe,
   telefoneReal,
+  vezDe,
 } from "./ajudantes/secretaria.ts";
 
 // As funções de src/db que usam o pool padrão (grade do dia, cancelar e marcar do painel) leem o
@@ -73,9 +76,7 @@ describe("S6. dez confirmações simultâneas do mesmo horário: exatamente uma 
     const dia = diaDeHoje(3);
     const itens = await propostasNoMesmoHorario(10, dia, "10:00");
     expect(await contar(a, m.empresa, "agendamentos")).toBe(0);
-    const rs = await Promise.all(
-      itens.map((i) => s.agenda.confirmarProposta(ctxDe(i.conversa), i.propostaId)),
-    );
+    const rs = await Promise.all(itens.map((i) => confirmar(s, i.conversa, i.propostaId)));
     expect(rs.filter((r) => r.ok)).toHaveLength(1);
     const perdedores = rs.filter((r) => !r.ok);
     expect(perdedores).toHaveLength(9);
@@ -94,7 +95,7 @@ describe("S6. dez confirmações simultâneas do mesmo horário: exatamente uma 
     const itens = await propostasNoMesmoHorario(4, dia, "10:00");
     const link = linkDe(a);
     const [rsSec, rsLink] = await Promise.all([
-      Promise.all(itens.map((i) => s.agenda.confirmarProposta(ctxDe(i.conversa), i.propostaId))),
+      Promise.all(itens.map((i) => confirmar(s, i.conversa, i.propostaId))),
       Promise.all(
         [11, 12, 13, 14].map((n) =>
           link.marcarPeloLink(
@@ -125,7 +126,7 @@ describe("S6. dez confirmações simultâneas do mesmo horário: exatamente uma 
     const dia = diaDeHoje(3);
     const itens = await propostasNoMesmoHorario(4, dia, "11:00");
     const [rsSec, rsPainel] = await Promise.all([
-      Promise.all(itens.map((i) => s.agenda.confirmarProposta(ctxDe(i.conversa), i.propostaId))),
+      Promise.all(itens.map((i) => confirmar(s, i.conversa, i.propostaId))),
       Promise.all(
         [1, 2, 3, 4].map((n) =>
           marcar(m.empresa, a.ator, {
@@ -149,7 +150,7 @@ describe("S6. dez confirmações simultâneas do mesmo horário: exatamente uma 
     const conversa = await conversaDe(1);
     const { propostaId } = await proporOk(s, m, conversa, diaDeHoje(3), "10:00");
     const rs = await Promise.all(
-      Array.from({ length: 5 }, () => s.agenda.confirmarProposta(ctxDe(conversa), propostaId)),
+      Array.from({ length: 5 }, () => confirmar(s, conversa, propostaId)),
     );
     expect(rs.every((r) => r.ok)).toBe(true);
     expect(rs.filter((r) => r.ok && !r.repetido)).toHaveLength(1);
@@ -162,12 +163,12 @@ describe("S6. dez confirmações simultâneas do mesmo horário: exatamente uma 
   it("confirmar o cancelamento contra o painel cancelando o mesmo agendamento: um deles cancela, o outro vê 'já alterado'", async () => {
     const conversa = await conversaDe(1);
     const id = await marcarPelaSecretaria(s, m, conversa, diaDeHoje(5), "10:00");
-    const p = await s.agenda.proporCancelamento(ctxDe(conversa), id, 2);
+    const p = await s.agenda.proporCancelamento(ctxDe(conversa), await vezDe(s, conversa), id, 2);
     if (!p.ok) {
       throw new Error("sem proposta");
     }
     const [doBot, doPainel] = await Promise.all([
-      s.agenda.confirmarProposta(ctxDe(conversa), p.propostaId),
+      confirmar(s, conversa, p.propostaId),
       cancelar(m.empresa, a.ator, id),
     ]);
     expect((await agendamentosDe(a, m.empresa)).map((l) => l.status)).toEqual(["cancelado"]);
@@ -186,6 +187,7 @@ describe("S6. dez confirmações simultâneas do mesmo horário: exatamente uma 
     const id = await marcarPelaSecretaria(s, m, conversa, diaDeHoje(5), "10:00");
     const p = await s.agenda.proporRemarcacao(
       ctxDe(conversa),
+      await vezDe(s, conversa),
       id,
       { inicio: sp(diaDeHoje(6), "15:00") },
       2,
@@ -194,7 +196,7 @@ describe("S6. dez confirmações simultâneas do mesmo horário: exatamente uma 
       throw new Error("sem proposta");
     }
     const [doBot, doPainel] = await Promise.all([
-      s.agenda.confirmarProposta(ctxDe(conversa), p.propostaId),
+      confirmar(s, conversa, p.propostaId),
       marcar(m.empresa, a.ator, {
         profissionalId: m.profissional,
         servicoId: m.servico,
@@ -236,9 +238,7 @@ describe("S7. limite de 4 futuros por telefone, mesmo com confirmações simult�
       const { propostaId } = await proporOk(s, m, conversa, diaDeHoje(3 + i), "10:00");
       itens.push({ conversa, propostaId });
     }
-    const rs = await Promise.all(
-      itens.map((i) => s.agenda.confirmarProposta(ctxDe(i.conversa), i.propostaId)),
-    );
+    const rs = await Promise.all(itens.map((i) => confirmar(s, i.conversa, i.propostaId)));
     expect(rs.filter((r) => r.ok)).toHaveLength(4);
     for (const r of rs.filter((x) => !x.ok)) {
       expect(r).toEqual({ ok: false, motivo: "limite_agendamentos" });
@@ -385,5 +385,45 @@ describe("S12/S13. conversas e mensagens simultâneas", () => {
     expect(custo?.chamadas).toHaveLength(12);
     expect(custo?.custoNanoUsd).toBe(12_012n);
     expect(custo?.custoMicrocentavos).toBe(12n * 551n);
+  });
+});
+
+describe("S6b. chamar o dono e confirmar ao mesmo tempo (R8): sem impasse e sem agenda gravada depois do chamado", () => {
+  it("em 6 conversas, cada confirmação ou grava antes do chamado ou recusa com vez_perdida; a conversa termina sempre chamada", async () => {
+    const dia = diaDeHoje(3);
+    const itens: Array<{ conversa: Conversa; propostaId: string; hora: string }> = [];
+    for (let i = 1; i <= 6; i++) {
+      const conversa = await conversaDe(i);
+      const hora = ["09:00", "10:00", "11:00", "14:00", "15:00", "16:00"][i - 1] ?? "09:00";
+      const { propostaId } = await proporOk(s, m, conversa, dia, hora, { nome: `Pessoa ${i}` });
+      itens.push({ conversa, propostaId, hora });
+    }
+    const [confirmacoes] = await Promise.all([
+      Promise.all(
+        itens.map((i) =>
+          confirmar(s, i.conversa, i.propostaId).then(
+            (r) => (r.ok ? "gravou" : `recusou:${r.motivo}`),
+            (e: unknown) => (e as { codigo?: string }).codigo ?? "erro",
+          ),
+        ),
+      ),
+      Promise.all(
+        itens.map(async (i) =>
+          s.conversas.chamarDono(await vezDe(s, i.conversa), { motivo: "outro" }),
+        ),
+      ),
+    ]);
+    // Nenhum impasse nem erro inesperado: cada confirmação gravou ou perdeu a vez.
+    for (const r of confirmacoes) {
+      expect(["gravou", "vez_perdida"]).toContain(r);
+    }
+    const gravadas = confirmacoes.filter((r) => r === "gravou").length;
+    expect(await contar(a, m.empresa, "agendamentos")).toBe(gravadas);
+    expect(await contar(a, m.empresa, "conversas", "estado = 'precisa_do_dono'")).toBe(6);
+    // Quem perdeu a vez não deixou agendamento, cliente nem proposta confirmada.
+    expect(await contar(a, m.empresa, "clientes")).toBe(gravadas);
+    expect(await contar(a, m.empresa, "propostas_agendamento", "estado = 'confirmada'")).toBe(
+      gravadas,
+    );
   });
 });

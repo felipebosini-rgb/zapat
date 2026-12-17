@@ -13,6 +13,7 @@ import {
   criarSecretariaConversas,
   type EntradaConversa,
   type SecretariaConversas,
+  type Vez,
 } from "../../src/db/secretaria-conversas.ts";
 import { ATOR_SECRETARIA } from "../../src/dominio/atores.ts";
 import type { ContaId } from "../../src/dominio/conta-id.ts";
@@ -92,6 +93,42 @@ export async function abrirConversa(
 
 export const ctxDe = (c: Conversa): ContextoConversa => contextoDe(c);
 
+const vezes = new Map<string, Promise<Vez>>();
+
+/**
+ * A vez do turno da conversa, pega uma vez e guardada (os ids das conversas são únicos entre os
+ * testes; chamadas simultâneas dividem a mesma): as gravações da agenda exigem a vez. Falha se
+ * outro já a tem e ela não foi guardada; nesse caso, use `guardarVez`.
+ */
+export function vezDe(
+  s: Secretaria,
+  c: { readonly id: string; readonly empresaId: EmpresaId },
+): Promise<Vez> {
+  const guardada = vezes.get(c.id);
+  if (guardada !== undefined) {
+    return guardada;
+  }
+  const nova = s.conversas.pegarVez(c.empresaId, c.id).then((vez) => {
+    if (vez === null) {
+      throw new Error("a vez da conversa já está com outro: guarde-a com guardarVez");
+    }
+    return vez;
+  });
+  vezes.set(c.id, nova);
+  nova.catch(() => vezes.delete(c.id));
+  return nova;
+}
+
+/** Guarda a vez que o teste pegou por conta própria, para `vezDe` devolvê-la. */
+export function guardarVez(vez: Vez): void {
+  vezes.set(vez.conversaId, Promise.resolve(vez));
+}
+
+/** Esquece a vez guardada (depois de soltá-la ou de trocá-la). */
+export function esquecerVez(conversaId: string): void {
+  vezes.delete(conversaId);
+}
+
 export interface OpcoesProposta {
   readonly nome?: string;
   readonly seq?: number;
@@ -100,7 +137,7 @@ export interface OpcoesProposta {
 }
 
 /** Propõe marcar `dia` `hora` (São Paulo) pela agenda da secretária. */
-export function propor(
+export async function propor(
   s: Secretaria,
   m: MundoLink,
   c: Conversa,
@@ -110,6 +147,7 @@ export function propor(
 ): Promise<ResultadoProposta> {
   return s.agenda.proporMarcacao(
     ctxDe(c),
+    await vezDe(s, c),
     {
       servicoId: o.servico ?? m.servico,
       profissionalId: o.profissional ?? m.profissional,
@@ -136,6 +174,15 @@ export async function proporOk(
   return { propostaId: r.propostaId, resumo: r.resumo };
 }
 
+/** Confirma a proposta com a vez da conversa. */
+export async function confirmar(
+  s: Secretaria,
+  c: Conversa,
+  propostaId: string,
+): Promise<ResultadoConfirmacao> {
+  return s.agenda.confirmarProposta(ctxDe(c), await vezDe(s, c), propostaId);
+}
+
 /** Propõe e confirma; devolve o resultado da confirmação. */
 export async function proporEConfirmar(
   s: Secretaria,
@@ -146,7 +193,7 @@ export async function proporEConfirmar(
   o: OpcoesProposta = {},
 ): Promise<ResultadoConfirmacao> {
   const { propostaId } = await proporOk(s, m, c, dia, hora, o);
-  return s.agenda.confirmarProposta(ctxDe(c), propostaId);
+  return confirmar(s, c, propostaId);
 }
 
 /** Propõe, confirma e devolve o id do agendamento; falha se algo for recusado. */
