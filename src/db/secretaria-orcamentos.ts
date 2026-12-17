@@ -244,6 +244,12 @@ export interface SecretariaOrcamentos {
   ): Promise<ResultadoDesconto>;
   orcamentosDoCliente(ctx: ContextoConversa): Promise<OrcamentoDoCliente[]>;
   /**
+   * A proposta ABERTA desta conversa é uma marcação de serviço "sob orçamento" SEM orçamento aceito
+   * ligado a ela? É a corrida da regra do "sob orçamento": a proposta nasceu sem aceite e o modelo
+   * tenta confirmá-la. `false` se não é, não existe ou o contexto não vale (quem decide aí é a agenda).
+   */
+  propostaSobOrcamentoSemAceite(ctx: ContextoConversa, propostaId: string): Promise<boolean>;
+  /**
    * `aceiteConferido`: o chamador (o verificador do "sim", R5) confirma que a última mensagem do
    * cliente é um "sim" claro depois do envio do valor. Só o aceite exige; recusar não.
    */
@@ -910,6 +916,32 @@ export function criarSecretariaOrcamentos({
               usado: l.usado,
             };
           });
+        },
+        false,
+      );
+    },
+
+    async propostaSobOrcamentoSemAceite(ctx, propostaIdBruto) {
+      const propostaId = lerUuid(propostaIdBruto);
+      if (propostaId === null || !contextoSao(ctx)) {
+        return false;
+      }
+      return naSecretaria(
+        ctx.empresaId,
+        async (tx) => {
+          if ((await leituraValida(tx, ctx)) === null) {
+            return false;
+          }
+          const { rows } = await tx.query<{ sem_aceite: boolean }>(
+            `SELECT true AS sem_aceite
+               FROM public.propostas_agendamento pr
+               JOIN public.servicos sv ON sv.empresa_id = pr.empresa_id AND sv.id = pr.servico_id
+              WHERE pr.empresa_id = $1 AND pr.conversa_id = $2 AND pr.id = $3
+                AND pr.estado = 'aberta' AND pr.tipo = 'marcar'
+                AND sv.tipo_preco = 'sob_orcamento' AND pr.orcamento_id IS NULL`,
+            [ctx.empresaId, ctx.conversaId, propostaId],
+          );
+          return rows.length > 0;
         },
         false,
       );

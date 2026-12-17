@@ -613,6 +613,10 @@ async function executar(
       if (propostaId === null) {
         return recusa("dado_invalido");
       }
+      const semAceite = await exigeAceiteNaConfirmacao(amb, propostaId);
+      if (semAceite !== null) {
+        return semAceite;
+      }
       // R5: com a proposta aberta, o "sim" do cliente é conferido ANTES de ir ao banco. Qualquer
       // outro id (inexistente, vencida, substituída, já confirmada) o banco decide, e nada novo grava.
       const aberta = await agenda.propostaAberta(ctx);
@@ -986,23 +990,34 @@ async function executarOrcamento(
 
 /**
  * Regra "sob orçamento exige aceite" (isolada de propósito, para sair com um commit só se o
- * responsável decidir diferente). Numa conversa de orçamentos ligados, marcar um serviço "sob
- * orçamento" só passa com um orçamento ACEITO, do mesmo telefone e do mesmo serviço, ainda não usado
- * por um agendamento confirmado. O tipo do serviço e o orçamento vêm do banco (nunca do modelo), e
- * qualquer falha de leitura fecha (recusa). "A partir de" e "fixo" não mudam; sem orçamentos ligados,
- * nada muda. Devolve `null` quando pode seguir, ou a recusa pronta.
+ * responsável decidir diferente). Marcar um serviço "sob orçamento" só passa com um orçamento ACEITO,
+ * do mesmo telefone e do mesmo serviço, ainda não usado por um agendamento confirmado. O tipo do
+ * serviço e o orçamento vêm do banco (nunca do modelo) e valem em toda conversa que tem o módulo de
+ * orçamentos, ligada ou não: serviço "sob orçamento" numa conversa sem orçamentos ligados vai ao
+ * responsável (`chamar_dono`). Serviço que não está na lista de regras (leitura vazia ou falha) fecha.
+ * "A partir de" e "fixo" não mudam; sem o módulo no ambiente, nada muda. Devolve `null` quando pode
+ * seguir, ou a recusa pronta.
  */
 async function exigeAceiteParaSobOrcamento(
   amb: AmbienteFerramentas,
   servicoId: string,
 ): Promise<ResultadoFerramenta | null> {
   const orc = amb.orcamentos;
-  if (orc === undefined || !orc.ligados) {
+  if (orc === undefined) {
     return null;
   }
   const regra = (await orc.modulo.regrasDePreco(amb.ctx)).find((r) => r.servicoId === servicoId);
-  if (regra === undefined || regra.tipoPreco !== "sob_orcamento") {
+  if (regra === undefined) {
+    return recusa("servico_nao_encontrado", "Use um id devolvido por ver_servicos.");
+  }
+  if (regra.tipoPreco !== "sob_orcamento") {
     return null;
+  }
+  if (!orc.ligados) {
+    return recusa(
+      "servico_sob_orcamento",
+      "Este serviço é sob orçamento e não dá para marcá-lo por aqui: use chamar_dono (motivo orcamento).",
+    );
   }
   const lista = await orc.modulo.orcamentosDoCliente(amb.ctx);
   const aceito = lista.some((o) => o.servicoId === servicoId && o.estado === "aceito" && !o.usado);
@@ -1012,6 +1027,25 @@ async function exigeAceiteParaSobOrcamento(
   return recusa(
     "precisa_orcamento_aceito",
     "Este serviço é sob orçamento: faça as perguntas e use pedir_orcamento; só marque depois que o cliente aceitar o valor.",
+  );
+}
+
+/**
+ * A mesma regra na hora de confirmar: uma proposta aberta de serviço "sob orçamento" sem orçamento
+ * aceito ligado a ela (nasceu antes da regra, ou o aceite não existia) não vira agendamento. O que a
+ * agenda já confere (o aceite continua vivo, com o mesmo valor) segue com ela.
+ */
+async function exigeAceiteNaConfirmacao(
+  amb: AmbienteFerramentas,
+  propostaId: string,
+): Promise<ResultadoFerramenta | null> {
+  const orc = amb.orcamentos;
+  if (orc === undefined || !(await orc.modulo.propostaSobOrcamentoSemAceite(amb.ctx, propostaId))) {
+    return null;
+  }
+  return recusa(
+    "precisa_orcamento_aceito",
+    "Este serviço é sob orçamento e esta proposta não tem orçamento aceito: não confirme. Faça as perguntas e use pedir_orcamento, ou use chamar_dono.",
   );
 }
 

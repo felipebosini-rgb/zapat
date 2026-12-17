@@ -8,6 +8,7 @@ import {
   limparTudo,
   sp,
 } from "./ajudantes/agenda.ts";
+import { agendamentosDe } from "./ajudantes/link-marcacao.ts";
 import {
   abrirConversaOrc,
   apagarPasta,
@@ -16,13 +17,20 @@ import {
   cenaOrcamentos,
   type Orcamentos,
   orcamentosDe,
+  vencerPrazo,
 } from "./ajudantes/orcamentos.ts";
 import {
   ambienteDeFerramentas,
   type MontagemFerramentas,
   pedidoDeMechas,
 } from "./ajudantes/orcamentos-cerebro.ts";
-import { type Secretaria, secretariaDe, telefoneTeste } from "./ajudantes/secretaria.ts";
+import {
+  ctxDe,
+  type Secretaria,
+  secretariaDe,
+  telefoneTeste,
+  vezDe,
+} from "./ajudantes/secretaria.ts";
 
 /**
  * Regra "sob orçamento exige aceite" (fatia 2.1a, PR B): numa conversa de orçamentos ligados,
@@ -65,7 +73,7 @@ const propor = (t: MontagemFerramentas, servico: string, profissional: string) =
 async function orcamentoDeMechas(
   t: MontagemFerramentas,
   c: CenaOrc,
-  fim: "esperando" | "enviado" | "aceito" | "recusado",
+  fim: "esperando" | "enviado" | "aceito" | "recusado" | "vencido" | "cancelado",
 ): Promise<string> {
   const pedido = await executarFerramenta(t.amb, "pedir_orcamento", pedidoDeMechas(c.mechas));
   const id = String(json(pedido).orcamento_id);
@@ -76,13 +84,22 @@ async function orcamentoDeMechas(
     return id;
   }
   await aprovarComoDono(a, c.empresa, id, c.conta, { valor: 35_000 });
-  if (fim !== "enviado") {
+  if (fim === "vencido") {
+    await vencerPrazo(a, c.empresa, id);
+  } else if (fim !== "enviado") {
     const r = await executarFerramenta(t.amb, "responder_orcamento", {
       orcamento_id: id,
-      resposta: fim,
+      resposta: fim === "cancelado" ? "aceito" : fim,
     });
     if (r.erro) {
       throw new Error(`resposta recusada: ${r.conteudo}`);
+    }
+  }
+  if (fim === "cancelado") {
+    // O cliente aceitou e o dono cancelou depois: o aceite deixou de valer.
+    const cancelou = await o.painel.cancelarOrcamento(c.empresa, id, c.conta, "Erro no valor");
+    if (!cancelou.ok) {
+      throw new Error("cancelamento recusado");
     }
   }
   return id;
@@ -99,7 +116,7 @@ describe("OB-S1. serviço sob orçamento sem orçamento aceito", () => {
     expect(await s.agenda.propostaAberta(t.amb.ctx)).toBeNull();
   });
 
-  it.each(["esperando", "enviado", "recusado"] as const)(
+  it.each(["esperando", "enviado", "recusado", "vencido", "cancelado"] as const)(
     "orçamento só %s: continua recusando",
     async (fim) => {
       const c = await cenaOrcamentos(a, s);
@@ -205,11 +222,16 @@ describe("OB-S3. o que não muda", () => {
     expect(r.erro).toBe(false);
   });
 
-  it("conversa sem orçamentos ligados: Mechas segue o caminho de antes (a regra não atua)", async () => {
+  it("conversa sem orçamentos ligados: o tipo vem do banco, Mechas (sob orçamento) não marca e vai ao responsável", async () => {
     const c = await cenaOrcamentos(a, s);
     const t = await ambienteDeFerramentas(s, o, c, { ligados: false });
     const r = await propor(t, c.mechas, c.profissionalOrc);
-    expect(json(r).erro).not.toBe("precisa_orcamento_aceito");
+    expect(r.erro).toBe(true);
+    expect(json(r).erro).toBe("servico_sob_orcamento");
+    expect(String(json(r).orientacao)).toContain("chamar_dono");
+    expect(await s.agenda.propostaAberta(t.amb.ctx)).toBeNull();
+    // Os outros tipos seguem como antes na mesma conversa.
+    expect((await propor(t, c.corte, c.profissional)).erro).toBe(false);
   });
 
   it("sem o módulo de orçamentos no ambiente: a regra não atua", async () => {
@@ -233,5 +255,118 @@ describe("OB-S3. o que não muda", () => {
     expect(r.erro).toBe(true);
     expect(json(r).erro).toBe("erro_interno");
     expect(await s.agenda.propostaAberta(t.amb.ctx)).toBeNull();
+  });
+});
+
+describe("OB-S4. a regra fecha quando não consegue ler o tipo do serviço", () => {
+  it("serviço que não está na lista de regras (leitura vazia): recusa, sem proposta", async () => {
+    const c = await cenaOrcamentos(a, s);
+    const vazio = {
+      ...o.sec,
+      regrasDePreco: async () => [],
+      orcamentosDoCliente: o.sec.orcamentosDoCliente.bind(o.sec),
+    } as unknown as Orcamentos["sec"];
+    const t = await ambienteDeFerramentas(s, o, c, { modulo: vazio });
+    const r = await propor(t, c.mechas, c.profissionalOrc);
+    expect(r.erro).toBe(true);
+    expect(json(r).erro).toBe("servico_nao_encontrado");
+    expect(await s.agenda.propostaAberta(t.amb.ctx)).toBeNull();
+  });
+
+  it("serviço que não existe na lista (id de outra empresa ou inventado): recusa", async () => {
+    const c = await cenaOrcamentos(a, s);
+    const t = await ambienteDeFerramentas(s, o, c);
+    const r = await propor(t, "0198a3f0-0000-7000-8000-000000000001", c.profissionalOrc);
+    expect(r.erro).toBe(true);
+    expect(json(r).erro).toBe("servico_nao_encontrado");
+  });
+
+  it("falha ao ler as regras: não marca e devolve erro_interno", async () => {
+    const c = await cenaOrcamentos(a, s);
+    const quebrado = {
+      ...o.sec,
+      regrasDePreco: async () => {
+        throw new Error("falha simulada");
+      },
+    } as unknown as Orcamentos["sec"];
+    const t = await ambienteDeFerramentas(s, o, c, { modulo: quebrado });
+    const r = await propor(t, c.mechas, c.profissionalOrc);
+    expect(json(r).erro).toBe("erro_interno");
+    expect(await s.agenda.propostaAberta(t.amb.ctx)).toBeNull();
+  });
+});
+
+describe("OB-S5. corrida: proposta de serviço sob orçamento sem orçamento aceito ligado", () => {
+  /** Uma proposta aberta de Mechas feita direto na agenda (como se tivesse nascido sem aceite). */
+  async function propostaSemAceite(c: CenaOrc): Promise<string> {
+    const r = await s.agenda.proporMarcacao(
+      ctxDe(c.conv),
+      await vezDe(s, c.conv),
+      {
+        servicoId: c.mechas,
+        profissionalId: c.profissionalOrc,
+        inicio: sp(diaDeHoje(3), "10:00"),
+        nomeCliente: "Maria da Silva",
+      },
+      1,
+    );
+    if (!r.ok) {
+      throw new Error(`proposta recusada: ${r.motivo}`);
+    }
+    return r.propostaId;
+  }
+
+  it("confirmar_agendamento recusa e nada é agendado", async () => {
+    const c = await cenaOrcamentos(a, s);
+    const t = await ambienteDeFerramentas(s, o, c);
+    const propostaId = await propostaSemAceite(c);
+    const r = await executarFerramenta(t.amb, "confirmar_agendamento", { proposta_id: propostaId });
+    expect(r.erro).toBe(true);
+    expect(json(r).erro).toBe("precisa_orcamento_aceito");
+    expect(await agendamentosDe(a, c.empresa)).toHaveLength(0);
+    // A proposta segue aberta (nada a desfez): o aceite não existia, o horário não foi tomado.
+    expect((await s.agenda.propostaAberta(t.amb.ctx))?.id).toBe(propostaId);
+  });
+
+  it("vale também numa conversa sem orçamentos ligados (o tipo vem do banco)", async () => {
+    const c = await cenaOrcamentos(a, s);
+    const t = await ambienteDeFerramentas(s, o, c, { ligados: false });
+    const propostaId = await propostaSemAceite(c);
+    const r = await executarFerramenta(t.amb, "confirmar_agendamento", { proposta_id: propostaId });
+    expect(json(r).erro).toBe("precisa_orcamento_aceito");
+    expect(await agendamentosDe(a, c.empresa)).toHaveLength(0);
+  });
+
+  it("proposta de serviço fixo e proposta com orçamento aceito ligado confirmam normalmente", async () => {
+    const c = await cenaOrcamentos(a, s);
+    const t = await ambienteDeFerramentas(s, o, c);
+    const fixa = await executarFerramenta(t.amb, "propor_agendamento", {
+      servico_id: c.corte,
+      profissional_id: c.profissional,
+      inicio: sp(diaDeHoje(3), "11:00").toISOString(),
+      nome_cliente: "Maria da Silva",
+    });
+    expect(
+      (
+        await executarFerramenta(t.amb, "confirmar_agendamento", {
+          proposta_id: json(fixa).proposta_id,
+        })
+      ).erro,
+    ).toBe(false);
+    await orcamentoDeMechas(t, c, "aceito");
+    const p = await propor(t, c.mechas, c.profissionalOrc);
+    expect(p.erro).toBe(false);
+    const conf = await executarFerramenta(t.amb, "confirmar_agendamento", {
+      proposta_id: json(p).proposta_id,
+    });
+    expect(conf.erro).toBe(false);
+  });
+
+  it("sem o módulo de orçamentos no ambiente: a confirmação é a de sempre", async () => {
+    const c = await cenaOrcamentos(a, s);
+    const t = await ambienteDeFerramentas(s, o, c, { semModulo: true });
+    const propostaId = await propostaSemAceite(c);
+    const r = await executarFerramenta(t.amb, "confirmar_agendamento", { proposta_id: propostaId });
+    expect(json(r).erro).not.toBe("precisa_orcamento_aceito");
   });
 });
