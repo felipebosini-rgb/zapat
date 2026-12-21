@@ -24,6 +24,7 @@ import {
 } from "../financeiro-comum.ts";
 import { botao, campoSelecao } from "../formularios.ts";
 import { type HtmlSeguro, html } from "../html.ts";
+import { registrarFinanceiroAjustes } from "./financeiro-ajustes.ts";
 import { registrarFinanceiroLancar } from "./financeiro-lancar.ts";
 import { registrarFinanceiroMes } from "./financeiro-mes.ts";
 import { registrarFinanceiroPagar } from "./financeiro-pagar.ts";
@@ -31,7 +32,7 @@ import { registrarFinanceiroReceber } from "./financeiro-receber.ts";
 import { registrarFinanceiroResultado } from "./financeiro-resultado.ts";
 
 /**
- * Financeiro simples do dono (fatia 2.5b-1): as 15 rotas de `/painel/financeiro*`.
+ * Financeiro simples do dono (fatia 2.5b-1): as rotas de `/painel/financeiro*` (as de Ajustes são da 2.5b-2).
  *
  * Tudo vive num plugin ENCAPSULADO, cujo tratador de erro faz duas coisas: `ErroFinanceiro` com
  * `sem_acesso` (a segunda camada da R15, se um dia alguém esquecer o guarda) vira o MESMO 404 do
@@ -61,6 +62,7 @@ export function registrarFinanceiro(app: FastifyInstance): void {
     registrarFinanceiroPagar(escopo);
     registrarFinanceiroMes(escopo);
     registrarFinanceiroResultado(escopo);
+    registrarFinanceiroAjustes(escopo);
   });
 }
 
@@ -128,6 +130,8 @@ export function registrarFinanceiroInicio(app: FastifyInstance): void {
 
     const semRecebido = deOntem.filter((a) => !a.teste && a.recebido === null).length;
     const paraPagar = itensParaPagar(balanco, hoje);
+    // Nem paga nem por pagar: nenhuma conta fixa vale neste mês (ainda não cadastrou, ou parou todas).
+    const semContasFixas = balanco.fixas.pagas.length === 0 && balanco.fixas.porPagar.length === 0;
 
     return entregarPaginaFinanceiro(req, reply, {
       titulo: "Financeiro",
@@ -135,7 +139,7 @@ export function registrarFinanceiroInicio(app: FastifyInstance): void {
 <section class="ax-cartao pn-bloco">
 ${fraseDoMes(balanco.mes, balanco.entrouCentavos, balanco.saiuCentavos, balanco.sobrouCentavos, anoDe(hoje))}
 <p class="pn-fin-botoes"><a class="ax-botao" href="${CAMINHO.entrou}">Entrou dinheiro</a><a class="ax-botao" href="${CAMINHO.saiu}">Saiu dinheiro</a></p>
-<p class="pn-links"><a href="${CAMINHO.mes}">Ver tudo deste mês</a><a href="${CAMINHO.resultado}">Resultado do mês</a></p>
+<p class="pn-links"><a href="${CAMINHO.mes}">Ver tudo deste mês</a><a href="${CAMINHO.resultado}">Resultado do mês</a><a href="${CAMINHO.ajustes}">Ajustes do financeiro</a></p>
 </section>
 ${semRecebido > 0 ? html`<div class="ax-aviso" role="status">${textoDeAtendimentosSemRecebido(semRecebido)} <a href="${comQuery(CAMINHO.inicio, { dia: ontem })}">Ver ontem</a></div>` : ""}
 <section class="ax-cartao pn-bloco">
@@ -149,6 +153,8 @@ ${botao("Ver", "linha")}
 <section class="ax-cartao pn-bloco">
 <h2>Para pagar este mês</h2>
 ${paraPagar.length === 0 ? html`<p class="ax-nota">Nada para pagar este mês.</p>` : html`<ul class="pn-fin-lista">${paraPagar.map(itemParaPagar)}</ul>`}
+${semContasFixas ? html`<p class="ax-nota">Cadastre o aluguel, a luz e as outras contas do mês em <a href="${CAMINHO.ajustes}">Ajustes</a>.</p>` : ""}
+<p class="pn-links"><a href="${CAMINHO.ajustesContaNova}">Cadastrar uma conta</a></p>
 </section>`,
     });
   });

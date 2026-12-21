@@ -2,19 +2,26 @@ import { randomUUID } from "node:crypto";
 import type { FastifyError, FastifyReply, FastifyRequest } from "fastify";
 import type {
   BalancoDoMes,
+  CategoriaLida,
   LancamentoLido,
   MotivoDesfazer,
   MotivoLancar,
   ResumoDoMes,
 } from "../db/financeiro.ts";
 import { ErroFinanceiro } from "../db/financeiro.ts";
-import type { CategoriaDoDono } from "../db/financeiro-cadastros.ts";
+import type {
+  CategoriaDoDono,
+  MotivoCategoria,
+  MotivoContaAvulsa,
+  MotivoContaFixa,
+} from "../db/financeiro-cadastros.ts";
 import { lerDia } from "../dominio/agenda.ts";
-import { formatarReais, lerPreco, pct } from "../dominio/dinheiro.ts";
+import { formatarReais, lerPorcentagem, lerPreco, pct } from "../dominio/dinheiro.ts";
 import type { ConfigTaxas } from "../dominio/financeiro.ts";
 import {
   CATEGORIAS_PADRAO,
   type CategoriaEscolhida,
+  DESCRICAO_CONTA_MAX,
   DESCRICAO_LANCAMENTO_MAX,
   DIAS_PARA_TRAS,
   ehCategoriaPadrao,
@@ -22,6 +29,8 @@ import {
   FORMAS,
   type Forma,
   lerMes,
+  NOME_CATEGORIA_MAX,
+  NOME_CONTA_FIXA_MAX,
   ROTULO_FORMA,
   somarMeses,
   type Tipo,
@@ -29,7 +38,7 @@ import {
   VALOR_MAXIMO_CENTAVOS,
 } from "../dominio/financeiro.ts";
 import { lerUuid } from "../dominio/uuid.ts";
-import { avisoOk, botoesDeOpcao, campoCsrf, campoTexto } from "./formularios.ts";
+import { avisoOk, botoesDeOpcao, campoCsrf, campoSelecao, campoTexto } from "./formularios.ts";
 import { responderNaoEncontrada, sessaoDaRequisicao } from "./guardas.ts";
 import { type HtmlSeguro, html, type ValorHtml } from "./html.ts";
 import { paginaErro, renderizarPagina } from "./layout.ts";
@@ -90,6 +99,22 @@ export const CAMINHO = {
   pagarFixa: (contaFixaId: string) => `/painel/financeiro/pagar/fixa/${contaFixaId}`,
   pagarConta: (contaId: string) => `/painel/financeiro/pagar/conta/${contaId}`,
   desfazer: (lancamentoId: string) => `/painel/financeiro/desfazer/${lancamentoId}`,
+  // Ajustes (fatia 2.5b-2)
+  ajustes: "/painel/financeiro/ajustes",
+  ajustesFixaNova: "/painel/financeiro/ajustes/fixas/nova",
+  ajustesFixa: (contaFixaId: string) => `/painel/financeiro/ajustes/fixas/${contaFixaId}`,
+  ajustesFixaAtiva: (contaFixaId: string) =>
+    `/painel/financeiro/ajustes/fixas/${contaFixaId}/ativa`,
+  ajustesContaNova: "/painel/financeiro/ajustes/contas/nova",
+  ajustesConta: (contaId: string) => `/painel/financeiro/ajustes/contas/${contaId}`,
+  ajustesContaCancelar: (contaId: string) =>
+    `/painel/financeiro/ajustes/contas/${contaId}/cancelar`,
+  ajustesTipos: "/painel/financeiro/ajustes/tipos",
+  ajustesTipoNovo: "/painel/financeiro/ajustes/tipos/novo",
+  ajustesTipo: (categoriaId: string) => `/painel/financeiro/ajustes/tipos/${categoriaId}`,
+  ajustesTipoAtiva: (categoriaId: string) =>
+    `/painel/financeiro/ajustes/tipos/${categoriaId}/ativa`,
+  ajustesTaxa: "/painel/financeiro/ajustes/taxa",
 } as const;
 
 export interface PaginaFinanceiro {
@@ -137,6 +162,7 @@ const NAO_ACHADO = {
   ],
   conta: ["Conta não encontrada", "Essa conta não existe ou não está mais disponível."],
   movimento: ["Movimento não encontrado", "Esse movimento não existe ou não pode ser desfeito."],
+  tipo: ["Tipo não encontrado", "Esse tipo não existe ou não está mais disponível."],
 } as const;
 
 /** 404 de "não achei" para id da URL (atendimento, conta ou movimento): mesma página em todas as telas. */
@@ -288,6 +314,21 @@ export const SUCESSOS = {
   ja_pago: "Esta conta já foi paga.",
   desfeito: "Pronto. O movimento foi desfeito.",
   ja_desfeito: "Isso já foi desfeito.",
+  // Ajustes (fatia 2.5b-2)
+  fixa_criada: "Pronto. A conta fixa foi guardada.",
+  fixa_mudada: "Pronto. A conta fixa foi mudada. Os meses já pagos não mudam.",
+  fixa_parada: "Pronto. Essa conta não aparece mais em Para pagar.",
+  fixa_ativa: "Pronto. Essa conta voltou a aparecer em Para pagar.",
+  conta_criada: "Pronto. A conta para pagar foi guardada.",
+  conta_mudada: "Pronto. A conta para pagar foi mudada.",
+  conta_cancelada: "Pronto. Essa conta foi cancelada e não aparece mais em Para pagar.",
+  conta_reaberta: "Pronto. Essa conta voltou para a lista de Para pagar.",
+  tipo_criado: "Pronto. O tipo foi criado.",
+  tipo_mudado: "Pronto. O nome do tipo foi mudado.",
+  tipo_parado: "Pronto. Esse tipo não aparece mais nas escolhas.",
+  tipo_ativo: "Pronto. Esse tipo voltou para as escolhas.",
+  taxa_salva: "Pronto. As taxas foram guardadas.",
+  taxa_igual: "Nada mudou: a taxa já era essa.",
 } as const;
 export type ChaveSucesso = keyof typeof SUCESSOS;
 
@@ -328,6 +369,89 @@ export function voltarComAviso(
   campos: Record<string, string | undefined> = {},
 ): FastifyReply {
   return reply.redirect(comQuery(caminho, { ...campos, ok: chave }), 303);
+}
+
+/** Frases da tela de Ajustes (fatia 2.5b-2): uma para cada motivo de recusa do serviço de cadastros. */
+export const MENSAGEM_DA_CONTA_FIXA: Readonly<Record<MotivoContaFixa, string>> = {
+  nome: `Escreva o nome da conta, por exemplo Aluguel (até ${NOME_CONTA_FIXA_MAX} letras).`,
+  nome_repetido:
+    "Já existe uma conta fixa com esse nome. Se você tocou duas vezes, ela já foi guardada.",
+  categoria: "Escolha do que é esta conta.",
+  dia: "Escolha o dia do vencimento, de 1 a 31.",
+  valor: "Digite um valor entre R$ 0,01 e R$ 1.000.000,00, ou deixe em branco.",
+  comeca: "Escolha se a conta começa neste mês ou no mês que vem.",
+  nao_encontrado: "Não encontrei essa conta. Volte e tente de novo.",
+};
+
+export const MENSAGEM_DA_CONTA: Readonly<Record<MotivoContaAvulsa, string>> = {
+  descricao: `Escreva o que é a conta, por exemplo Conserto do ar (até ${DESCRICAO_CONTA_MAX} letras).`,
+  pedido: "Não deu para confirmar este envio. Volte e tente de novo.",
+  categoria: "Escolha do que é esta conta.",
+  valor: "Digite um valor entre R$ 0,01 e R$ 1.000.000,00.",
+  vencimento: "Escolha uma data de vencimento válida.",
+  nao_encontrado: "Não encontrei essa conta. Volte e tente de novo.",
+  conta_paga: "Esta conta já foi paga. Para corrigir, desfaça o pagamento em Tudo deste mês.",
+  conta_cancelada: "Esta conta foi cancelada. Desfaça o cancelamento para mudar.",
+};
+
+export const MENSAGEM_DO_TIPO: Readonly<Record<MotivoCategoria, string>> = {
+  tipo: "Escolha se é um tipo de entrada ou um tipo de gasto.",
+  nome: `Escreva o nome do tipo (até ${NOME_CATEGORIA_MAX} letras).`,
+  nome_reservado: "Esse nome já é de um tipo pronto. Escolha outro.",
+  nome_repetido: "Já existe um tipo com esse nome. Se você tocou duas vezes, ele já foi guardado.",
+  nao_encontrado: "Não encontrei esse tipo. Volte e tente de novo.",
+};
+
+/** O campo do formulário de conta fixa onde a frase aparece (`null` = aviso no alto ou 404). */
+export function campoDaContaFixa(
+  motivo: MotivoContaFixa,
+): "nome" | "categoria" | "dia" | "valor" | "comeca" | null {
+  switch (motivo) {
+    case "nome":
+    case "nome_repetido":
+      return "nome";
+    case "categoria":
+    case "dia":
+    case "valor":
+    case "comeca":
+      return motivo;
+    default:
+      return null;
+  }
+}
+
+export function statusDaContaFixa(motivo: MotivoContaFixa): 400 | 404 | 409 {
+  return motivo === "nome_repetido" ? 409 : motivo === "nao_encontrado" ? 404 : 400;
+}
+
+export function campoDaConta(
+  motivo: MotivoContaAvulsa,
+): "descricao" | "categoria" | "valor" | "vencimento" | null {
+  switch (motivo) {
+    case "descricao":
+    case "categoria":
+    case "valor":
+    case "vencimento":
+      return motivo;
+    default:
+      return null;
+  }
+}
+
+export function statusDaConta(motivo: MotivoContaAvulsa): 400 | 404 | 409 {
+  switch (motivo) {
+    case "nao_encontrado":
+      return 404;
+    case "conta_paga":
+    case "conta_cancelada":
+      return 409;
+    default:
+      return 400;
+  }
+}
+
+export function statusDoTipo(motivo: MotivoCategoria): 400 | 404 | 409 {
+  return motivo === "nome_repetido" ? 409 : motivo === "nao_encontrado" ? 404 : 400;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -694,13 +818,15 @@ export function opcoesDeForma(): { valor: Forma; texto: string }[] {
 export function opcoesDeCategoria(
   tipo: Tipo,
   doDono: readonly CategoriaDoDono[],
+  /** Ao editar: o id do tipo do dono que a conta já usa; se estiver parado, continua nas opções. */
+  atualId?: string,
 ): { valor: string; texto: string }[] {
   const prontas = Object.entries(CATEGORIAS_PADRAO)
     .filter(([chave, c]) => c.tipo === tipo && chave !== "taxa_cartao")
     .map(([chave, c]) => ({ valor: `p:${chave}`, texto: c.rotulo }));
   const proprias = doDono
-    .filter((c) => c.ativa && c.tipo === tipo)
-    .map((c) => ({ valor: `c:${c.id}`, texto: c.nome }));
+    .filter((c) => c.tipo === tipo && (c.ativa || c.id === atualId))
+    .map((c) => ({ valor: `c:${c.id}`, texto: c.ativa ? c.nome : `${c.nome} (parado)` }));
   const taxa =
     tipo === "saiu"
       ? [{ valor: "p:taxa_cartao", texto: CATEGORIAS_PADRAO.taxa_cartao.rotulo }]
@@ -741,11 +867,13 @@ export function campoCategoria(o: {
   doDono: readonly CategoriaDoDono[];
   selecionado?: string;
   erro?: string;
+  /** Só ao editar uma conta: o tipo parado que ela já usa continua nas escolhas. */
+  atualId?: string;
 }): HtmlSeguro {
   return botoesDeOpcao({
     nome: "categoria",
     rotulo: "Do que é?",
-    opcoes: opcoesDeCategoria(o.tipo, o.doDono),
+    opcoes: opcoesDeCategoria(o.tipo, o.doDono, o.atualId),
     ...(o.tipo === "saiu" ? { ajuda: AJUDA_DA_TAXA } : {}),
     ...(o.selecionado === undefined ? {} : { selecionado: o.selecionado }),
     ...(o.erro === undefined ? {} : { erro: o.erro }),
@@ -790,8 +918,13 @@ export function campoOculto(nome: string, valor: string): HtmlSeguro {
 }
 
 /** "Mais opções": um `<details>` fechado (aberto quando há erro dentro). Sem JavaScript. */
-export function maisOpcoes(o: { aberto: boolean; conteudo: ValorHtml }): HtmlSeguro {
-  return html`<details class="pn-fin-mais"${o.aberto ? html` open` : ""}><summary>Mais opções</summary><div class="pn-fin-mais-corpo">${o.conteudo}</div></details>`;
+export function maisOpcoes(o: {
+  aberto: boolean;
+  conteudo: ValorHtml;
+  /** Padrão: "Mais opções". */
+  titulo?: string;
+}): HtmlSeguro {
+  return html`<details class="pn-fin-mais"${o.aberto ? html` open` : ""}><summary>${o.titulo ?? "Mais opções"}</summary><div class="pn-fin-mais-corpo">${o.conteudo}</div></details>`;
 }
 
 /** Cartão de débito ou de crédito: só nessas formas a taxa da maquininha entra na conta. */
@@ -950,4 +1083,111 @@ export function rotuloDoMotivoDoDesfazer(chave: unknown, tipo: Tipo): string | n
   }
   const rotulo = MOTIVOS_DO_DESFAZER[chave as keyof typeof MOTIVOS_DO_DESFAZER];
   return chave === "cliente_nao_pagou" && tipo !== "entrou" ? null : rotulo;
+}
+
+// ---------------------------------------------------------------------------------------------
+// G) Ajustes (fatia 2.5b-2): campos e leitura
+// ---------------------------------------------------------------------------------------------
+
+/** O valor do campo `categoria` de uma categoria lida (`p:<chave>` pronta ou `c:<uuid>` do dono). */
+export function valorDaCategoriaLida(c: CategoriaLida): string {
+  return ehCategoriaPadrao(c.chave) ? `p:${c.chave}` : `c:${c.chave}`;
+}
+
+/** "Dia do vencimento": 1 a 31, com a regra do mês curto na ajuda. */
+export function campoDiaDoVencimento(o: { valor?: string; erro?: string } = {}): HtmlSeguro {
+  const dias = Array.from({ length: 31 }, (_, i) => ({
+    valor: String(i + 1),
+    texto: String(i + 1),
+  }));
+  return campoSelecao({
+    nome: "dia",
+    rotulo: "Dia do vencimento",
+    opcoes: [{ valor: "", texto: "Escolha o dia" }, ...dias],
+    ajuda: "Em mês mais curto, vale o último dia.",
+    ...(o.valor === undefined ? {} : { selecionado: o.valor }),
+    ...(o.erro === undefined ? {} : { erro: o.erro }),
+  });
+}
+
+/** Campo de valor que pode ficar em branco (valor aproximado da conta fixa). */
+export function campoValorOpcional(
+  o: { valor?: string; erro?: string; rotulo?: string; ajuda?: string } = {},
+): HtmlSeguro {
+  return campoTexto({
+    nome: "valor",
+    rotulo: o.rotulo ?? "Valor aproximado (se quiser)",
+    numerico: true,
+    modo: "decimal",
+    maximo: 20,
+    obrigatorio: false,
+    ajuda: o.ajuda ?? "Exemplo: 1.500,00. Você confirma o valor de verdade na hora de pagar.",
+    ...(o.valor === undefined ? {} : { valor: o.valor }),
+    ...(o.erro === undefined ? {} : { erro: o.erro }),
+  });
+}
+
+/** "Quando começa": só no cadastro da conta fixa (depois ela nunca muda). */
+export function campoComeca(o: { selecionado?: string; erro?: string } = {}): HtmlSeguro {
+  return botoesDeOpcao({
+    nome: "comeca",
+    rotulo: "Quando começa a valer?",
+    opcoes: [
+      { valor: "este_mes", texto: "Este mês" },
+      { valor: "mes_que_vem", texto: "Mês que vem" },
+    ],
+    ajuda: "A conta só aparece em Para pagar a partir do mês escolhido.",
+    selecionado: o.selecionado ?? "este_mes",
+    ...(o.erro === undefined ? {} : { erro: o.erro }),
+  });
+}
+
+/** Data de vencimento da conta para pagar (sem limite de datas: pode ser no futuro ou já vencida). */
+export function campoVencimento(o: { valor?: string; erro?: string } = {}): HtmlSeguro {
+  const descricao = o.erro ? "erro-vencimento" : "";
+  return html`<label class="ax-campo"><span>Vence em</span>
+<input type="date" name="vencimento" value="${o.valor ?? ""}" required${o.erro ? html` aria-invalid="true"` : ""}${descricao ? html` aria-describedby="${descricao}"` : ""}>
+${o.erro ? html`<span class="pn-erro-campo" id="erro-vencimento">${o.erro}</span>` : ""}
+</label>`;
+}
+
+/** Campo de porcentagem da taxa (texto com teclado numérico; em branco = nada é descontado). */
+export function campoPorcentagem(o: {
+  nome: string;
+  rotulo: string;
+  valor?: string;
+  erro?: string;
+}): HtmlSeguro {
+  return campoTexto({
+    nome: o.nome,
+    rotulo: o.rotulo,
+    numerico: true,
+    modo: "decimal",
+    maximo: 8,
+    obrigatorio: false,
+    ajuda: "Exemplo: 1,99. Em branco, nada é descontado.",
+    ...(o.valor === undefined ? {} : { valor: o.valor }),
+    ...(o.erro === undefined ? {} : { erro: o.erro }),
+  });
+}
+
+export type PorcentagemDigitada =
+  { readonly ok: true; readonly bp: number | null } | { readonly ok: false; readonly erro: string };
+
+/** "1,99" vira 199; em branco vira `null` (nada descontado); o resto vira a frase de erro. */
+export function lerPorcentagemDoCampo(texto: string): PorcentagemDigitada {
+  if (texto.trim() === "") {
+    return { ok: true, bp: null };
+  }
+  const r = lerPorcentagem(texto);
+  if (r.ok) {
+    return { ok: true, bp: r.bp };
+  }
+  const erros = {
+    vazio: "Digite a taxa, por exemplo 1,99.",
+    formato: "Escreva a taxa com vírgula, por exemplo 1,99.",
+    negativo: "A taxa não pode ser negativa.",
+    grande: "A taxa é alta demais. O máximo é 20 %.",
+  } as const;
+  return { ok: false, erro: erros[r.motivo] };
 }
