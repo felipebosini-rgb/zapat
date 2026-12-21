@@ -30,8 +30,11 @@ import {
   lerMesDaTela,
   lerValorDigitado,
   limitesDaData,
+  MENSAGEM_DA_CONTA,
+  MENSAGEM_DA_CONTA_FIXA,
   MENSAGEM_DO_DESFAZER,
   MENSAGEM_DO_MOTIVO,
+  MENSAGEM_DO_TIPO,
   maisOpcoes,
   mensagemDoMotivo,
   nomeDoMes,
@@ -1607,5 +1610,171 @@ describe("etapa 4: palavras proibidas em todas as telas (com banco)", () => {
     expect(() =>
       exigirTelasLimpas([comDefeito("<p>Cartão de crédito e cartão de débito, com taxa.</p>")]),
     ).not.toThrow();
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// Fatia 2.5b-2: as telas de Ajustes entram na varredura (só acréscimo)
+// ---------------------------------------------------------------------------------------------
+
+describe("Ajustes: frases sem palavra proibida", () => {
+  it("cada motivo de recusa tem frase, e nenhuma tem palavra proibida", () => {
+    expect(Object.keys(MENSAGEM_DA_CONTA_FIXA).sort()).toEqual(
+      ["categoria", "comeca", "dia", "nao_encontrado", "nome", "nome_repetido", "valor"].sort(),
+    );
+    expect(Object.keys(MENSAGEM_DA_CONTA).sort()).toEqual(
+      [
+        "categoria",
+        "conta_cancelada",
+        "conta_paga",
+        "descricao",
+        "nao_encontrado",
+        "pedido",
+        "valor",
+        "vencimento",
+      ].sort(),
+    );
+    expect(Object.keys(MENSAGEM_DO_TIPO).sort()).toEqual(
+      ["nao_encontrado", "nome", "nome_repetido", "nome_reservado", "tipo"].sort(),
+    );
+    for (const mapa of [MENSAGEM_DA_CONTA_FIXA, MENSAGEM_DA_CONTA, MENSAGEM_DO_TIPO]) {
+      for (const [motivo, texto] of Object.entries(mapa)) {
+        expect(texto.length, motivo).toBeGreaterThan(10);
+        expect(palavraProibidaEm(texto), `${motivo}: ${texto}`).toBeNull();
+      }
+    }
+  });
+
+  it("as chaves novas de SUCESSOS são conhecidas", () => {
+    for (const chave of [
+      "fixa_criada",
+      "fixa_mudada",
+      "fixa_parada",
+      "fixa_ativa",
+      "conta_criada",
+      "conta_mudada",
+      "conta_cancelada",
+      "conta_reaberta",
+      "tipo_criado",
+      "tipo_mudado",
+      "tipo_parado",
+      "tipo_ativo",
+      "taxa_salva",
+      "taxa_igual",
+    ]) {
+      expect(ehChaveSucesso(chave), chave).toBe(true);
+    }
+  });
+});
+
+describe("Ajustes: palavras proibidas em todas as telas (com banco)", () => {
+  let f: AmbienteFinanceiroWeb;
+  beforeAll(async () => {
+    f = await abrirAmbienteFinanceiroWeb();
+  });
+  afterAll(async () => {
+    await fecharAmbienteFinanceiroWeb(f);
+  });
+  beforeEach(async () => {
+    await recomecarFinanceiroWeb(f);
+  });
+
+  it("todas as páginas de Ajustes, cheias, vazias e com erro, saem limpas", async () => {
+    const A = "/painel/financeiro/ajustes";
+    const db = f.w.db;
+    const empresa = f.empresaA();
+    await f.cad.salvarTaxas(f.quem(), { debitoBp: 199, creditoBp: null });
+    const tipo = await semearCategoria(db, empresa, { tipo: "saiu", nome: "Café da equipe" });
+    const parado = await semearCategoria(db, empresa, {
+      tipo: "entrou",
+      nome: "Aulas",
+      ativa: false,
+    });
+    const fixa = await semearContaFixa(db, empresa, { nome: "Conta de luz" });
+    const fixaParada = await semearContaFixa(db, empresa, { nome: "Revista", ativa: false });
+    const aberta = await semearContaAvulsa(db, empresa, { descricao: "Conserto do ar" });
+    const paga = await semearContaAvulsa(db, empresa, { descricao: "Vidraceiro" });
+    const cancelada = await semearContaAvulsa(db, empresa, {
+      descricao: "Reforma",
+      cancelada: true,
+    });
+    await f.fin.pagarContaAvulsa(f.quem(), { contaId: paga, forma: "pix" });
+
+    const s = await f.entrarComoDono();
+    const vistas: PaginaVista[] = [];
+    const ver = async (nome: string, r: Awaited<ReturnType<typeof obter>>) => {
+      vistas.push({ nome, status: r.statusCode, corpo: r.body });
+    };
+    for (const [nome, url] of [
+      ["ajustes", A],
+      ["fixa nova", `${A}/fixas/nova`],
+      ["fixa", `${A}/fixas/${fixa}`],
+      ["fixa parada", `${A}/fixas/${fixaParada}`],
+      ["conta nova", `${A}/contas/nova`],
+      ["conta aberta", `${A}/contas/${aberta}`],
+      ["conta paga", `${A}/contas/${paga}`],
+      ["conta cancelada", `${A}/contas/${cancelada}`],
+      ["tipos", `${A}/tipos`],
+      ["tipo", `${A}/tipos/${tipo}`],
+      ["taxa", `${A}/taxa`],
+      ["não achei fixa", `${A}/fixas/0198f3a2-7c3e-7a41-9b5d-2f6e8c1a4d99`],
+      ["não achei tipo", `${A}/tipos/lixo`],
+    ] as const) {
+      await ver(nome, await obter(s, url));
+    }
+    for (const chave of Object.keys(SUCESSOS)) {
+      await ver(
+        `ajustes com aviso ${chave}`,
+        await obter(s, `${A}?ok=${chave}&conta=${fixaParada}`),
+      );
+      await ver(
+        `tipos com aviso ${chave}`,
+        await obter(s, `${A}/tipos?ok=${chave}&tipo=${parado}`),
+      );
+    }
+    const pedido = valorDoCampo((await obter(s, `${A}/contas/nova`)).body, "pedido") ?? "";
+    for (const [nome, url, corpo] of [
+      [
+        "fixa: tudo errado",
+        `${A}/fixas/nova`,
+        { nome: "", categoria: "", dia: "40", valor: "x", comeca: "z" },
+      ],
+      [
+        "fixa: nome repetido",
+        `${A}/fixas/nova`,
+        { nome: "Conta de luz", categoria: "p:aluguel", dia: "5", valor: "", comeca: "este_mes" },
+      ],
+      [
+        "conta: tudo errado",
+        `${A}/contas/nova`,
+        { descricao: "", categoria: "", valor: "0", vencimento: "", pedido },
+      ],
+      [
+        "conta: sem pedido",
+        `${A}/contas/nova`,
+        {
+          descricao: "x",
+          categoria: "p:aluguel",
+          valor: "1",
+          vencimento: "2026-12-31",
+          pedido: "",
+        },
+      ],
+      [
+        "conta paga: editar",
+        `${A}/contas/${paga}`,
+        { descricao: "x", categoria: "p:aluguel", valor: "1", vencimento: "2026-12-31" },
+      ],
+      ["tipo: nome pronto", `${A}/tipos/novo`, { nome: "Aluguel", tipo: "saiu" }],
+      ["tipo: nome repetido", `${A}/tipos/novo`, { nome: "café da equipe", tipo: "saiu" }],
+      ["tipo: sem escolha", `${A}/tipos/novo`, { nome: "Algo", tipo: "" }],
+      ["tipo: renomear vazio", `${A}/tipos/${tipo}`, { nome: "" }],
+      ["taxa: erradas", `${A}/taxa`, { debito: "21", credito: "-1" }],
+      ["taxa: texto", `${A}/taxa`, { debito: "abc", credito: "" }],
+    ] as const) {
+      await ver(nome, await postarLogado(s, url, corpo));
+    }
+    exigirTelasLimpas(vistas);
+    expect(vistas.some((p) => p.status === 400)).toBe(true);
   });
 });

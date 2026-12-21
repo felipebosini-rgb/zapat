@@ -632,6 +632,24 @@ Também viram aviso calmo, não erro (303 com aviso informativo): `ja_recebido`,
 
 **Reversão.** Sem conversão de dados. Reverter o código deixa a coluna e o índice (anuláveis, inofensivos, ignorados pelo código anterior); os ajustes do Paguei e do Recebido voltam ao comportamento da 2.5a.
 
+### Financeiro, Ajustes (fatia 2.5b-2)
+
+Migração `20261228000001_contas_avulsas_pedido.sql` (só acrescenta). Código novo ou alterado: `src/db/financeiro-cadastros.ts` (`pedido`, `repetida`, `comeca`), `src/db/financeiro-dia.ts` (`contarEsperandoRecebido`), `src/web/rotas/financeiro-ajustes.ts` (A1 a A7), `src/web/rotas/financeiro-ajustes-tipos.ts` (A8 a A12), `src/web/financeiro-comum.ts` (caminhos, frases, campos), `src/web/rotas/painel.ts` (aviso) e o CSS do cadeado. Decisões: `docs/premissas.md`, seção 22.
+
+**Coluna `contas_avulsas.pedido` e índice único.** `pedido` (uuid, anulável) guarda o número único que o formulário "Cadastrar conta para pagar" leva. O índice único parcial `contas_avulsas_pedido_key (empresa_id, pedido) WHERE pedido IS NOT NULL` recusa o segundo toque (23505). `criarContaAvulsa` trata esse erro como sucesso: lê o id da conta que já existe (consulta própria, fora da transação abortada) e devolve `{ ok: true, id, repetida: true }`; a tela mostra "foi guardado uma vez só". `pedido` que não é UUID devolve o motivo `pedido`; sem `pedido` não há proteção (a tela sempre o envia); `editarContaAvulsa` ignora o campo. Nenhum privilégio novo (o `GRANT INSERT` da tabela já cobre a coluna; segue sem `UPDATE` nela). O código antigo continua valendo (deixa a coluna nula).
+
+**Começo da conta fixa (`comeca`).** `DadosContaFixa.comeca` aceita `este_mes` (padrão) ou `mes_que_vem`; outro valor devolve o motivo `comeca`. O INSERT grava `inicio_mes` no próprio banco: dia 1 do mês de hoje no fuso da empresa (mais um mês com `mes_que_vem`). A edição não tem o campo (o `GRANT UPDATE` nunca incluiu `inicio_mes`), então o começo não muda depois. O balanço e o `pagarContaFixa` já respeitavam `inicio_mes` (`conta_nao_comecou`).
+
+**`contarEsperandoRecebido(quem)`** (em `financeiro-dia.ts`, fora de `criarFinanceiro` por causa do FP5): `exigirAcesso` primeiro; conta os agendamentos `confirmado` de hoje (no fuso da empresa) que já começaram e não têm recebimento ativo (mesmo `ATIVO_SEM_ESTORNO` de `atendimentosDoDia`), sem os do simulador. Não decifra nada (sem cofre).
+
+**Rotas** (todas com `{ preHandler: exigirFinanceiro }`, PRG com `?ok=`): 8 GET e 10 POST em `/painel/financeiro/ajustes*`, no total 17 GET e 16 POST (33). A1 painel; A2 e A3 conta fixa (criar e mudar); A4 parar e voltar (`ativa=sim|nao`); A5 e A6 conta para pagar; A7 cancelar e desfazer o cancelamento (`cancelar=sim|nao`); A8 a A11 tipos; A12 taxa. Parar de cobrar, cancelar e parar de usar não pedem confirmação: o aviso de sucesso traz o botão contrário (o id vai no `?conta=` ou `?tipo=` e é conferido na lista da própria empresa). Conta paga ou cancelada abre só leitura; editar paga devolve 409 (`conta_paga`). Taxa: "1,99" vira 199, "3,5 %" vira 350, em branco vira `null`; acima de 20 % ou negativa é recusada com frase; salvar igual avisa `taxa_igual`.
+
+**Aviso no painel principal.** `avisoDoFinanceiro` em `painel.ts`: só dono e administrador atuando, com `try/catch` e `req.log.warn({ tipo })` (nunca dado); com 0 não mostra nada. O `painel.ts` importa `financeiro-dia.ts` (o FP6 não o inclui).
+
+**Para testes.** `test/financeiro-cadastros-pedido.test.ts`, `test/financeiro-dia-aviso.test.ts`, `test/financeiro-painel-ajustes.test.ts`, `test/financeiro-painel-tipos-taxa.test.ts`, `test/painel-aviso-financeiro.test.ts`; G1 (`financeiro-guarda.test.ts`) com as 33 rotas; `financeiro-textos.test.ts` varre as telas de Ajustes.
+
+**Reversão.** Sem conversão de dados. Reverter o código deixa a coluna `pedido` e o índice (anuláveis, ignorados pelo código anterior).
+
 ## Orçamentos (fatia 2.1a)
 
 Migração `db/migracoes/20261226000001_orcamentos.sql` (depois do financeiro). Só acrescenta; nada é apagado nem renomeado. A secretária pode pedir orçamento de serviço "a partir de" ou "sob orçamento", dar desconto pela regra do dono e marcar horário com o valor de um orçamento aceito; o dono aprova, não orça ou cancela pelo painel.

@@ -117,7 +117,7 @@ describe("R1 frase do mês", () => {
 });
 
 describe("R1 botões e links", () => {
-  it("tem os botões Entrou dinheiro e Saiu dinheiro, o resultado e a lista do mês; sem Ajustes", async () => {
+  it("tem os botões Entrou dinheiro e Saiu dinheiro, o resultado e a lista do mês; com Ajustes", async () => {
     const { r, texto } = await paginaDoDono();
     expect(r.body).toMatch(/<a class="ax-botao" href="\/painel\/financeiro\/entrou">/);
     expect(r.body).toMatch(/<a class="ax-botao" href="\/painel\/financeiro\/saiu">/);
@@ -127,7 +127,8 @@ describe("R1 botões e links", () => {
     expect(r.body).toContain('href="/painel/financeiro/resultado"');
     expect(texto).toContain("Ver tudo deste mês");
     expect(texto).toContain("Resultado do mês");
-    expect(texto).not.toContain("Ajustes do financeiro");
+    expect(texto).toContain("Ajustes do financeiro");
+    expect(r.body).toContain('href="/painel/financeiro/ajustes"');
   });
 });
 

@@ -68,10 +68,15 @@ export interface DadosContaFixa {
   readonly diaVencimento: number;
   /** Opcional: o valor aproximado, para o aviso do mês. */
   readonly valorAproximadoCentavos?: number | null;
+  /**
+   * Só ao criar (a edição ignora): em que mês a conta passa a valer, no fuso da empresa. Padrão
+   * `este_mes`. Outro valor: `comeca`.
+   */
+  readonly comeca?: "este_mes" | "mes_que_vem";
 }
 
 export type MotivoContaFixa =
-  "nome" | "nome_repetido" | "categoria" | "dia" | "valor" | "nao_encontrado";
+  "nome" | "nome_repetido" | "categoria" | "dia" | "valor" | "comeca" | "nao_encontrado";
 export type ResultadoContaFixa =
   | { readonly ok: true; readonly id: string }
   | { readonly ok: false; readonly motivo: MotivoContaFixa };
@@ -103,10 +108,17 @@ export interface DadosContaAvulsa {
   readonly valorCentavos: number;
   /** "AAAA-MM-DD". */
   readonly vencimento: string;
+  /**
+   * Chave do pedido (toque duplo): um UUID gerado pelo servidor ao abrir o formulário. O banco grava
+   * uma conta só por pedido e o repetido devolve a conta que já existe (`repetida`). Opcional: sem
+   * ele não há proteção. Só vale na criação (a edição ignora). Não UUID: `pedido`.
+   */
+  readonly pedido?: string;
 }
 
 export type MotivoContaAvulsa =
   | "descricao"
+  | "pedido"
   | "categoria"
   | "valor"
   | "vencimento"
@@ -114,7 +126,12 @@ export type MotivoContaAvulsa =
   | "conta_paga"
   | "conta_cancelada";
 export type ResultadoContaAvulsa =
-  | { readonly ok: true; readonly id: string }
+  | {
+      readonly ok: true;
+      readonly id: string;
+      /** Só na criação: o mesmo `pedido` já tinha criado esta conta (toque duplo). */
+      readonly repetida?: boolean;
+    }
   | { readonly ok: false; readonly motivo: MotivoContaAvulsa };
 
 export interface DadosTaxas {
@@ -142,7 +159,7 @@ export interface FinanceiroCadastros {
   ativarCategoria(quem: Solicitante, id: string, ativa: boolean): Promise<ResultadoCategoria>;
 
   listarContasFixas(quem: Solicitante): Promise<ContaFixaLida[]>;
-  /** O `inicio_mes` é o mês corrente no fuso da empresa. */
+  /** O `inicio_mes` é o mês corrente no fuso da empresa (ou o seguinte, com `comeca`). */
   criarContaFixa(quem: Solicitante, dados: DadosContaFixa): Promise<ResultadoContaFixa>;
   editarContaFixa(
     quem: Solicitante,
@@ -246,6 +263,16 @@ const nao = <M extends string>(motivo: M) => ({ ok: false, motivo }) as const;
 // ---------------------------------------------------------------------------------------------
 // Fábrica
 // ---------------------------------------------------------------------------------------------
+
+/**
+ * Trecho SQL do primeiro dia do mês de início de uma conta fixa: o mês do `instante` no `fuso`,
+ * mais um mês quando `mesQueVem` é verdadeiro. No INSERT o instante é `clock_timestamp()`; o teste
+ * da virada de mês/ano passa instantes fixos.
+ */
+export function sqlInicioMes(instante: string, mesQueVem: string, fuso: string): string {
+  return `(date_trunc('month', ${instante} AT TIME ZONE ${fuso})
+             + CASE WHEN ${mesQueVem} THEN interval '1 month' ELSE interval '0' END)::date`;
+}
 
 export function criarFinanceiroCadastros(opcoes: OpcoesFinanceiroCadastros): FinanceiroCadastros {
   const { cifradorDaEmpresa, cifrar, decifrar, naEmpresa } = criarBaseFinanceiro(opcoes);
@@ -396,7 +423,7 @@ export function criarFinanceiroCadastros(opcoes: OpcoesFinanceiroCadastros): Fin
       if (!lido.ok) {
         return lido;
       }
-      const { nome, categoria, dia, valor } = lido;
+      const { nome, categoria, dia, valor, mesQueVem } = lido;
       return naEmpresa(
         empresa,
         quem,
@@ -409,10 +436,10 @@ export function criarFinanceiroCadastros(opcoes: OpcoesFinanceiroCadastros): Fin
                (empresa_id, nome, categoria_padrao, categoria_id, dia_vencimento,
                 valor_aproximado_centavos, inicio_mes)
              SELECT $1, $2, $3, $4, $5, $6,
-                    date_trunc('month', clock_timestamp() AT TIME ZONE e.fuso_horario)::date
+                    ${sqlInicioMes("clock_timestamp()", "$7::boolean", "e.fuso_horario")}
                FROM public.empresas e WHERE e.id = $1
              RETURNING id`,
-            [empresa, nome, categoria.padrao ?? null, categoria.id ?? null, dia, valor],
+            [empresa, nome, categoria.padrao ?? null, categoria.id ?? null, dia, valor, mesQueVem],
           );
           return { ok: true, id: rows[0]?.id ?? "" };
         },
@@ -549,24 +576,65 @@ export function criarFinanceiroCadastros(opcoes: OpcoesFinanceiroCadastros): Fin
       if (!lido.ok) {
         return lido;
       }
-      const { descricao, categoria, valor, vencimento } = lido;
+      const { descricao, categoria, valor, vencimento, pedido } = lido;
       const cifrado = cifrar(
         await cifradorDaEmpresa(empresa),
         "contas_avulsas.descricao",
         descricao,
       );
-      return naEmpresa(empresa, quem, async (tx): Promise<ResultadoContaAvulsa> => {
-        if (categoria.id !== undefined && !(await saidaDoDonoValida(tx, empresa, categoria.id))) {
-          return nao("categoria");
-        }
+      const criada = await naEmpresa(
+        empresa,
+        quem,
+        async (tx): Promise<ResultadoContaAvulsa> => {
+          // Reenvio do mesmo pedido: a conta que já existe vale, mesmo que o tipo tenha sido parado.
+          if (pedido !== null) {
+            const { rows: ja } = await tx.query<{ id: string }>(
+              "SELECT id FROM public.contas_avulsas WHERE empresa_id = $1 AND pedido = $2",
+              [empresa, pedido],
+            );
+            if (ja[0] !== undefined) {
+              return { ok: true, id: ja[0].id, repetida: true };
+            }
+          }
+          if (categoria.id !== undefined && !(await saidaDoDonoValida(tx, empresa, categoria.id))) {
+            return nao("categoria");
+          }
+          const { rows } = await tx.query<{ id: string }>(
+            `INSERT INTO public.contas_avulsas
+               (empresa_id, descricao, categoria_padrao, categoria_id, valor_centavos, vencimento,
+                pedido)
+             VALUES ($1, $2, $3, $4, $5, $6::date, $7) RETURNING id`,
+            [
+              empresa,
+              cifrado,
+              categoria.padrao ?? null,
+              categoria.id ?? null,
+              valor,
+              vencimento,
+              pedido,
+            ],
+          );
+          return { ok: true, id: rows[0]?.id ?? "" };
+        },
+        // Pedido repetido: a transação abortou; o id da conta que já existe é lido logo abaixo.
+        (e) =>
+          e.code === "23505" && e.constraint === "contas_avulsas_pedido_key"
+            ? ({ ok: true, id: "", repetida: true } as const)
+            : undefined,
+      );
+      if (!criada.ok || criada.repetida !== true || pedido === null) {
+        return criada;
+      }
+      const existente = await naEmpresa(empresa, quem, async (tx) => {
         const { rows } = await tx.query<{ id: string }>(
-          `INSERT INTO public.contas_avulsas
-             (empresa_id, descricao, categoria_padrao, categoria_id, valor_centavos, vencimento)
-           VALUES ($1, $2, $3, $4, $5, $6::date) RETURNING id`,
-          [empresa, cifrado, categoria.padrao ?? null, categoria.id ?? null, valor, vencimento],
+          "SELECT id FROM public.contas_avulsas WHERE empresa_id = $1 AND pedido = $2",
+          [empresa, pedido],
         );
-        return { ok: true, id: rows[0]?.id ?? "" };
+        return rows[0]?.id;
       });
+      return existente === undefined
+        ? nao("nao_encontrado")
+        : { ok: true, id: existente, repetida: true };
     },
 
     async editarContaAvulsa(quem, id, d) {
@@ -715,8 +783,9 @@ type ContaFixaLidaDaEntrada =
       readonly categoria: SaidaEscolhida;
       readonly dia: number;
       readonly valor: number | null;
+      readonly mesQueVem: boolean;
     }
-  | { readonly ok: false; readonly motivo: "nome" | "categoria" | "dia" | "valor" };
+  | { readonly ok: false; readonly motivo: "nome" | "categoria" | "dia" | "valor" | "comeca" };
 
 function lerContaFixa(d: DadosContaFixa): ContaFixaLidaDaEntrada {
   const nome = lerTextoObrigatorio(d.nome, NOME_CONTA_FIXA_MAX);
@@ -734,7 +803,17 @@ function lerContaFixa(d: DadosContaFixa): ContaFixaLidaDaEntrada {
   if (valor !== null && !valorValido(valor)) {
     return nao("valor");
   }
-  return { ok: true, nome, categoria, dia: d.diaVencimento, valor };
+  if (d.comeca !== undefined && d.comeca !== "este_mes" && d.comeca !== "mes_que_vem") {
+    return nao("comeca");
+  }
+  return {
+    ok: true,
+    nome,
+    categoria,
+    dia: d.diaVencimento,
+    valor,
+    mesQueVem: d.comeca === "mes_que_vem",
+  };
 }
 
 type ContaAvulsaLidaDaEntrada =
@@ -744,8 +823,12 @@ type ContaAvulsaLidaDaEntrada =
       readonly categoria: SaidaEscolhida;
       readonly valor: number;
       readonly vencimento: string;
+      readonly pedido: string | null;
     }
-  | { readonly ok: false; readonly motivo: "descricao" | "categoria" | "valor" | "vencimento" };
+  | {
+      readonly ok: false;
+      readonly motivo: "descricao" | "categoria" | "valor" | "vencimento" | "pedido";
+    };
 
 function lerContaAvulsa(d: DadosContaAvulsa): ContaAvulsaLidaDaEntrada {
   const descricao = lerTextoObrigatorio(d.descricao, DESCRICAO_CONTA_MAX);
@@ -763,7 +846,11 @@ function lerContaAvulsa(d: DadosContaAvulsa): ContaAvulsaLidaDaEntrada {
   if (vencimento === null) {
     return nao("vencimento");
   }
-  return { ok: true, descricao, categoria, valor: d.valorCentavos, vencimento };
+  const pedido = d.pedido === undefined ? null : lerUuid(d.pedido);
+  if (d.pedido !== undefined && pedido === null) {
+    return nao("pedido");
+  }
+  return { ok: true, descricao, categoria, valor: d.valorCentavos, vencimento, pedido };
 }
 
 // ---------------------------------------------------------------------------------------------

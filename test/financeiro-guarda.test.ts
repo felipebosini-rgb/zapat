@@ -122,12 +122,12 @@ function impressao(r: { statusCode: number; headers: Record<string, unknown>; bo
 }
 
 describe("G1 toda rota do financeiro tem a guarda", () => {
-  it("há pelo menos 15 pares método+url (9 GET e 6 POST) e todos levam exigirFinanceiro", () => {
+  it("há pelo menos 33 pares método+url (17 GET e 16 POST) e todos levam exigirFinanceiro", () => {
     const rotas = rotasDoFinanceiro();
     const pares = new Set(rotas.map((r) => `${r.method} ${r.url}`));
-    expect(pares.size).toBeGreaterThanOrEqual(15);
-    expect(rotas.filter((r) => r.method === "GET")).toHaveLength(9);
-    expect(rotas.filter((r) => r.method === "POST")).toHaveLength(6);
+    expect(pares.size).toBeGreaterThanOrEqual(33);
+    expect(rotas.filter((r) => r.method === "GET")).toHaveLength(17);
+    expect(rotas.filter((r) => r.method === "POST")).toHaveLength(16);
     for (const r of rotas) {
       expect([r.preHandler].flat(), `${r.method} ${r.url}`).toContain(exigirFinanceiro);
     }
@@ -143,7 +143,7 @@ describe("G1 toda rota do financeiro tem a guarda", () => {
     }
   });
 
-  it("as 15 rotas combinadas no plano estão todas lá", () => {
+  it("as 33 rotas combinadas no plano estão todas lá", () => {
     const esperadas = [
       "GET /painel/financeiro",
       "GET /painel/financeiro/entrou",
@@ -160,6 +160,24 @@ describe("G1 toda rota do financeiro tem a guarda", () => {
       "GET /painel/financeiro/desfazer/:lancamentoId",
       "POST /painel/financeiro/desfazer/:lancamentoId",
       "GET /painel/financeiro/resultado",
+      "GET /painel/financeiro/ajustes",
+      "GET /painel/financeiro/ajustes/fixas/nova",
+      "POST /painel/financeiro/ajustes/fixas/nova",
+      "GET /painel/financeiro/ajustes/fixas/:contaFixaId",
+      "POST /painel/financeiro/ajustes/fixas/:contaFixaId",
+      "POST /painel/financeiro/ajustes/fixas/:contaFixaId/ativa",
+      "GET /painel/financeiro/ajustes/contas/nova",
+      "POST /painel/financeiro/ajustes/contas/nova",
+      "GET /painel/financeiro/ajustes/contas/:contaId",
+      "POST /painel/financeiro/ajustes/contas/:contaId",
+      "POST /painel/financeiro/ajustes/contas/:contaId/cancelar",
+      "GET /painel/financeiro/ajustes/tipos",
+      "POST /painel/financeiro/ajustes/tipos/novo",
+      "GET /painel/financeiro/ajustes/tipos/:categoriaId",
+      "POST /painel/financeiro/ajustes/tipos/:categoriaId",
+      "POST /painel/financeiro/ajustes/tipos/:categoriaId/ativa",
+      "GET /painel/financeiro/ajustes/taxa",
+      "POST /painel/financeiro/ajustes/taxa",
     ];
     const achadas = new Set(rotasDoFinanceiro().map((r) => `${r.method} ${r.url}`));
     expect([...achadas].sort()).toEqual([...esperadas].sort());

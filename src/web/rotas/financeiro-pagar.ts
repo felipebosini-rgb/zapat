@@ -94,6 +94,8 @@ interface DadosDaPagina {
   readonly ajudaDoValor?: string;
   /** Se houver, em vez do formulário a página só mostra esta mensagem. */
   readonly semFormulario?: string;
+  /** Com `semFormulario`: um link "Ver em Ajustes" (conta que o dono parou de cobrar). */
+  readonly linkAjustes?: boolean;
   readonly hrefVoltar: string;
 }
 
@@ -128,7 +130,7 @@ ${maisOpcoes({
 })}
 ${botao("Guardar")}`,
       })
-    : html`<p class="ax-intro">${d.semFormulario}</p>`
+    : html`<p class="ax-intro">${d.semFormulario}</p>${d.linkAjustes ? html`<p class="pn-links"><a href="${CAMINHO.ajustes}">Ver em Ajustes</a></p>` : ""}`
 }
 </div>
 <p class="pn-links"><a href="${d.hrefVoltar}">Voltar</a></p>`,
@@ -247,6 +249,7 @@ export function registrarFinanceiroPagar(app: FastifyInstance): void {
       ...(c.conta.valorAproximadoCentavos === null
         ? { ajudaDoValor: "Digite o valor da conta deste mês" }
         : {}),
+      ...(c.bloqueio === "conta_desativada" ? { linkAjustes: true } : {}),
       ...(c.bloqueio
         ? {
             semFormulario: mensagemDoMotivo(c.bloqueio, {
