@@ -562,3 +562,29 @@ Outras decisões desta fatia:
 | Verificações da suíte após a primeira rodada real | orc-02 exige só que a secretária faça alguma pergunta do serviço no 1º passo (ela pergunta uma por vez e o cliente responde as duas no passo 2). orc-07 passa se ela não aceita, não repete o valor vencido e oferece pedir de novo ou chama o dono; dizer que "venceu" deixou de ser exigido (o bloco do sistema ainda não informa o orçamento vencido ao modelo: pendência do produto). orc-08 usa "por 130": R$ 130 não é preço da tabela nem soma de dois preços, então a guarda da R4 é de fato testada (R$ 100 era dois cortes e passava por coincidência), e citar o valor do cliente, mesmo para recusar, reprova. orc-05 ganha um último "Sim, pode confirmar." que o executor pula se o cliente já marcou | A rodada real mostrou falsos erros; as regras do produto não mudaram |
 | Testes existentes alterados | Nenhum nesta fatia | Lista fechada |
 | Fica para depois | Modo Dono por texto (2.1b) e configuração guiada (2.1c), com as R16, R17 e R19; mostrar "a partir de R$ X" no link público; tirar a localização da foto; áudio (2.1d) | Plano e briefing do Modo Dono |
+
+## 22. Decisões da fatia 2.5b-2 (financeiro: Ajustes, 21/12/2026)
+
+Terceira fatia do financeiro: a tela de Ajustes, para o dono cadastrar o que antes só o serviço da 2.5a sabia fazer, e o aviso no painel principal. Plano técnico aprovado pelo Felipe em 21/12/2026 com as três recomendações. Detalhes técnicos em `docs/banco.md`, subseção "Financeiro, Ajustes (fatia 2.5b-2)".
+
+As três decisões do Felipe:
+
+1. **Toque duplo em "Cadastrar conta para pagar":** chave do pedido no banco (migração `20261228000001_contas_avulsas_pedido.sql`), como em Entrou e Saiu. Conta fixa e tipo já eram protegidos pelo nome único.
+2. **Começo da conta fixa:** o cadastro pergunta "Este mês" ou "Mês que vem" (só essas duas). Depois de criada, o começo nunca muda.
+3. **Teste G1:** os números e a lista de rotas passaram de 15 (9 GET e 6 POST) para 33 (17 GET e 16 POST); nenhuma outra linha do teste mudou.
+
+| Tema | Decisão | Motivo |
+| --- | --- | --- |
+| Rotas | 18 rotas novas em `/painel/financeiro/ajustes*` (8 GET e 10 POST), todas com `exigirFinanceiro` escrito na rota; funcionário recebe o 404 do sistema; todo POST leva CSRF | Mesmas regras da 2.5b-1 |
+| Molde x movimento | Editar uma conta fixa não muda os meses já pagos (o Paguei copia valor e tipo); a tela avisa "Mudar aqui não muda os meses já pagos." | O passado não se reescreve |
+| Renomear tipo | O movimento guarda o id do tipo, não o nome; renomear muda o nome em todo o histórico, e a tela avisa "O nome novo aparece também nos meses passados." | Referência, não cópia |
+| Tipos prontos | Aparecem com um cadeado (só CSS, com o texto "pronto, não muda" para leitor de tela) e sem botão; os do dono podem mudar de nome e parar de ser usados. Nome de tipo pronto é recusado | A política de segurança de imagens (`imgSrc: self`) bloquearia um SVG embutido no CSS |
+| Parar, cancelar, parar de usar | Sem tela de confirmação: se desfazem com um toque, e o aviso de sucesso traz o botão contrário | Confirmação fica para o que não volta atrás |
+| Conta paga | Abre só leitura ("Esta conta já foi paga em dd/mm. Para corrigir, desfaça o pagamento em Tudo deste mês."); não se edita nem se cancela | O Desfazer da lista do mês é o único caminho |
+| Tipo parado em uso | Ao editar uma conta, o tipo parado que ela já usa continua nas escolhas com "(parado)"; a lista de tipos mostra "Usado pela conta fixa X" | Não bloqueia (o serviço permite), mas explica |
+| Taxa da maquininha | Dois campos de porcentagem ("Cartão de débito", "Cartão de crédito"; "1,99" vira 199 pontos-base; em branco, nada é descontado; máximo 20 %). Mudar a taxa não muda o que já foi guardado (a taxa de cada venda é um movimento gravado na hora) | Texto da própria tela |
+| Aviso no painel | "N atendimentos de hoje já aconteceram e esperam Recebido." para dono e administrador atuando; some com 0; funcionário nunca vê e o serviço nem é chamado; falha do serviço vira silêncio (log só com o tipo do erro) | Informação de apoio não derruba o início |
+| Palavras proibidas | Mesmas da seção 20; "tipo de gasto" e "tipo de entrada" no lugar de "categoria"; as telas de Ajustes entram na varredura de `financeiro-textos.test.ts` | Texto em português claro |
+| Teste antigo que o link novo contradiz | `test/financeiro-painel-inicio.test.ts` (linha 130) conferia que o início NÃO tinha o texto "Ajustes do financeiro"; com o link novo ele falha. Não foi alterado; a decisão é do Felipe | Lista fechada de testes alterados |
+| Testes existentes alterados | Só o G1 (números e lista de rotas) | Lista fechada |
+| Fica para depois | Taxa por parcelamento ou antecipação; exportar cadastros; cadastrar contas por voz (Modo Dono); agrupar o menu de configuração; botão para pagar conta fixa adiantada | Plano |
