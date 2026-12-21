@@ -153,3 +153,8 @@
 .pn-orc-servico{display:grid;gap:12px;padding:16px 0;border-top:1px solid var(--ax-linha)}
 .pn-orc-servico h3{margin:0;font:650 18px/1.3 var(--ax-f-titulo);color:var(--ax-petroleo)}
 .pn-balao-foto{font-size:14px;color:var(--ax-mut2)}
+/* ---------- financeiro, Ajustes (fatia 2.5b-2): cadeado só em CSS (a CSP não deixa imagem data:) ---------- */
+.pn-fin-parada{color:var(--ax-mut)}
+.pn-fin-parada .pn-fin-linha span:first-child{color:var(--ax-mut)}
+.pn-fin-cadeado{position:relative;display:inline-block;flex:none;width:12px;height:9px;margin-top:6px;border-radius:2px;background:var(--ax-mut)}
+.pn-fin-cadeado::before{content:"";position:absolute;left:2px;bottom:100%;width:4px;height:5px;border:2px solid var(--ax-mut);border-bottom:0;border-radius:5px 5px 0 0}

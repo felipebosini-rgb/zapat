@@ -25,6 +25,7 @@ import {
 import { botao, campoSelecao } from "../formularios.ts";
 import { type HtmlSeguro, html } from "../html.ts";
 import { registrarFinanceiroAjustes } from "./financeiro-ajustes.ts";
+import { registrarFinanceiroAjustesTipos } from "./financeiro-ajustes-tipos.ts";
 import { registrarFinanceiroLancar } from "./financeiro-lancar.ts";
 import { registrarFinanceiroMes } from "./financeiro-mes.ts";
 import { registrarFinanceiroPagar } from "./financeiro-pagar.ts";
@@ -63,6 +64,7 @@ export function registrarFinanceiro(app: FastifyInstance): void {
     registrarFinanceiroMes(escopo);
     registrarFinanceiroResultado(escopo);
     registrarFinanceiroAjustes(escopo);
+    registrarFinanceiroAjustesTipos(escopo);
   });
 }
 
