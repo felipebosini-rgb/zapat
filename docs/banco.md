@@ -724,6 +724,68 @@ Preguiçosos: nada roda em segundo plano. `enviado` com `valido_ate <= clock_tim
 
 A migração só adiciona; o bloco `down` é vazio. Não reverter o código mantendo orçamentos `enviado` ou `aceito`: o código antigo não conhece o tipo de aviso `orcamento` nem o preço vindo do orçamento. Em desenvolvimento, recriar o banco.
 
+## Modo Dono (fatia 2.1b, PR A: banco e regras)
+
+Migração `db/migracoes/20261229000001_modo_dono.sql` (depois de `20261228000001_contas_avulsas_pedido.sql`). Só acrescenta: sete tabelas novas, uma coluna anulável (`auditoria.canal`), um CHECK em `orcamentos`, duas funções `SECURITY DEFINER` no schema `app`, funções e gatilhos novos, e a troca do corpo de `app.auditar()`. O dono conversa com o sistema por texto (consultas e ações com resumo e "sim"); este PR é só o banco e os módulos de dados: o laço, o prompt, as ferramentas do modelo e as telas vêm nos PRs B e C.
+
+### Duas gavetas, dois cérebros
+
+A conversa do dono mora em tabelas PRÓPRIAS (`conversas_dono`, `mensagens_dono`, `historico_dono`, `chamadas_dono`), nunca em `conversas`. Por construção ela não conta na cota do plano (R11: `conversas_cota_so_fora_de_teste` e as 31 consultas da secretária apontam só para `conversas`), não aparece na caixa de clientes e não é alcançada por nenhum módulo da secretária. Os módulos novos moram fora de `src/db/secretaria-*.ts` e `src/secretaria/**` (`src/db/modo-dono-*.ts`, futuramente `src/modo-dono/`), então os testes SF1 a SF4 não mudam.
+
+### Tabelas e privilégios (todas com RLS + FORCE, `app.exigir_ator()` e chave estrangeira composta `(empresa_id, x_id)`)
+
+| Tabela | O app tem | Observação |
+|---|---|---|
+| `telefones_dono` (até 2 ativos por empresa) | só `SELECT` | texto cifrado (`telefones_dono.telefone`) e índice cego (o mesmo HMAC de `clientes`); só conta ativa de papel `dono` DESTA empresa cadastra (vale também para o dono do banco); desligar vale uma vez e não volta; resto da linha imutável; auditada. A tela de cadastro (com código de 6 dígitos) é da 1.4: até lá os testes gravam como dono do banco |
+| `conversas_dono` | `SELECT`, `INSERT`, `UPDATE` em 12 colunas (modelo, subida, contadores, custo, alerta, teto, vez) | a pessoa (dono em qualquer canal; administrador ativo só no simulador; funcionário nunca), o canal, o telefone, a janela de 24 h e o contexto são imutáveis; o modelo sobe uma vez; custo e mensagens só crescem; alerta e teto uma vez só; sem auditoria (volume) |
+| `mensagens_dono` | `SELECT`, `INSERT`, `UPDATE (processada_em)` | texto cifrado; `seq` sem buraco (`UNIQUE`); `id_externo` único por empresa (R6); `processada_em` só do dono e uma vez |
+| `historico_dono` | `SELECT`, `INSERT` | blocos cifrados (até 256 KB); só cresce |
+| `chamadas_dono` | `SELECT`, `INSERT` | mesmas CHECK de `chamadas_modelo`, inclusive `custo_coerente` (R13) |
+| `referencias_dono` | `SELECT`, `INSERT` | códigos curtos (`P`, `S`, `A`, `B`, `O`, `C` e 1 a 999); a letra vem do tipo (CHECK); único por conversa e por alvo; sem chave estrangeira para o alvo (aponta para tabelas diferentes): a execução sempre RELÊ o alvo pela RLS |
+| `acoes_dono` | `SELECT`, `INSERT`, `UPDATE (estado, resultado, alvo_id, resolvida_em)` | o pedido esperando o "sim" (R17); `dados` e `resumo` cifrados e imutáveis até para o dono do banco; auditada |
+
+Nenhuma tem `DELETE` nem `TRUNCATE` para o app (R10). As sete recusam os atores de sistema (`...0001` link e `...0002` secretária) com `42501 ator_de_sistema_no_modo_dono` (`app.modo_dono_ator_pessoa`, mesmo molde de `financeiro_ator_pessoa`): o ator é sempre a conta da pessoa (o administrador atuando aparece como ele mesmo).
+
+### Ações (`acoes_dono`, `app.acoes_dono_transicao`)
+
+`aberta` vai para `executando`, `descartada` ou `vencida`; `executando` vai para `confirmada`, `falhou` ou `interrompida`; estado final não muda (`acao_ja_resolvida`). `expira_em = criada_em + 15 minutos` (CHECK). `executando` depois do prazo, pelo relógio do banco, é `acao_vencida`; `vencida` antes do prazo é `acao_ainda_valida`. Uma ativa (`aberta` ou `executando`) por conversa (índice único parcial): preparar de novo descarta a aberta anterior na mesma transação; uma `executando` não se troca. `resultado` é código fechado (`ok` ou o motivo da recusa), só no fim; `alvo_id` só na `confirmada`. `seq_resumo` é o próximo `seq` de `mensagens_dono` reservado na preparação; se uma mensagem do dono chegar antes de o resumo ser gravado, o resumo real tem `seq` maior, e o laço (PR B) o acha como a primeira mensagem da secretária com `seq >= seq_resumo`.
+
+O módulo (`src/db/modo-dono-acoes.ts`) tem três partes: consultas (agenda, horários livres, serviços e equipe, pendências, resumo do dia; nunca devolvem telefone de cliente); `preparar*` (resolvem os códigos da conversa, releem os alvos, conferem as regras sem gravar e escrevem o resumo com dados do BANCO, nunca do modelo; a aprovação leva o texto exato de `textoValorAprovado`); e `executarAcao` (consome o "sim" uma vez, chama a função do painel com a conta como ator e grava `confirmada` ou `falhou`). A fronteira R19: só ele importa a agenda interna, a configuração e os orçamentos do painel; nenhum módulo do Modo Dono importa `financeiro*` (Biome e teste DA22). Erro inesperado no meio da execução deixa a ação `interrompida` ("confira no painel").
+
+### Auditoria com canal (`auditoria.canal`, V1)
+
+Coluna `public.auditoria.canal text NULL`, CHECK `auditoria_canal_valido` (`canal IS NULL OR canal = 'modo_dono'`); nulo é o de sempre (painel, link, secretária). `app.auditar()` foi recriado com o mesmo nome, `SECURITY INVOKER` e `search_path`, e grava `nullif(current_setting('app.canal', true), '')`. Quem define `app.canal` é `comEmpresa`, lendo o contexto `AsyncLocalStorage` de `src/db/canal-auditoria.ts` (`comCanalDeAuditoria("modo_dono", fn)`), antes do primeiro `await`, com `set_config('app.canal', ..., true)` local à transação e só quando há canal. Sem contexto as consultas são exatamente as de antes (teste DA21). Contexto e não parâmetro porque as funções do painel (`marcar`, `criarBloqueio`, `aprovarOrcamento`, `liberarConversa`...) abrem as próprias transações e nenhuma assinatura precisou mudar. Toda gravação do `modo-dono-acoes.ts` (inclusive a da própria ação) leva o canal. Valor fora da lista faz o CHECK recusar e a mudança inteira falha.
+
+### Funções `SECURITY DEFINER` (no schema `app`, nunca em `plataforma`)
+
+`app.conta_pode_ser_dona(conta, empresa)` e `app.conta_pode_modo_dono(conta, empresa, canal)` leem `plataforma.contas` (que o app não lê, C3) sem SQL dinâmico e sem escrever. Regras do repositório: dono `zapat_owner`, `SET search_path = pg_catalog`, nomes qualificados, `REVOKE ALL FROM PUBLIC` e `GRANT EXECUTE` só para `zapat_app` (os gatilhos que as chamam são invoker e rodam como o app; `perfilDoRemetente` as chama direto, reconferindo a conta a cada mensagem). Por ficarem em `app`, o número e a lista de funções de `plataforma` (testes C2c e C2d) não mudam. As funções de gatilho novas são invoker, com `search_path` fixo e sem `EXECUTE` para `PUBLIC` nem para o app.
+
+### Quem é o remetente (R16)
+
+`perfilDoRemetente(empresaId, telefone)` (`src/db/modo-dono-telefones.ts`) decide pelo número, ANTES de qualquer chamada ao modelo: `dono` só se o telefone é um telefone ativo autorizado desta empresa e a conta dele ainda é uma conta `dono` ativa da empresa. Qualquer outra coisa (telefone inválido, de teste `+99900...`, desconhecido, de outra empresa, desligado, conta inativa ou de outro papel, erro de leitura) devolve `cliente`. Nunca devolve o telefone, nunca grava e só o tipo do erro vai para o aviso.
+
+### Travas, custo e cifra
+
+Classe de trava `7305` ("conversa do dono"): `dono:<empresa>:<conta>:<canal>` (abrir), `mensagens_dono:<conversa>` e `historico_dono:<conversa>` (o `seq`) e `ref:<conversa>` (numerar códigos). A vez do turno é a de sempre: 3 minutos (`turno_id`, `turno_desde`), `FOR NO KEY UPDATE`. Custo em inteiros: nano-dólar e microcentavo (teto de `nano × câmbio / 1000`), como na secretária. Campos cifrados novos em `CampoCifrado`: `telefones_dono.telefone`, `mensagens_dono.texto`, `historico_dono.blocos`, `acoes_dono.dados` e `acoes_dono.resumo`; o cofre é obtido ANTES de `comEmpresa`, a leitura é decifrada FORA da transação e dado que não decifra é erro fechado (`ErroModoDono("dado_ilegivel")`). Nenhum texto de conversa, resumo, dado de ação ou nome de cliente vai para log ou erro; nenhum erro do banco é lido por mensagem (só `code` e `constraint`).
+
+### R$ 0 (D7)
+
+`orcamentos_aprovado_maior_que_zero`: `aprovado_por IS NULL OR (valor_centavos IS NOT NULL AND valor_centavos > 0)`. Aprovar com R$ 0 deixa de existir para o painel e para o Modo Dono; o desconto de 100 % pela regra (sem `aprovado_por`) continua podendo dar R$ 0 (rever na 2.1c). `aprovarOrcamento` devolve `dado_invalido` para valor menor que 1 centavo antes da transação e a rota responde 400 com a mensagem; `lerValorCentavos` continua aceitando 0 (a leitura do valor é outra coisa). Em desenvolvimento, se a migração falhar por orçamento já aprovado com R$ 0, recriar o banco.
+
+### Limites conhecidos
+
+- Nenhum gatilho exige `conta_id` da conversa = ator da sessão: quem garante é o módulo (`ContextoDono` montado pelo backend a partir da conversa).
+- A pré-conferência de horário livre (preparar marcar e remarcar) é só um aviso: a trava de verdade é a do banco na execução (R1), e o "sim" que perde a corrida recebe `ocupado`.
+- O dono do banco pode desligar gatilhos (como nas fatias anteriores); os testes só o fazem para envelhecer uma ação ou uma janela.
+
+### Para testes
+
+`test/ajudantes/modo-dono.ts` (`modoDonoDe`, `mundoDono`, `cenaDono`, `semearConta`, `autorizarTelefone` como dono do banco com a conta como ator, `abrirConversaDono`, `envelhecerAcao`, `deslocarJanelaDono`, `codigoDe`, `auditoriaComCanal`). Arquivos: `test/modo-dono-banco.test.ts` (DA1 a DA9), `-conversas` (DA10 a DA14), `-telefones` (DA15), `-acoes` (DA16 a DA20), `-fronteira` (DA22 e V7), `test/canal-auditoria.test.ts` (DA21 e V1) e `test/orcamentos-zero.test.ts` (DA23). Nunca rodar a suíte em dois processos ao mesmo tempo (Postgres compartilhado).
+
+### Reversão
+
+A migração só acrescenta (e troca o corpo de `app.auditar()`, que continua gravando `NULL` em `canal` sem contexto); o bloco `down` é vazio. Reverter é recriar o banco de desenvolvimento.
+
 ## Migrações
 
 [dbmate](https://github.com/amacneil/dbmate) (pacote npm `dbmate`), SQL puro em `db/migracoes/`, só para frente (o bloco `-- migrate:down` existe vazio porque o dbmate o exige). Cada arquivo roda numa transação. Comando: `pnpm db:migrate` (usa `DATABASE_URL_OWNER`). Em produção só por implantação versionada, nunca à mão (premissas, seção 5).
