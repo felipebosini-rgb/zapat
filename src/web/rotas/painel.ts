@@ -1,10 +1,12 @@
 import type { FastifyInstance, FastifyRequest } from "fastify";
+import { contarEsperandoRecebido } from "../../db/financeiro-dia.ts";
 import { comEmpresa } from "../../db/index.ts";
 import { contarMarcacoesDoLinkHoje } from "../../db/link-resumo.ts";
 import { contarEsperando } from "../../db/orcamentos-painel.ts";
 import { contarAvisos } from "../../db/secretaria-painel.ts";
 import type { EmpresaId } from "../../dominio/empresa-id.ts";
 import { botao, formulario } from "../formularios.ts";
+import { solicitanteDaRequisicao } from "../guarda-financeiro.ts";
 import { exigirSessao, sessaoDaRequisicao } from "../guardas.ts";
 import { type HtmlSeguro, html } from "../html.ts";
 import { renderizarPagina } from "../layout.ts";
@@ -110,6 +112,36 @@ async function avisoDaSecretaria(
   }
 }
 
+/** "1 atendimento de hoje já aconteceu e espera Recebido." / "N atendimentos de hoje já aconteceram e esperam Recebido." */
+function textoDeAtendimentosEsperandoRecebido(n: number): string {
+  return n === 1
+    ? "1 atendimento de hoje já aconteceu e espera Recebido."
+    : `${n} atendimentos de hoje já aconteceram e esperam Recebido.`;
+}
+
+/**
+ * Aviso do financeiro (fatia 2.5b-2): quantos atendimentos de hoje já começaram e ainda esperam
+ * "Recebido", com atalho para o financeiro. Some com 0. Só dono e administrador atuando (quem
+ * chama já deixou o funcionário de fora). É informação de apoio: se falhar, o início continua (o
+ * log leva só o tipo do erro, nunca dado nenhum).
+ */
+async function avisoDoFinanceiro(req: FastifyRequest): Promise<HtmlSeguro | ""> {
+  try {
+    const n = await contarEsperandoRecebido(solicitanteDaRequisicao(req));
+    if (n === 0) {
+      return "";
+    }
+    return html`<p class="ax-nota"><strong>${textoDeAtendimentosEsperandoRecebido(n)}</strong> <a href="/painel/financeiro">Abrir o financeiro</a></p>`;
+  } catch (erro) {
+    const nome = (erro as { name?: unknown }).name;
+    req.log.warn(
+      { tipo: typeof nome === "string" ? nome : "Error" },
+      "aviso do financeiro indisponível",
+    );
+    return "";
+  }
+}
+
 /**
  * Início do painel. A empresa vem SEMPRE da sessão (`empresaEfetiva`): nenhum parâmetro da URL ou
  * do formulário escolhe a empresa. Dono: início simples com o nome da empresa. Funcionário: agenda
@@ -133,6 +165,8 @@ export function registrarPainel(app: FastifyInstance): void {
       sessao.papel === "funcionario" || empresaId === null
         ? ""
         : await avisoDoLink(req, sessao, empresaId);
+    const avisoFinanceiro =
+      sessao.papel === "funcionario" || empresaId === null ? "" : await avisoDoFinanceiro(req);
     const avisoSecretaria =
       sessao.papel === "funcionario" || empresaId === null
         ? ""
@@ -152,6 +186,7 @@ export function registrarPainel(app: FastifyInstance): void {
       titulo = empresa;
       conteudo = html`<div class="ax-cartao"><p class="ax-intro">Você está vendo o painel de ${empresa} como administrador da Axiordos.</p>
 ${formulario({ acao: "/admin/parar-atuar", csrf, filhos: botao("Parar de atuar nesta empresa", "linha") })}
+${avisoFinanceiro}
 ${avisoSecretaria}
 ${avisoOrcamentos}
 ${avisoLink}
@@ -160,6 +195,7 @@ ${linksDeConfiguracao()}
     } else {
       titulo = empresa;
       conteudo = html`<div class="ax-cartao"><p class="ax-intro">Olá, ${sessao.nome}. Este é o painel de ${empresa}.</p><p class="ax-nota">Aqui você configura o seu negócio.</p>
+${avisoFinanceiro}
 ${avisoSecretaria}
 ${avisoOrcamentos}
 ${avisoLink}
