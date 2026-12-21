@@ -1,3 +1,4 @@
+import { type ConfigAmbienteSecretaria, lerConfigSecretaria } from "../../src/config.ts";
 import type { Cofre } from "../../src/db/chaves.ts";
 import { obterCofre } from "../../src/db/chaves.ts";
 import {
@@ -22,9 +23,20 @@ import type { EmpresaId } from "../../src/dominio/empresa-id.ts";
 import type { ContextoDono, TipoReferencia } from "../../src/dominio/modo-dono.ts";
 import type { Canal } from "../../src/dominio/secretaria.ts";
 import { normalizarTelefone } from "../../src/dominio/telefone.ts";
+import {
+  criarLacoDono,
+  type LacoDono,
+  type MensagemDono,
+  type ResultadoReceberDono,
+} from "../../src/modo-dono/laco-dono.ts";
+import { montarContextoDoDono, VERSAO_DO_PROMPT_DONO } from "../../src/modo-dono/prompt-dono.ts";
+import type { LogSecretaria } from "../../src/secretaria/canal.ts";
+import { modeloInicial } from "../../src/secretaria/roteamento.ts";
 import { type Ambiente, comoDonoAtor, prepararCifra } from "./agenda.ts";
 import { criarConta } from "./banco.ts";
+import type { LinhaDeLog } from "./laco.ts";
 import { fone, type MundoLink, mundoLink } from "./link-marcacao.ts";
+import { criarModeloFalso, type ModeloFalso, type Passo } from "./modelo-falso.ts";
 import { type CenaOrc, cenaOrcamentos } from "./orcamentos.ts";
 import {
   CONTEXTO_TESTE,
@@ -323,4 +335,125 @@ export async function cenaDono(a: Ambiente): Promise<CenaDono> {
   const cena = await cenaOrcamentos(a, s);
   await prepararCifra(cena.empresa);
   return { ...cena, m: modoDonoDe(a), s };
+}
+
+// ---------------------------------------------------------------------------------------------
+// O laço do dono montado com modelo falso (fatia 2.1b, PR B)
+// ---------------------------------------------------------------------------------------------
+
+export interface MundoLacoDono {
+  readonly c: CenaDono;
+  readonly modelo: ModeloFalso;
+  readonly config: ConfigAmbienteSecretaria;
+  readonly laco: LacoDono;
+  /** Mensagens entregues ao canal (o que o dono recebeu). */
+  readonly saidas: Array<{ conversaId: string; texto: string }>;
+  readonly logs: LinhaDeLog[];
+  /** Relógio injetado (milissegundos). */
+  readonly relogio: { ms: number };
+  /** Manda uma mensagem do dono (simulador, a conta do dono da cena) e devolve o resultado. */
+  enviar(texto: string, o?: Partial<MensagemDono>): Promise<ResultadoReceberDono>;
+  /** A conversa do dono no simulador, aberta exatamente como o laço a abre. */
+  conversa(): Promise<ConversaDono>;
+  /** O código curto de um id nesta conversa. */
+  cod(tipo: TipoReferencia, id: string): Promise<string>;
+  /** O texto de cada mensagem da conversa, na ordem: [papel, texto]. */
+  transcricao(): Promise<Array<[string, string]>>;
+}
+
+export interface OpcoesLacoDono {
+  /** Variáveis de ambiente da secretária (teto, alerta, câmbio, limites...). */
+  readonly env?: Record<string, string>;
+  readonly tom?: "formal" | "informal";
+  readonly cena?: CenaDono;
+}
+
+/**
+ * O laço do dono sobre o banco de verdade e um modelo falso. O roteiro pode ser a lista de passos ou
+ * uma função que a monta olhando o mundo (para os passos usarem `w.cod(...)`).
+ */
+export async function montarLacoDono(
+  a: Ambiente,
+  roteiro: readonly Passo[] | ((w: MundoLacoDono) => readonly Passo[]),
+  o: OpcoesLacoDono = {},
+): Promise<MundoLacoDono> {
+  const c = o.cena ?? (await cenaDono(a));
+  const salvou = await c.s.config.salvarConfigSecretaria(c.empresa, a.ator, {
+    nomeAtendente: "Ana",
+    tom: o.tom ?? "informal",
+    informarPrecos: true,
+    informacoesNegocio: "Atendemos de segunda a sábado. Aceitamos Pix.",
+  });
+  if (!salvou.ok) {
+    throw new Error("configuração da atendente recusada");
+  }
+  const config = lerConfigSecretaria(o.env ?? {});
+  const saidas: MundoLacoDono["saidas"] = [];
+  const logs: LinhaDeLog[] = [];
+  const relogio = { ms: 1_000_000 };
+  const registrar =
+    (nivel: LinhaDeLog["nivel"]): LogSecretaria[typeof nivel] =>
+    (campos, msg) => {
+      logs.push({ nivel, campos: { ...campos }, msg });
+    };
+  const conversa = async (): Promise<ConversaDono> => {
+    const dados = await c.s.config.lerDadosDaEmpresa(c.empresa);
+    if (dados === null) {
+      throw new Error("empresa sem dados");
+    }
+    const r = await c.m.conversas.abrirOuAcharConversaDono({
+      empresaId: c.empresa,
+      contaId: c.conta,
+      canal: "simulador",
+      modeloInicial: modeloInicial(config),
+      contextoEmpresa: montarContextoDoDono(dados, "Ana"),
+      versaoPrompt: VERSAO_DO_PROMPT_DONO,
+    });
+    if (!r.ok) {
+      throw new Error(`abertura recusada: ${r.motivo}`);
+    }
+    return r.conversa;
+  };
+  // Os passos do roteiro só rodam durante `enviar`, quando o mundo já está inteiro.
+  const mundo = {
+    c,
+    config,
+    saidas,
+    logs,
+    relogio,
+    conversa,
+    cod: async (tipo: TipoReferencia, id: string): Promise<string> => {
+      const r = await c.m.acoes.registrarCodigos(ctxDono(await conversa()), tipo, [id]);
+      if (!r.ok) {
+        throw new Error(`códigos recusados: ${r.motivo}`);
+      }
+      return r.codigos.get(id) ?? "";
+    },
+    transcricao: async (): Promise<Array<[string, string]>> =>
+      (await c.m.conversas.transcricao(ctxDono(await conversa()))).map((m) => [m.autor, m.texto]),
+  } as { -readonly [K in keyof MundoLacoDono]: MundoLacoDono[K] };
+  mundo.modelo = criarModeloFalso(typeof roteiro === "function" ? roteiro(mundo) : roteiro);
+  mundo.laco = criarLacoDono({
+    modelo: mundo.modelo,
+    saida: {
+      entregar: async (conversaId, texto) => {
+        saidas.push({ conversaId, texto });
+      },
+    },
+    config,
+    conversas: c.m.conversas,
+    acoes: c.m.acoes,
+    configEmpresa: c.s.config,
+    log: { info: registrar("info"), warn: registrar("warn"), error: registrar("error") },
+    agora: () => relogio.ms,
+  });
+  mundo.enviar = (texto, extra = {}) =>
+    mundo.laco.receber({
+      empresaId: c.empresa,
+      contaId: c.conta,
+      canal: "simulador",
+      texto,
+      ...extra,
+    });
+  return mundo;
 }

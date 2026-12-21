@@ -150,12 +150,22 @@ export interface OpcoesSecretariaDoAmbiente {
   readonly fabricaDoModelo?: (opcoes: { chave: string }) => ModeloConversa;
 }
 
+/** O que o ambiente sabe do modelo: a configuração e a hora de montar o adaptador (só uma vez). */
+export interface ModeloDoAmbiente {
+  readonly config: ConfigAmbienteSecretaria;
+  /** Monta o adaptador com a chave do ambiente. Só aqui a fábrica (e o SDK) é chamada. */
+  readonly criarModelo: () => ModeloConversa;
+}
+
 /**
- * A secretária do ambiente: sem `ANTHROPIC_API_KEY` devolve `null` (secretária desligada) e o
- * adaptador real NUNCA é montado, então nenhuma chamada à API é possível. O resto do sistema sobe
- * normalmente sem a chave.
+ * O modelo do ambiente, para quem monta um cérebro (a secretária e o Modo Dono): sem
+ * `ANTHROPIC_API_KEY` devolve `null` e o adaptador real NUNCA é montado. É a única porta para
+ * `modelo-anthropic.ts` (teste P15): nenhum outro arquivo o importa.
  */
-export function criarSecretariaDoAmbiente(opcoes: OpcoesSecretariaDoAmbiente): Secretaria | null {
+export function modeloDoAmbiente(opcoes: {
+  readonly env?: Readonly<Record<string, string | undefined>>;
+  readonly fabricaDoModelo?: (opcoes: { chave: string }) => ModeloConversa;
+}): ModeloDoAmbiente | null {
   const env = opcoes.env ?? process.env;
   const chave = lerChaveAnthropic(env);
   if (chave === null) {
@@ -163,11 +173,28 @@ export function criarSecretariaDoAmbiente(opcoes: OpcoesSecretariaDoAmbiente): S
   }
   const config = lerConfigSecretaria(env);
   const fabrica = opcoes.fabricaDoModelo ?? criarModeloAnthropic;
+  return { config, criarModelo: () => fabrica({ chave }) };
+}
+
+/**
+ * A secretária do ambiente: sem `ANTHROPIC_API_KEY` devolve `null` (secretária desligada) e o
+ * adaptador real NUNCA é montado, então nenhuma chamada à API é possível. O resto do sistema sobe
+ * normalmente sem a chave.
+ */
+export function criarSecretariaDoAmbiente(opcoes: OpcoesSecretariaDoAmbiente): Secretaria | null {
+  const env = opcoes.env ?? process.env;
+  const base = modeloDoAmbiente({
+    env,
+    ...(opcoes.fabricaDoModelo === undefined ? {} : { fabricaDoModelo: opcoes.fabricaDoModelo }),
+  });
+  if (base === null) {
+    return null;
+  }
   const pastaDasFotos = lerFotosDir(env);
   return criarSecretaria({
-    modelo: fabrica({ chave }),
+    modelo: base.criarModelo(),
     saida: opcoes.saida,
-    config,
+    config: base.config,
     armazenamento: pastaDasFotos === null ? null : criarArmazenamentoDeDisco(pastaDasFotos),
     ...(opcoes.log === undefined ? {} : { log: opcoes.log }),
   });
