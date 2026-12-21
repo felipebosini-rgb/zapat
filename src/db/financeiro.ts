@@ -513,7 +513,7 @@ interface LinhaLancamento {
   estado: EstadoDoLancamento;
 }
 
-const ATIVO_SEM_ESTORNO = `l.estorno_de IS NULL
+export const ATIVO_SEM_ESTORNO = `l.estorno_de IS NULL
   AND NOT EXISTS (SELECT 1 FROM public.lancamentos e
                    WHERE e.empresa_id = l.empresa_id AND e.estorno_de = l.id)`;
 
