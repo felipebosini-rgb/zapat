@@ -4,7 +4,7 @@ Dec 16, 2026 @Felipe Baptista
 
 Este documento é a fonte das premissas do sistema. Todo contrato de tarefa o cita como leitura obrigatória; o que não estiver aqui é decidido pelo Felipe, não pelo agente. Base: [plano de arquitetura](https://claude.ai/artifact/SbYKCUQAYVkbAaffmtpGwF) e decisões de 15 e 16/12/2026.
 
-As decisões de cada fatia, com motivo, estão em [decisoes.md](decisoes.md) (seções 9 a 16 e 18 a 22, mesma numeração de antes). Como trabalhar neste repositório: [CLAUDE.md](../CLAUDE.md). Armadilhas já medidas: [fatos-da-base.md](fatos-da-base.md).
+As decisões de cada fatia, com motivo, estão em [decisoes.md](decisoes.md) (seções 9 a 16 e 18 a 24, mesma numeração de antes). Como trabalhar neste repositório: [CLAUDE.md](../CLAUDE.md). Armadilhas já medidas: [fatos-da-base.md](fatos-da-base.md).
 
 ## 1. Escopo
 
