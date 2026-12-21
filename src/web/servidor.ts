@@ -16,6 +16,7 @@ import { comEmpresa } from "../db/com-empresa.ts";
 import { criarOrcamentosPainel, type OrcamentosPainel } from "../db/orcamentos-painel.ts";
 import type { Plataforma } from "../db/plataforma.ts";
 import type { EnviadorEmail } from "../email/enviador.ts";
+import type { LacoDono } from "../modo-dono/laco-dono.ts";
 import type { Secretaria } from "../secretaria/canal.ts";
 import { aquecerHashFicticio } from "../seguranca/senha-hash.ts";
 import "./contexto.ts";
@@ -35,6 +36,7 @@ import { registrarOrcamentos } from "./rotas/orcamentos.ts";
 import { registrarPainel } from "./rotas/painel.ts";
 import { registrarProfissionais } from "./rotas/profissionais.ts";
 import { registrarSecretaria } from "./rotas/secretaria.ts";
+import { registrarSecretariaDono } from "./rotas/secretaria-dono.ts";
 import { registrarSecretariaSimulador } from "./rotas/secretaria-simulador.ts";
 import { registrarSecretariaSimuladorFoto } from "./rotas/secretaria-simulador-foto.ts";
 import { type BuscarSessao, buscarSessaoNoBanco } from "./sessao.ts";
@@ -63,6 +65,11 @@ export interface OpcoesServidor {
    * Testes injetam uma montada com o modelo falso; `main.ts` usa `criarSecretariaDoAmbiente`.
    */
   readonly secretaria?: Secretaria | null;
+  /**
+   * O Modo Dono por texto (a tela "Falar como dono"). `null` ou ausente = desligado neste ambiente.
+   * Testes injetam um laço com o modelo falso; `main.ts` usa `criarModoDonoDoAmbiente`.
+   */
+  readonly modoDono?: LacoDono | null;
   /**
    * Onde moram as fotos de orçamento (a MESMA pasta da secretária, para o dono ver a foto que o
    * cliente mandou). Ausente ou `null` = sem armazenamento: a foto responde 404. `main.ts` usa a
@@ -206,6 +213,7 @@ export async function criarServidor(opcoes: OpcoesServidor): Promise<FastifyInst
     enviador,
     plataforma: opcoes.plataforma ?? SEM_PLATAFORMA,
     secretaria: opcoes.secretaria ?? null,
+    modoDono: opcoes.modoDono ?? null,
     configSecretaria: opcoes.configSecretaria ?? lerConfigSecretaria({}),
     buscarSessao:
       opcoes.buscarSessao ??
@@ -274,6 +282,7 @@ export async function criarServidor(opcoes: OpcoesServidor): Promise<FastifyInst
   registrarSecretaria(app);
   registrarSecretariaSimulador(app);
   registrarSecretariaSimuladorFoto(app);
+  registrarSecretariaDono(app);
   // Orçamentos do painel (fatia 2.1a). O módulo nasce na primeira requisição: o cofre só existe com
   // o banco e a chave mestra, que um servidor de teste sem banco não tem.
   let orcamentosPainel: OrcamentosPainel | undefined = opcoes.orcamentosPainel;

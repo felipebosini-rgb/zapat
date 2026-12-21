@@ -72,6 +72,7 @@
 .pn-balao{max-width:min(560px,92%);padding:10px 14px;border:1px solid var(--ax-linha);border-radius:10px;background:var(--ax-papel);color:var(--ax-tinta)}
 .pn-balao.cliente{justify-self:start}
 .pn-balao.secretaria{justify-self:end;background:var(--ax-claro);border-color:var(--ax-petroleo)}
+.pn-balao.dono{justify-self:start}
 .pn-balao-autor{display:block;margin-bottom:2px;font-size:13px;color:var(--ax-mut2)}
 .pn-balao p{margin:0;white-space:pre-wrap;overflow-wrap:anywhere}
 .pn-avisos{list-style:none;margin:0;padding:0;display:grid;gap:14px}

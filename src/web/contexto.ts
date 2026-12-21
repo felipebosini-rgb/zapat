@@ -1,6 +1,7 @@
 import type { ConfigAmbienteSecretaria, ConfigPainel } from "../config.ts";
 import type { Plataforma } from "../db/plataforma.ts";
 import type { EnviadorEmail } from "../email/enviador.ts";
+import type { LacoDono } from "../modo-dono/laco-dono.ts";
 import type { Secretaria } from "../secretaria/canal.ts";
 import type { BuscarSessao } from "./sessao.ts";
 
@@ -17,6 +18,8 @@ export interface ContextoPainel {
    * chama o modelo. Os testes injetam uma com o modelo falso.
    */
   readonly secretaria: Secretaria | null;
+  /** O Modo Dono por texto (a tela "Falar como dono"): `null` = desligado neste ambiente, como sem chave. */
+  readonly modoDono: LacoDono | null;
   /** Configuração da secretária (modelo inicial, limite diário do simulador...), só para ler. */
   readonly configSecretaria: ConfigAmbienteSecretaria;
   /**

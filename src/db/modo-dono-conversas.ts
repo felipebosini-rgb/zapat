@@ -167,6 +167,12 @@ export interface ModoDonoConversas {
    */
   abrirOuAcharConversaDono(entrada: EntradaConversaDono): Promise<ResultadoAberturaDono>;
   lerConversaDono(empresaId: EmpresaId, conversaDonoId: string): Promise<ConversaDono | null>;
+  /** A conversa desta pessoa neste canal que ainda está na janela de 24 h, ou `null`. Só lê. */
+  conversaAbertaDoDono(
+    empresaId: EmpresaId,
+    contaId: ContaId,
+    canal: Canal,
+  ): Promise<ConversaDono | null>;
   /**
    * Grava a mensagem do dono (nunca se perde): `seq` sem buraco nem repetição, atribuído sob
    * trava. `idExterno` (id da mensagem na Meta, 1.4) repetido: `duplicada` (R6).
@@ -641,6 +647,33 @@ export function criarModoDonoConversas({
         return null;
       }
       return noModoDono(empresaId, (tx) => lerLinhaConversa(tx, empresaId, conversaId), null);
+    },
+
+    async conversaAbertaDoDono(empresaId, contaIdBruta, canal) {
+      let conta: ContaId;
+      try {
+        conta = parseContaId(contaIdBruta);
+      } catch {
+        return null;
+      }
+      if (!ehUmDe(CANAIS, canal)) {
+        return null;
+      }
+      return noModoDono(
+        empresaId,
+        async (tx) => {
+          const { rows } = await tx.query<{ id: string }>(
+            `SELECT id FROM public.conversas_dono
+              WHERE empresa_id = $1 AND conta_id = $2 AND canal = $3
+                AND janela_fim > clock_timestamp()
+              ORDER BY janela_fim DESC LIMIT 1`,
+            [empresaId, conta, canal],
+          );
+          const achada = rows[0];
+          return achada === undefined ? null : lerLinhaConversa(tx, empresaId, achada.id);
+        },
+        null,
+      );
     },
 
     async gravarMensagemDono(ctx, texto, idExterno) {
@@ -1139,6 +1172,11 @@ export const abrirOuAcharConversaDono: ModoDonoConversas["abrirOuAcharConversaDo
   padrao().abrirOuAcharConversaDono(entrada);
 export const lerConversaDono: ModoDonoConversas["lerConversaDono"] = (empresaId, conversaId) =>
   padrao().lerConversaDono(empresaId, conversaId);
+export const conversaAbertaDoDono: ModoDonoConversas["conversaAbertaDoDono"] = (
+  empresaId,
+  contaId,
+  canal,
+) => padrao().conversaAbertaDoDono(empresaId, contaId, canal);
 export const gravarMensagemDono: ModoDonoConversas["gravarMensagemDono"] = (
   ctx,
   texto,

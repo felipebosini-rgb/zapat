@@ -16,6 +16,7 @@
     "admin:criar": "node --env-file-if-exists=.env scripts/criar-admin.ts",
     "chave:rotacionar": "node --env-file-if-exists=.env scripts/rotacionar-chave-mestra.ts",
     "secretaria:suite": "node --env-file-if-exists=.env scripts/secretaria-suite.ts",
+    "modo-dono:suite": "node --env-file-if-exists=.env scripts/modo-dono-suite.ts",
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
     "lint": "biome check ."

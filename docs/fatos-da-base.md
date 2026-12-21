@@ -10,8 +10,13 @@ Armadilhas já medidas neste repositório, com origem e data. Só entra o que fo
 ## Testes
 
 - **O banco de testes é zerado a cada execução.** `test/global-setup.ts` recusa qualquer banco cujo nome não termine em `_teste` e roda as migrações do zero. Origem: `test/global-setup.ts`, conferido em 21/12/2026.
-- **Os arquivos de teste rodam um de cada vez** (`fileParallelism: false` em `vitest.config.ts`), porque compartilham o banco. `pnpm test` completo leva cerca de 4 minutos. Origem: fatia 2.5a, 17/12/2026.
+- **Os arquivos de teste rodam um de cada vez** (`fileParallelism: false` em `vitest.config.ts`), porque compartilham o banco. `pnpm test` completo leva de 8 a 11 minutos neste ambiente (480 a 664 s, 148 arquivos). Origem: fatia 2.5a, 17/12/2026; medido de novo na 2.1b, 21/12/2026.
 - **A suíte de conversas (`pnpm secretaria:suite`) também zera o banco de testes:** não rode junto com `pnpm test`. Origem: suíte real da secretária, 17/12/2026.
+- **Leitura como dono do banco em teste passa por `comoDono(dono, empresa, ...)`** (FORCE RLS, ver `banco.md`): sem empresa, o SELECT volta vazio, sem erro. E o `zapat_app` não tem UPDATE em `public.empresas` (desativar empresa em teste, só como dono). Origem: fatia 2.1b PR C, 21/12/2026.
+- **"ok" vale como "sim" no Modo Dono:** depois de um resumo, "ok" grava a ação. Origem: fatia 2.1b PR C, 21/12/2026.
+- **Modelo falso:** cada chamada esperada precisa de um passo; sem passo, `criarModeloFalso` lança "o modelo falso ficou sem roteiro". Origem: fatia 2.1b PR C, 21/12/2026.
+- **`\b` do JavaScript não casa depois de letra acentuada** (`/\bRô\b/` falha em "com o Rô."). Para nomes, use `(?<!\p{L})Nome(?!\p{L})` com a flag `iu`. Origem: fatia 2.1b PR C, 21/12/2026.
+- **Suíte de dono (`pnpm modo-dono:suite`):** a conferência do dono-01 e do dono-02 lê o texto da resposta com regras fixas; o relatório só tem códigos. `ver_agenda` devolve início e fim de cada item, e o modelo escreve "uma linha por item" com rótulo antes de ":" ou entre parênteses. Se a rodada real mostrar `nao_cita_faixa_livre` ou `nao_cita_os_atendimentos`, conferir primeiro os limites conhecidos do resumo da fatia. Origem: fatia 2.1b PR C, 21/12/2026.
 
 ## Ambiente de nuvem (sessões do Claude)
 

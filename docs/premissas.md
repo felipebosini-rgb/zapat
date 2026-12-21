@@ -15,7 +15,7 @@ As decisões de cada fatia, com motivo, estão em [decisoes.md](decisoes.md) (se
 | Papel | Quem é | Como usa |
 | --- | --- | --- |
 | Cliente final | Quem escreve para o negócio | Só WhatsApp, sem cadastro |
-| Dono do negócio | Contratante do plano | WhatsApp (Modo Dono, texto e áudio) e painel web |
+| Dono do negócio | Contratante do plano | WhatsApp (Modo Dono, texto e áudio; por texto desde a 2.1b, áudio na 2.1d) e painel web |
 | Funcionário | Profissional que atende (ex.: a Ju do salão) | Painel web, só a própria agenda |
 | Administrador Axiordos | Equipe da Axiordos | Painel web: implanta e configura negócios |
 
@@ -24,7 +24,7 @@ As decisões de cada fatia, com motivo, estão em [decisoes.md](decisoes.md) (se
 1. Cliente tira dúvida de serviço, preço ou horário e recebe resposta humanizada.
 2. Cliente marca, remarca ou cancela; recebe lembrete 24 h e 2 h antes.
 3. Cliente pede orçamento (com foto, se for o caso); sai dentro das regras do dono ou vai ao dono.
-4. Dono gerencia a agenda e recebe resumos pelo WhatsApp (Modo Dono).
+4. Dono gerencia a agenda e recebe resumos pelo WhatsApp (Modo Dono; por texto desde a 2.1b, áudio na 2.1d).
 5. Axiordos implanta um negócio novo pelo painel e ele entra em produção.
 
 **Como saber que deu certo:** um negócio piloto atende clientes reais por uma semana sem o dono precisar corrigir a agenda; em teste com pessoas reais, a maioria não percebe que é automático.
@@ -72,7 +72,7 @@ As decisões de cada fatia, com motivo, estão em [decisoes.md](decisoes.md) (se
 | R18 | Valor dito ao cliente vem da tabela, de desconto dentro do máximo calculado pelo backend, ou de orçamento aprovado pelo dono; a secretária nunca estima | Ferramenta recusa + guarda de saída + teste (teste: `orcamentos-*`) |
 | R19 | Só números autorizados, lista de clientes e financeiro são exclusivos do painel com login. Preços e descontos podem mudar pelo WhatsApp, com "sim" do dono; cada mudança de configuração gera uma versão, a de dinheiro avisa o dono por e-mail, e tudo se desfaz no painel (revista pelo Felipe em 17/12/2026, com a configuração guiada) | Ferramentas do Modo Dono sem as ações exclusivas do painel; versão, e-mail e desfazer + teste |
 
-R1 a R11 confirmadas pelo Felipe. **R18 está em vigor desde a 2.1a** (`decisoes.md`, seção 21). **R16, R17 e R19 entram em vigor nas fatias 2.1b e 2.1c** (Modo Dono por texto e configuração guiada); até lá são só a regra, sem código nem teste.
+R1 a R11 confirmadas pelo Felipe. **R18 está em vigor desde a 2.1a** (`decisoes.md`, seção 21). **R16 e R17 em vigor desde a 2.1b** (no simulador; a separação pelo número é testada com números falsos e liga de verdade na 1.4). **R19 em vigor na parte das ferramentas do Modo Dono** (sem financeiro, lista de clientes nem telefones); versão, e-mail e desfazer chegam com a 2.1c. Ver `decisoes.md`, seção 23.
 
 ## 4. Arquitetura e decisões
 
@@ -155,6 +155,8 @@ Dependência externa: a fatia 1.4 precisa do Meta Business da Axiordos verificad
 Nota (17/12/2026): a 1.5 foi dividida, e a 1.5a (secretária testada pelo simulador do painel) veio antes da 1.4. Ver `decisoes.md`, seção 18.
 
 Nota (17/12/2026): a etapa 2 (financeiro) começou pela fatia 2.5a, banco e regras do financeiro simples, sem telas. Ver `decisoes.md`, seção 19.
+
+Nota (21/12/2026): o Modo Dono por texto (fatia 2.1b) entrou pelo simulador do painel, em "Falar como dono". Ver `decisoes.md`, seção 23.
 
 ## 8. Testes, implantação e desenvolvimento com IA
 

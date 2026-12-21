@@ -250,7 +250,7 @@ ${botao("Enviar foto", "linha")}</form>`
 </section>`
 }
 ${custo === null || conversa === null ? "" : blocoDeCusto(conversa, custo, fuso)}
-<p class="pn-links"><a href="/painel/secretaria">Configurar a secretária</a><a href="/painel/secretaria/avisos">Avisos</a></p>`,
+<p class="pn-links"><a href="/painel/secretaria">Configurar a secretária</a><a href="/painel/secretaria/dono">Falar como dono</a><a href="/painel/secretaria/avisos">Avisos</a></p>`,
     });
   }
 
