@@ -20,7 +20,7 @@ Valem para toda thread e toda PR, no lugar da tabela da FABLE. Nunca trocar o pr
 
 **Fable médio, diretor.** Monta as diretrizes com o Felipe no briefing, define arquitetura e plano e escreve o briefing do programador. Não programa. Números esperados de cálculo (dinheiro, datas, cota) saem de conta rodada em código, não de conta à mão.
 
-**Briefing do programador.** O diretor preenche: o que ler, o que mudar, o que não tocar, tabela de casos de teste (entrada, esperado, origem do número), testes autorizados a mudar, critérios de aceite e formato do relatório. Regras fixas, copiadas sem reescrever:
+**Briefing do programador.** O diretor preenche: o que ler, o que mudar, o que não tocar, tabela de casos de teste (entrada, esperado, faixa aceita quando houver, origem do número), testes autorizados a mudar, critérios de aceite e formato do relatório. Regras fixas, copiadas sem reescrever:
 1. Só dentro do repositório, sem commit, push nem PR (quem publica é a thread de coordenação).
 2. Relatório gravado em arquivo; nunca usar ferramentas de mensagem.
 3. Ler antes `docs/fatos-da-base.md`; fato novo vai numa seção "Fatos novos" do relatório.
@@ -28,16 +28,16 @@ Valem para toda thread e toda PR, no lugar da tabela da FABLE. Nunca trocar o pr
 5. Testes existentes passam sem edição, salvo os listados.
 6. Dinheiro em centavos inteiros: esperado exato, sem faixa. Onde o briefing der faixa (ex.: custo medido da API), dentro dela o programador grava o valor medido, explica e segue. Só para se sair da faixa, se uma regra conflitar com um exemplo ou se um teste não autorizado falhar.
 7. Mutantes na 1ª entrega: trocar à mão sinais, limites e constantes de cada função nova e confirmar que algum teste falha; mutante vivo = escrever o teste que falta.
-8. Rodada de correção: só os testes dos arquivos alterados; `pnpm test` inteiro uma vez, no fechamento.
+8. Rodada de correção: só os testes dos arquivos alterados; os três comandos da CI (`pnpm typecheck`, `pnpm lint`, `pnpm test`) uma vez, no fechamento.
 9. Ferramenta de edição negada: parar e relatar.
 
 **Haiku alto, programador.** Esforço alto por padrão e sempre no que é crítico (lista acima). Médio só em tela sem conta crítica. Entrega o relatório em arquivo; a thread de coordenação lê e passa para a revisão.
 
 **Opus alto, revisor de todas as threads e PRs.** 1ª revisão completa, com mutantes e sondas próprias. Da 2ª em diante olha só o que mudou quando a correção mexe apenas em testes, docs ou tela; o que é crítico (lista acima) tem revisão completa sempre.
 
-**Contagem de rodadas.** Conta por parte e por causa: produto, teste, previsão do diretor, fato da base, projeto. Só "produto" conta no limite do programador (passou de 3: confirmar esforço alto e avisar o Felipe). Escada: 3ª rodada, briefing v2 consolidado; 5ª, dividir a parte e chamar um consultor Fable para a especificação; 8ª, parar e perguntar ao Felipe por card.
+**Contagem de rodadas.** Conta por fatia e por causa: produto, teste, previsão do diretor, fato da base, projeto. Só "produto" conta no limite do programador (passou de 3: confirmar esforço alto e avisar o Felipe). Escada: 3ª rodada, briefing v2 consolidado, com faixa de medição; 5ª, dividir a fatia e chamar um consultor Fable para a especificação; 8ª, parar e perguntar ao Felipe por card.
 
-**Fechamento de cada parte.** Os "Fatos novos" do relatório vão para `docs/fatos-da-base.md`; resumo e encerramento da thread conforme "Processo" abaixo.
+**Fechamento de cada fatia.** Os "Fatos novos" do relatório vão para `docs/fatos-da-base.md`; resumo e encerramento da thread conforme "Processo" abaixo.
 
 ## Exceção à aprovação (Felipe, 16/12/2026)
 PR deste repositório pode ser mesclada sem pedir, depois da CI verde e da revisão; só informar o Felipe. Implantação em produção, mudança de escopo e de decisão aprovada continuam exigindo o ok dele.
@@ -49,6 +49,9 @@ PR deste repositório pode ser mesclada sem pedir, depois da CI verde e da revis
 - Correção de defeito começa por um teste que falha sem a correção e passa com ela, quando praticável.
 - Cálculo tem teste de caso normal e de caso degenerado (zero, vazio, limite).
 - Mudou comportamento: atualizar a documentação na mesma tarefa. Regra cobrada por máquina (Biome, CI) não se repete em texto: aponta para a configuração.
+
+## Quando travar
+- Fora da escada do programador (coordenação, diretor, revisor): três tentativas falhas na mesma correção, parar, dividir a tarefa ou rever o desenho.
 
 ## Processo
 1. Ideia nova começa por um briefing, aprovado pelo Felipe antes do plano e do código.
