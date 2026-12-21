@@ -59,7 +59,7 @@ import {
 import { comCanalDeAuditoria } from "./canal-auditoria.ts";
 import { type CifradorEmpresa, type Cofre, obterCofre } from "./chaves.ts";
 import { type ComEmpresa, comEmpresa as comEmpresaPadrao, type Transacao } from "./com-empresa.ts";
-import { agoraDoBanco, diaDeHoje, horariosLivres, instanteLocal } from "./disponibilidade.ts";
+import { diaDeHoje, horariosLivres, instanteLocal } from "./disponibilidade.ts";
 import { ErroEmpresaInexistente } from "./erros-plataforma.ts";
 import { CLASSE_TRAVA_DONO, proximoSeqNaTransacao } from "./modo-dono-conversas.ts";
 import { criarOrcamentosPainel, type OrcamentosPainel } from "./orcamentos-painel.ts";
@@ -1269,7 +1269,6 @@ export function criarModoDonoAcoes({ comEmpresa, cofre }: OpcoesModoDonoAcoes): 
     if (!r.ok) {
       return r;
     }
-    const agora = await agoraDoBanco(ctx.empresaId);
     // Os próximos: atendimentos que ainda não terminaram, por hora (no dia de hoje; em outro dia, os primeiros).
     const hoje = await diaDeHoje(ctx.empresaId);
     const horaAgora =
@@ -1287,7 +1286,6 @@ export function criarModoDonoAcoes({ comEmpresa, cofre }: OpcoesModoDonoAcoes): 
             false,
           )
         : null;
-    void agora;
     const proximos = r.itens
       .filter((i) => i.tipo === "atendimento" && (horaAgora === null || i.horaFim > horaAgora))
       .slice(0, 5);
