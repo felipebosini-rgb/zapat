@@ -1,0 +1,251 @@
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import { lerEmpresa } from "../../db/configuracao.ts";
+import {
+  type ConversaDono,
+  type CustoDaConversaDono,
+  contextoDonoDe,
+  conversaAbertaDoDono,
+  custoDaConversaDono,
+  transcricao,
+} from "../../db/modo-dono-conversas.ts";
+import { lerConfigSecretaria } from "../../db/secretaria-config.ts";
+import { MENSAGEM_DONO_TEXTO_MAX } from "../../dominio/modo-dono.ts";
+import type { MotivoSubida } from "../../dominio/secretaria.ts";
+import { textoDoCorpo } from "../corpo.ts";
+import { avisoErro, avisoOk, botao, campoAreaTexto, formulario } from "../formularios.ts";
+import { empresaDaConfiguracao, exigirConfigurador, sessaoDaRequisicao } from "../guardas.ts";
+import { type HtmlSeguro, html } from "../html.ts";
+import { paginaErro } from "../layout.ts";
+import {
+  ehAdministradorAtuando,
+  entregarPagina,
+  formatarMicrocentavosEmReais,
+  TEXTO_DESLIGADA,
+} from "../secretaria-comum.ts";
+import { formatarDiaHora } from "./agenda.ts";
+
+/** Textos fixos da tela (constantes, para os testes importarem). */
+export const NOTA_DO_SIM =
+  "As mudanças só são gravadas depois do seu sim. Financeiro, lista de clientes e telefones autorizados ficam só no painel.";
+export const TEXTO_LGPD_DONO =
+  "As mensagens deste teste são enviadas ao Claude, da Anthropic, nos Estados Unidos, para gerar as respostas. Elas incluem dados da sua agenda e dos seus orçamentos.";
+export const AVISO_ADMIN = "Você está falando como Administrador Axiordos nesta empresa";
+export const MENSAGEM_RESPONDENDO =
+  "A secretária ainda está respondendo à mensagem anterior. A sua mensagem foi guardada e será respondida em seguida.";
+
+const URL_DONO = "/painel/secretaria/dono";
+const URL_DONO_MENSAGEM = "/painel/secretaria/dono/mensagem";
+const URL_CONFIGURAR = "/painel/secretaria?aviso=configurar";
+
+const ROTULO_SUBIDA: Readonly<Record<MotivoSubida, string>> = {
+  recusas_seguidas: "recusas seguidas das ferramentas",
+  ferramenta_repetida: "ferramenta repetida",
+  trocas_sem_resolver: "muitas trocas sem resolver",
+  cliente_repetiu: "o cliente repetiu a mensagem",
+  cliente_irritado: "o cliente ficou irritado",
+  pedir_reforco: "a própria secretária pediu reforço",
+  erro_modelo: "erro do modelo",
+};
+
+/**
+ * "Falar como dono" (fatia 2.1b, PR C): a tela do Modo Dono por texto, no painel. O dono (ou o
+ * administrador atuando) escreve como faria no WhatsApp e o laço do dono responde. A página não tem
+ * JavaScript: cada mensagem é um POST que roda o turno inteiro e volta por redirecionamento (POST,
+ * 303, GET). A empresa e a conta vêm SEMPRE da sessão; o canal é sempre o simulador. O GET só lê:
+ * nunca abre conversa. O custo aparece só para o administrador atuando, conferido antes de ler.
+ */
+export function registrarSecretariaDono(app: FastifyInstance): void {
+  const guarda = { preHandler: exigirConfigurador };
+
+  interface Estado {
+    readonly status?: number;
+    readonly texto?: string;
+    readonly erroCampo?: string;
+    readonly erroGeral?: string;
+    readonly respondendo?: boolean;
+  }
+
+  async function desenhar(
+    req: FastifyRequest,
+    reply: FastifyReply,
+    e: Estado,
+  ): Promise<FastifyReply> {
+    const sessao = sessaoDaRequisicao(req);
+    const empresaId = empresaDaConfiguracao(req);
+    const admin = ehAdministradorAtuando(sessao);
+
+    const [config, empresa, conversa] = await Promise.all([
+      lerConfigSecretaria(empresaId),
+      lerEmpresa(empresaId),
+      conversaAbertaDoDono(empresaId, sessao.contaId, "simulador"),
+    ]);
+    const fuso = empresa?.fusoHorario ?? "America/Sao_Paulo";
+    const nomeAtendente = config.nomeAtendente ?? "Secretária";
+    const mensagens = conversa === null ? [] : await transcricao(contextoDonoDe(conversa));
+    // O custo é da Axiordos: só o administrador atuando lê. Papel conferido ANTES da leitura.
+    const custo =
+      conversa !== null && admin ? await custoDaConversaDono(empresaId, conversa.id) : null;
+
+    return entregarPagina(req, reply, {
+      ...(e.status ? { status: e.status } : {}),
+      titulo: "Falar como dono",
+      largura: "larga",
+      conteudo: (
+        csrf,
+      ) => html`${e.erroGeral ? avisoErro(e.erroGeral) : ""}${e.respondendo ? avisoOk(MENSAGEM_RESPONDENDO) : ""}
+<div class="ax-aviso" role="note">${TEXTO_LGPD_DONO}</div>
+${admin ? html`<div class="ax-aviso" role="note">${AVISO_ADMIN}</div>` : ""}
+<section class="ax-cartao pn-bloco">
+<h2>Conversa com a secretária</h2>
+<p class="ax-nota">${NOTA_DO_SIM}</p>
+${
+  mensagens.length === 0
+    ? html`<p class="ax-nota">Ninguém escreveu ainda. Escreva um pedido, como faria no WhatsApp.</p>`
+    : html`<ol class="pn-chat">
+${mensagens.map(
+  (m) =>
+    html`<li class="pn-balao ${m.autor}"><span class="pn-balao-autor">${m.autor === "dono" ? "Você" : nomeAtendente}</span><p>${m.texto}</p></li>`,
+)}
+</ol>`
+}
+${formulario({
+  acao: URL_DONO_MENSAGEM,
+  csrf,
+  filhos: html`${campoAreaTexto({ nome: "texto", rotulo: "Escreva como faria no WhatsApp", valor: e.texto ?? "", ...(e.erroCampo ? { erro: e.erroCampo } : {}), maximo: MENSAGEM_DONO_TEXTO_MAX, linhas: 4, obrigatorio: true, ajuda: "A resposta pode levar alguns segundos." })}
+${botao("Enviar")}`,
+})}
+</section>
+${custo === null || conversa === null ? "" : blocoDeCusto(conversa, custo, fuso)}
+<p class="pn-links"><a href="/painel/secretaria">Configurar a secretária</a><a href="/painel/secretaria/testar">Testar a secretária</a></p>`,
+    });
+  }
+
+  function blocoDeCusto(
+    conversa: ConversaDono,
+    custo: CustoDaConversaDono,
+    fuso: string,
+  ): HtmlSeguro {
+    const soma = (f: (c: (typeof custo.chamadas)[number]) => number): number =>
+      custo.chamadas.reduce((t, c) => t + f(c), 0);
+    return html`<section class="ax-cartao pn-bloco">
+<h2>Custo desta conversa (só para a Axiordos)</h2>
+<dl class="pn-dados">
+<dt>Modelo atual</dt><dd>${conversa.modeloAtual}</dd>
+<dt>Subida de modelo</dt><dd>${
+      conversa.subiuEm === null
+        ? "Não subiu"
+        : html`Subiu em ${formatarDiaHora(conversa.subiuEm, fuso)}${conversa.motivoSubida ? html`, motivo: ${ROTULO_SUBIDA[conversa.motivoSubida]}` : ""}`
+    }</dd>
+<dt>Chamadas ao modelo</dt><dd class="pn-hora">${custo.chamadas.length}</dd>
+<dt>Tokens de entrada</dt><dd class="pn-hora">${soma((c) => c.tokensEntrada)}</dd>
+<dt>Tokens de saída</dt><dd class="pn-hora">${soma((c) => c.tokensSaida)}</dd>
+<dt>Cache lido</dt><dd class="pn-hora">${soma((c) => c.tokensCacheLeitura)}</dd>
+<dt>Cache gravado</dt><dd class="pn-hora">${soma((c) => c.tokensCacheEscrita5m + c.tokensCacheEscrita1h)}</dd>
+<dt>Custo</dt><dd class="pn-hora">${formatarMicrocentavosEmReais(custo.custoMicrocentavos)}</dd>
+<dt>Alerta de custo</dt><dd>${conversa.alertaCustoEm === null ? "Não atingido" : html`Atingido em ${formatarDiaHora(conversa.alertaCustoEm, fuso)}`}</dd>
+<dt>Teto de custo</dt><dd>${conversa.tetoEm === null ? "Não atingido" : html`Atingido em ${formatarDiaHora(conversa.tetoEm, fuso)}`}</dd>
+</dl>
+</section>`;
+  }
+
+  // -------------------------------------------------------------------------------------------
+  // Página
+  // -------------------------------------------------------------------------------------------
+
+  app.get<{ Querystring: { msg?: unknown } }>(URL_DONO, guarda, async (req, reply) => {
+    // Desligado neste ambiente: a página diz isso e não lê o banco.
+    if (req.server.painel.modoDono === null) {
+      return entregarPagina(req, reply, {
+        titulo: "Falar como dono",
+        conteudo: () =>
+          html`<div class="ax-cartao"><p class="ax-intro">${TEXTO_DESLIGADA}</p><p class="pn-links"><a href="/painel/secretaria">Configurar a secretária</a></p></div>`,
+      });
+    }
+    const config = await lerConfigSecretaria(empresaDaConfiguracao(req));
+    if (config.nomeAtendente === null) {
+      return reply.redirect(URL_CONFIGURAR, 303);
+    }
+    return desenhar(req, reply, { respondendo: req.query.msg === "respondendo" });
+  });
+
+  // -------------------------------------------------------------------------------------------
+  // Mensagem do dono
+  // -------------------------------------------------------------------------------------------
+
+  app.post(URL_DONO_MENSAGEM, guarda, async (req, reply) => {
+    const { modoDono } = req.server.painel;
+    if (modoDono === null) {
+      return reply.redirect(URL_DONO, 303);
+    }
+    const empresaId = empresaDaConfiguracao(req);
+    const sessao = sessaoDaRequisicao(req);
+    const bruto = textoDoCorpo(req.body, "texto");
+    const texto = bruto.replace(/\r\n?/g, "\n").trim();
+    if (texto === "") {
+      return desenhar(req, reply, { status: 400, erroCampo: "Escreva uma mensagem." });
+    }
+    if (texto.length > MENSAGEM_DONO_TEXTO_MAX) {
+      return desenhar(req, reply, {
+        status: 400,
+        texto,
+        erroCampo: `Use no máximo ${MENSAGEM_DONO_TEXTO_MAX.toLocaleString("pt-BR")} letras.`,
+      });
+    }
+
+    const r = await modoDono.receber({
+      empresaId,
+      contaId: sessao.contaId,
+      canal: "simulador",
+      texto,
+    });
+
+    switch (r.situacao) {
+      case "respondida":
+        return reply.redirect(URL_DONO, 303);
+      case "na_fila":
+        return reply.redirect(`${URL_DONO}?msg=respondendo`, 303);
+      case "recusada":
+        switch (r.motivo) {
+          case "nao_configurada":
+            return reply.redirect(URL_CONFIGURAR, 303);
+          case "limite_simulador":
+            return desenhar(req, reply, {
+              status: 429,
+              texto,
+              erroGeral: `Você chegou ao limite de mensagens de teste de hoje (${req.server.painel.configSecretaria.simuladorPorDia}). O limite protege o custo da Axiordos e volta amanhã.`,
+            });
+          case "desligada":
+            return desenhar(req, reply, {
+              status: 503,
+              erroGeral: "O Modo Dono não pode atender esta empresa agora.",
+            });
+          case "sem_permissao":
+            return reply
+              .code(403)
+              .type("text/html; charset=utf-8")
+              .send(
+                paginaErro(403, "Acesso negado", "Você não tem permissão para ver esta página."),
+              );
+          case "dado_invalido":
+            return desenhar(req, reply, {
+              status: 400,
+              texto,
+              erroGeral: "Não foi possível enviar esta mensagem. Confira o texto e tente de novo.",
+            });
+          case "duplicada":
+            return desenhar(req, reply, {
+              status: 409,
+              erroGeral: "Esta mensagem já foi recebida.",
+            });
+          default: {
+            const _exaustivo: never = r.motivo;
+            return _exaustivo;
+          }
+        }
+      default: {
+        const _exaustivo: never = r;
+        return _exaustivo;
+      }
+    }
+  });
+}

@@ -347,3 +347,40 @@ As três decisões do Felipe:
 | Teste antigo que o link novo contradiz | `test/financeiro-painel-inicio.test.ts` (linha 130) conferia que o início NÃO tinha o texto "Ajustes do financeiro"; com o link novo ele falha. Não foi alterado; a decisão é do Felipe | Lista fechada de testes alterados |
 | Testes existentes alterados | Só o G1 (números e lista de rotas); `financeiro-textos.test.ts` recebeu só acréscimos | Lista fechada |
 | Fica para depois | Taxa por parcelamento ou antecipação; exportar cadastros; cadastrar contas por voz (Modo Dono); agrupar o menu de configuração; botão para pagar conta fixa adiantada | Plano |
+
+## 23. Decisões da fatia 2.1b (Modo Dono por texto, 21/12/2026)
+
+A fatia 2.1b (Modo Dono por texto) entrou no simulador do painel, em "Falar como dono". Os rulings de execução (D1 a D9 do briefing do programador) ficam no resumo da fatia, não aqui.
+
+Decisões do briefing da fatia (decididas pelo Felipe em 21/12/2026):
+
+| Tema | Decisão | Motivo |
+| --- | --- | --- |
+| Onde roda | A 2.1b é no simulador: a tela "Falar como dono", para o dono e o administrador Axiordos atuando; funcionário nunca. A sessão do painel faz o papel do telefone pessoal | O WhatsApp só liga na 1.4; dá para testar as regras antes |
+| O que o dono faz por texto | Consulta a agenda e os horários livres, bloqueia e desbloqueia, marca, remarca e cancela com as regras do painel (R1, R3), aprova ou recusa orçamento e desconto com valor e validade, libera conversa calada (R8) e pede o resumo do dia | Escopo da primeira versão do Modo Dono |
+| Confirmação (R17) | Toda ação que grava mostra resumo e espera "sim"; o "sim" vale 15 minutos e só para o último resumo; comando novo cancela o anterior; consulta responde direto | O dono vê o que vai ser gravado antes de gravar |
+| Telefones autorizados (R16) | Tabela por empresa, até 2 telefones, só contas `dono`; a regra que separa dono de cliente pelo número é testada com números falsos; tela de cadastro e código de 6 dígitos ficam para a 1.4; os telefones só mudam pelo painel (R19) | O simulador não usa telefone; a regra já fica pronta e testada |
+| Número central | Revogado em 21/12: não existe número central da Axiordos. A secretária atua no WhatsApp Business de cada cliente e o dono escreve do telefone pessoal para o número da empresa. Dono com um chip só usa o painel | Mudança de desenho do Felipe em 21/12, no lugar do "número central" do briefing de 17/12 |
+| Modelo | O mesmo roteamento da secretária (Haiku 5.5 sobe para Sonnet 5.5), medido por um conjunto de dono na suíte real | Seção 17 das premissas |
+| Orçamento de R$ 0 | Barrado no painel e no Modo Dono | Pendência da 2.1a |
+| Financeiro | "Contas por voz" e qualquer financeiro no Modo Dono: fora; financeiro, lista de clientes e telefones autorizados só no painel (R19) | R19 |
+| Custo e plano | O Modo Dono não conta no plano (R11); teto de R$ 0,50 por 24 horas; auditoria com a conta do dono como autora e canal `modo_dono` | O custo é da Axiordos; a auditoria mostra por onde veio |
+| Fora da fatia | Cadastro de telefone com código, avisos ativos e resumo diário automático (1.4); configuração guiada, preços e descontos pelo WhatsApp (2.1c); áudio (2.1d); funcionário com Modo Dono; telefone dono de duas empresas | Fatias seguintes |
+| Pronto quando | No simulador, o dono aprova um orçamento e bloqueia um horário pelo Modo Dono; testes de R16, R17 e R19 passam; a suíte real ganha um conjunto de conversas de dono, com acerto e custo | Definido antes de programar |
+
+Decisões técnicas do plano (as 12 perguntas, todas aprovadas como recomendado pelo Felipe em 21/12/2026):
+
+| Tema | Decisão | Motivo |
+| --- | --- | --- |
+| Divisão | Três PRs: banco e regras; cérebro; tela e suíte | Cada um pede uma revisão diferente (SQL, separação e "sim", tela) |
+| Telefones sem tela até a 1.4 | Nenhum caminho de produção grava telefone autorizado: o app só lê e os testes gravam como dono do banco. Descartado: comando para a Axiordos no servidor | R19, e o simulador não usa telefone |
+| Tabelas próprias | As conversas do dono ficam em tabelas próprias, separadas de `conversas` | Ficam fora da cota (R11) e da caixa de clientes por construção; o banco recusa o ator da secretária nelas |
+| Códigos curtos | Gerados pelo sistema (P, S, A, B, O, C), válidos só na conversa do dia | O modelo nunca vê nem escolhe id de verdade |
+| "Sim" | Conferido pelo sistema antes do modelo; resumo escrito pelo sistema; um pedido por vez; um profissional por bloqueio | Quem grava é o sistema, com os dados que o dono viu |
+| Valor (R18) | O valor do orçamento é conferido no texto do dono; aprovar desconto só pelo valor final em reais nesta fatia (sem "dá 15 %") | Valor nunca vem do modelo |
+| Marcar | Só com o nome do cliente, como o painel | Mesma regra do painel |
+| Teto | R$ 0,50 por pessoa por janela de 24 horas, mesmo valor configurado da secretária; texto fixo ao bater; o "sim" de um resumo já mostrado ainda vale | O "sim" não chama o modelo |
+| Suíte | Comando próprio (`pnpm modo-dono:suite`). Descartado: `--conjunto dono` | Não muda a lista fixa de conjuntos nem teste antigo |
+| Origem | Agendamento do Modo Dono com origem "painel", sem selo novo; a marca `modo_dono` fica só na auditoria | Sem estado novo na agenda |
+| Desconto de 100 % | O desconto de 100 % pela regra automática continua podendo dar R$ 0 nesta fatia; rever na 2.1c | Fora do escopo da 2.1b |
+| Pronto quando | Como no briefing | Confirmado |

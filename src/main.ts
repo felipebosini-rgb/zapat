@@ -3,6 +3,7 @@ import { criarArmazenamentoDeDisco } from "./armazenamento/fotos.ts";
 import { lerConfigPainel, lerConfigSecretaria, lerFotosDir } from "./config.ts";
 import { plataforma } from "./db/index.ts";
 import { criarEnviador } from "./email/index.ts";
+import { criarModoDonoDoAmbiente } from "./modo-dono/ambiente-dono.ts";
 import { criarSecretariaDoAmbiente } from "./secretaria/canal.ts";
 import type { LogSecretaria } from "./secretaria/laco.ts";
 import { lerProvedorChaveMestra } from "./seguranca/chave-mestra.ts";
@@ -12,9 +13,9 @@ const config = lerConfigPainel();
 // Sem CHAVE_MESTRA válida o processo não sobe (falha fechada, em qualquer ambiente): sem ela não
 // há como cifrar nem decifrar os dados dos clientes. A chave nunca entra em `config`.
 lerProvedorChaveMestra(process.env);
-// A secretária só existe com ANTHROPIC_API_KEY; sem ela o painel sobe normalmente e o simulador diz
-// "A secretária está desligada neste ambiente." No simulador a saída não faz nada (a página lê as
-// mensagens gravadas); na 1.4 o WhatsApp liga aqui.
+// A secretária e o Modo Dono só existem com ANTHROPIC_API_KEY; sem ela o painel sobe normalmente e o
+// simulador diz "A secretária está desligada neste ambiente.". No simulador a saída não faz nada (a
+// página lê as mensagens gravadas); na 1.4 o WhatsApp liga aqui.
 // O log da secretária usa o logger do servidor (pino, com o REDACT), criado logo depois; o laço só
 // registra ids, códigos e números, nunca texto de conversa.
 let logDoServidor: FastifyBaseLogger | null = null;
@@ -27,6 +28,7 @@ const secretaria = criarSecretariaDoAmbiente({
   saida: { entregar: async () => {} },
   log: logSecretaria,
 });
+const modoDono = criarModoDonoDoAmbiente({ log: logSecretaria });
 // As fotos de orçamento: a MESMA pasta que a secretária usa (`criarSecretariaDoAmbiente` lê o mesmo
 // `FOTOS_DIR`), para o dono ver no painel a foto que o cliente mandou. Em produção, sem `FOTOS_DIR`,
 // não há armazenamento (o Object Storage entra na 1.6): a foto é recusada e o painel responde 404.
@@ -36,6 +38,7 @@ const app = await criarServidor({
   enviador: criarEnviador(config),
   plataforma,
   secretaria,
+  modoDono,
   armazenamentoFotos: pastaDasFotos === null ? null : criarArmazenamentoDeDisco(pastaDasFotos),
   configSecretaria: lerConfigSecretaria(process.env),
 });
