@@ -1,0 +1,2226 @@
+import {
+  BLOQUEIO_MAX_MINUTOS,
+  BLOQUEIO_MIN_MINUTOS,
+  CLIENTE_NOME_MAX,
+  ehHoraLocal,
+  lerDia,
+  lerTextoObrigatorio,
+  lerTextoOpcional,
+  MOTIVO_CANCELAMENTO_MAX,
+  TITULO_BLOQUEIO_MAX,
+} from "../dominio/agenda.ts";
+import { formatarReais } from "../dominio/dinheiro.ts";
+import type { EmpresaId } from "../dominio/empresa-id.ts";
+import {
+  AGENDA_ITENS_MAX,
+  CODIGO_NUMERO_MAX,
+  type ContextoDono,
+  codigoDe,
+  DADOS_ACAO_MAX,
+  DESCRICAO_TRECHO_MAX,
+  ErroModoDono,
+  type EstadoAcao,
+  ehResultadoDeFalha,
+  FAIXA_LIVRE_PASSO_MINUTOS,
+  FECHO_DO_RESUMO,
+  lerCodigo,
+  PENDENCIAS_ITENS_MAX,
+  RESUMO_ACAO_MAX,
+  type ResultadoDaAcao,
+  type ResultadoDeFalha,
+  TEXTO_ACAO_INTERROMPIDA,
+  TIPOS_ACAO,
+  TITULO_BLOQUEIO_PADRAO,
+  type TipoAcao,
+  type TipoReferencia,
+  textoDaFalha,
+  textoDoSucesso,
+  tipoDoCodigo,
+} from "../dominio/modo-dono.ts";
+import {
+  lerValidadeDias,
+  lerValorCentavos,
+  rotuloDoPreco,
+  type TipoPreco,
+  textoNaoOrcar,
+  textoValorAprovado,
+  VALOR_ORCAMENTO_MAX_CENTAVOS,
+} from "../dominio/orcamentos.ts";
+import { lerUuid } from "../dominio/uuid.ts";
+import { ErroCifra } from "../seguranca/cifra.ts";
+import {
+  cancelar,
+  criarBloqueio,
+  listarProfissionais,
+  marcar,
+  remarcar,
+  removerBloqueio,
+} from "./agenda.ts";
+import { comCanalDeAuditoria } from "./canal-auditoria.ts";
+import { type CifradorEmpresa, type Cofre, obterCofre } from "./chaves.ts";
+import { type ComEmpresa, comEmpresa as comEmpresaPadrao, type Transacao } from "./com-empresa.ts";
+import { agoraDoBanco, diaDeHoje, horariosLivres, instanteLocal } from "./disponibilidade.ts";
+import { ErroEmpresaInexistente } from "./erros-plataforma.ts";
+import { CLASSE_TRAVA_DONO, proximoSeqNaTransacao } from "./modo-dono-conversas.ts";
+import { criarOrcamentosPainel, type OrcamentosPainel } from "./orcamentos-painel.ts";
+import { criarSecretariaConfig } from "./secretaria-config.ts";
+import { criarSecretariaConversas } from "./secretaria-conversas.ts";
+
+/**
+ * As consultas, os códigos curtos e as ações do Modo Dono (fatia 2.1b, PR A). É o ÚNICO módulo do
+ * Modo Dono que importa a agenda interna, a configuração e os orçamentos do painel: ele não importa
+ * o financeiro, a lista de clientes nem os telefones autorizados (R19, teste de fronteira DA22).
+ *
+ * Três partes:
+ *  - CONSULTAS (agenda, horários livres, serviços e equipe, pendências, resumo do dia): respondem
+ *    direto, nunca gravam (só registram os códigos curtos do que mostram) e nunca devolvem o
+ *    telefone de um cliente;
+ *  - PREPARAR (R17): resolve os códigos pela tabela de referências DA CONVERSA, relê os alvos pela
+ *    RLS, confere as regras sem gravar, escreve o resumo com os dados do BANCO e guarda a ação
+ *    `aberta` (descartando a aberta anterior). O modelo nunca escreve o resumo;
+ *  - EXECUTAR: consome o "sim" uma vez só (`aberta` para `executando`; o banco recusa depois dos
+ *    15 minutos), chama a função do painel com a CONTA da conversa como ator, dentro de
+ *    `comCanalDeAuditoria("modo_dono", ...)` (a auditoria registra a conta e o canal), e grava
+ *    `confirmada` ou `falhou`. Erro inesperado no meio deixa a ação `interrompida` (ninguém sabe se
+ *    gravou: "confira no painel").
+ *
+ * Nenhuma função recebe empresa, conta, telefone ou valor "do modelo": tudo vem de `ContextoDono`
+ * (montado pelo backend a partir da conversa) e dos códigos curtos da própria conversa. Os alvos
+ * são relidos na hora de preparar e na de executar. Texto de conversa, resumo, dados de ação e
+ * nome de cliente nunca vão para log nem para erro; nenhum erro do banco é lido por mensagem.
+ */
+
+// ---------------------------------------------------------------------------------------------
+// Tipos
+// ---------------------------------------------------------------------------------------------
+
+/** Por que uma consulta ou um preparo foi recusado. Fechado; nunca leva detalhe do banco. */
+export type MotivoRecusaDono =
+  | "contexto_invalido"
+  | "codigo_desconhecido"
+  | "codigo_de_outro_tipo"
+  | "codigos_esgotados"
+  | "dado_invalido"
+  | "alvo_nao_encontrado"
+  | "alvo_ja_decidido"
+  | "alvo_ja_comecou"
+  | "bloqueio_duracao"
+  | "horario_indisponivel"
+  | "profissional_inativo"
+  | "servico_inativo"
+  | "profissional_nao_faz_servico"
+  | "valor_invalido"
+  | "validade_invalida"
+  | "conversa_ja_liberada"
+  | "acao_em_execucao";
+
+export type Recusa<M extends string = MotivoRecusaDono> = {
+  readonly ok: false;
+  readonly motivo: M;
+};
+
+export interface ItemDeAgenda {
+  readonly tipo: "atendimento" | "bloqueio";
+  /** Código curto: A (atendimento) ou B (bloqueio). */
+  readonly codigo: string;
+  /** "HH:MM" no fuso da empresa. */
+  readonly hora: string;
+  readonly horaFim: string;
+  readonly profissional: string;
+  /** Só atendimento: o serviço, o cliente ("nome indisponível" se não decifra) e a origem. */
+  readonly servico: string | null;
+  readonly cliente: string | null;
+  readonly origem: "painel" | "link" | "secretaria" | null;
+  /** Só bloqueio: o título do compromisso. */
+  readonly titulo: string | null;
+}
+
+export type ResultadoVerAgenda =
+  | {
+      readonly ok: true;
+      readonly dia: string;
+      readonly itens: readonly ItemDeAgenda[];
+      /** Havia mais itens do que o limite. */
+      readonly truncado: boolean;
+    }
+  | Recusa;
+
+export interface FaixaLivre {
+  /** "HH:MM". */
+  readonly de: string;
+  readonly ate: string;
+}
+
+export interface LivresDoProfissional {
+  readonly profissional: string;
+  readonly codigo: string;
+  /** Com serviço: os inícios livres ("HH:MM"). */
+  readonly inicios: readonly string[];
+  /** Sem serviço: as faixas livres (os inícios de 15 em 15 minutos, juntados). */
+  readonly faixas: readonly FaixaLivre[];
+}
+
+export type ResultadoVerLivres =
+  | {
+      readonly ok: true;
+      readonly dia: string;
+      readonly servico: { readonly codigo: string; readonly nome: string } | null;
+      readonly profissionais: readonly LivresDoProfissional[];
+    }
+  | Recusa;
+
+export interface ServicoDoDono {
+  readonly codigo: string;
+  readonly nome: string;
+  readonly duracaoMin: number;
+  readonly preco: string;
+  readonly tipoPreco: TipoPreco;
+}
+
+export interface ProfissionalDoDono {
+  readonly codigo: string;
+  readonly nome: string;
+  /** Códigos dos serviços ativos que ele faz. */
+  readonly servicos: readonly string[];
+}
+
+export type ResultadoVerEquipe =
+  | {
+      readonly ok: true;
+      readonly servicos: readonly ServicoDoDono[];
+      readonly profissionais: readonly ProfissionalDoDono[];
+    }
+  | Recusa;
+
+export interface OrcamentoPendente {
+  readonly codigo: string;
+  readonly origem: "pedido" | "desconto";
+  readonly servico: string | null;
+  /** O preço de tabela dito do jeito do tipo de preço; `null` = sob orçamento ou pedido especial. */
+  readonly precoDeTabela: string | null;
+  readonly percentualPedido: number | null;
+  /** Até 200 letras. */
+  readonly descricao: string | null;
+  /** "DD/MM". */
+  readonly dia: string;
+  /** Só o número: as fotos se veem no painel. */
+  readonly fotos: number;
+  readonly teste: boolean;
+}
+
+export interface ConversaCalada {
+  readonly codigo: string;
+  readonly motivo: string;
+  /** O resumo que a secretária escreveu ("resumo indisponível" se não decifra). */
+  readonly resumo: string;
+  /** "HH:MM". */
+  readonly hora: string;
+}
+
+export type ResultadoVerPendencias =
+  | {
+      readonly ok: true;
+      readonly orcamentos: readonly OrcamentoPendente[];
+      readonly conversas: readonly ConversaCalada[];
+    }
+  | Recusa;
+
+export type ResultadoResumoDoDia =
+  | {
+      readonly ok: true;
+      readonly dia: string;
+      readonly atendimentos: number;
+      readonly bloqueios: number;
+      /** Até 5 atendimentos que ainda não terminaram, por hora. */
+      readonly proximos: readonly ItemDeAgenda[];
+      readonly orcamentosEsperando: number;
+      readonly conversasCaladas: number;
+    }
+  | Recusa;
+
+export type ResultadoCodigo =
+  | { readonly ok: true; readonly alvoId: string }
+  | Recusa<"codigo_desconhecido" | "codigo_de_outro_tipo" | "contexto_invalido">;
+
+export type ResultadoRegistroDeCodigos =
+  | { readonly ok: true; readonly codigos: ReadonlyMap<string, string> }
+  | Recusa<"contexto_invalido" | "codigos_esgotados">;
+
+/** O que `preparar*` devolve: a ação guardada e o resumo escrito pelo sistema. */
+export interface Preparo {
+  readonly ok: true;
+  readonly acaoId: string;
+  readonly tipo: TipoAcao;
+  /** O texto exato que o dono vai ver (com o fecho "Responda sim..."). */
+  readonly resumo: string;
+  readonly expiraEm: Date;
+  /** O `seq` reservado para a mensagem da secretária que leva o resumo. */
+  readonly seqResumo: number;
+}
+export type ResultadoPreparo = Preparo | Recusa;
+
+export interface AcaoDaConversa {
+  readonly id: string;
+  readonly tipo: TipoAcao;
+  readonly estado: "aberta" | "executando";
+  readonly seqResumo: number;
+  readonly criadaEm: Date;
+  readonly expiraEm: Date;
+  /** Já passou dos 15 minutos, pelo relógio do banco. */
+  readonly venceu: boolean;
+  /** O resumo exato mostrado ao dono (decifrado). */
+  readonly resumo: string;
+}
+
+export type ResultadoExecucao =
+  | {
+      readonly ok: true;
+      readonly estado: "confirmada" | "falhou" | "interrompida";
+      readonly resultado: ResultadoDaAcao | null;
+      /** O texto fixo de resultado, escrito pelo sistema, para entregar ao dono. */
+      readonly texto: string;
+      readonly alvoId: string | null;
+    }
+  | { readonly ok: false; readonly motivo: "nao_encontrada" | "nao_esta_aberta" | "vencida" };
+
+export interface EntradaBloqueio {
+  /** Código curto do profissional (P). */
+  readonly profissional: string;
+  readonly dia: string;
+  readonly inicio: string;
+  readonly fim: string;
+  readonly titulo?: string | null;
+}
+export interface EntradaDesbloqueio {
+  /** Código curto do bloqueio (B). */
+  readonly bloqueio: string;
+}
+export interface EntradaMarcacao {
+  readonly profissional: string;
+  readonly servico: string;
+  readonly dia: string;
+  readonly hora: string;
+  readonly clienteNome: string;
+}
+export interface EntradaRemarcacao {
+  /** Código curto do atendimento (A). */
+  readonly agendamento: string;
+  readonly dia: string;
+  readonly hora: string;
+  /** Padrão: o mesmo profissional. */
+  readonly profissional?: string;
+}
+export interface EntradaCancelamento {
+  readonly agendamento: string;
+  readonly motivo?: string | null;
+}
+export interface EntradaAprovacao {
+  /** Código curto do orçamento (O). */
+  readonly orcamento: string;
+  /** O valor FINAL em centavos, já conferido contra o texto do dono (PR B). */
+  readonly valorCentavos: number;
+  /** Padrão: a validade das regras da empresa. */
+  readonly validadeDias?: number;
+}
+export interface EntradaRecusa {
+  readonly orcamento: string;
+  readonly motivo?: string | null;
+}
+export interface EntradaLiberacao {
+  /** Código curto da conversa calada (C). */
+  readonly conversa: string;
+}
+
+export interface ModoDonoAcoes {
+  // Códigos curtos
+  /** O código de cada id (o mesmo item mostrado de novo recebe o mesmo código). */
+  registrarCodigos(
+    ctx: ContextoDono,
+    tipo: TipoReferencia,
+    ids: readonly string[],
+  ): Promise<ResultadoRegistroDeCodigos>;
+  /** O alvo do código DESTA conversa. Código de outra conversa não existe aqui. */
+  resolverCodigo(
+    ctx: ContextoDono,
+    codigo: string,
+    tipoEsperado: TipoReferencia,
+  ): Promise<ResultadoCodigo>;
+  // Consultas
+  verAgenda(ctx: ContextoDono, dia: string, profissional?: string): Promise<ResultadoVerAgenda>;
+  verHorariosLivres(
+    ctx: ContextoDono,
+    dia: string,
+    profissional?: string,
+    servico?: string,
+  ): Promise<ResultadoVerLivres>;
+  verServicosEEquipe(ctx: ContextoDono): Promise<ResultadoVerEquipe>;
+  verPendencias(ctx: ContextoDono): Promise<ResultadoVerPendencias>;
+  resumoDoDia(ctx: ContextoDono, dia?: string): Promise<ResultadoResumoDoDia>;
+  // Preparar (cria a ação `aberta` e devolve o resumo do sistema)
+  prepararBloqueio(ctx: ContextoDono, e: EntradaBloqueio): Promise<ResultadoPreparo>;
+  prepararDesbloqueio(ctx: ContextoDono, e: EntradaDesbloqueio): Promise<ResultadoPreparo>;
+  prepararMarcacao(ctx: ContextoDono, e: EntradaMarcacao): Promise<ResultadoPreparo>;
+  prepararRemarcacao(ctx: ContextoDono, e: EntradaRemarcacao): Promise<ResultadoPreparo>;
+  prepararCancelamento(ctx: ContextoDono, e: EntradaCancelamento): Promise<ResultadoPreparo>;
+  prepararAprovacao(ctx: ContextoDono, e: EntradaAprovacao): Promise<ResultadoPreparo>;
+  prepararRecusa(ctx: ContextoDono, e: EntradaRecusa): Promise<ResultadoPreparo>;
+  prepararLiberacao(ctx: ContextoDono, e: EntradaLiberacao): Promise<ResultadoPreparo>;
+  // A ação da conversa (o laço do dono, PR B, decide o "sim" com isto)
+  /** A ação `aberta` ou `executando` da conversa, ou `null`. */
+  acaoDaConversa(ctx: ContextoDono): Promise<AcaoDaConversa | null>;
+  /** `aberta` para `descartada` (comando novo cancela o anterior). `false` se já não estava aberta. */
+  descartarAcao(ctx: ContextoDono, acaoId: string): Promise<boolean>;
+  /** `aberta` para `vencida`, só depois dos 15 minutos. `false` se não está aberta ou ainda vale. */
+  vencerAcao(ctx: ContextoDono, acaoId: string): Promise<boolean>;
+  /** `executando` para `interrompida` (um turno anterior caiu no meio). `false` se não estava. */
+  interromperAcao(ctx: ContextoDono, acaoId: string): Promise<boolean>;
+  /** Executa a ação guardada (o "sim" já foi conferido pelo laço): consome-o uma vez só. */
+  executarAcao(ctx: ContextoDono, acaoId: string): Promise<ResultadoExecucao>;
+}
+
+export interface OpcoesModoDonoAcoes {
+  readonly comEmpresa: ComEmpresa;
+  readonly cofre: Cofre;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Apoio: texto, datas e dados da ação
+// ---------------------------------------------------------------------------------------------
+
+const DIAS_DA_SEMANA = [
+  "domingo",
+  "segunda",
+  "terça",
+  "quarta",
+  "quinta",
+  "sexta",
+  "sábado",
+] as const;
+
+/** "sexta 26/12", a partir de "AAAA-MM-DD" (aritmética de calendário, sem fuso). */
+export function rotuloDoDia(dia: string): string {
+  const [ano, mes, d] = dia.split("-").map(Number) as [number, number, number];
+  const data = new Date(Date.UTC(ano, mes - 1, d));
+  const semana = DIAS_DA_SEMANA[data.getUTCDay()] ?? "";
+  return `${semana} ${String(d).padStart(2, "0")}/${String(mes).padStart(2, "0")}`;
+}
+
+/** "14h" e "9h30", a partir de "HH:MM". */
+export function rotuloDaHora(hora: string): string {
+  const [h = 0, m = 0] = hora.split(":").map(Number);
+  return m === 0 ? `${h}h` : `${h}h${String(m).padStart(2, "0")}`;
+}
+
+function minutosDe(hora: string): number {
+  const [h = 0, m = 0] = hora.split(":").map(Number);
+  return h * 60 + m;
+}
+
+function horaDe(minutos: number): string {
+  return `${String(Math.floor(minutos / 60)).padStart(2, "0")}:${String(minutos % 60).padStart(2, "0")}`;
+}
+
+/** Junta os inícios livres (de 15 em 15 minutos) em faixas: cada início cobre `passo` minutos. */
+export function faixasDeInicios(rotulos: readonly string[], passo: number): FaixaLivre[] {
+  const ordenados = [...new Set(rotulos)].map(minutosDe).sort((a, b) => a - b);
+  const faixas: FaixaLivre[] = [];
+  let de: number | null = null;
+  let ate = 0;
+  for (const m of ordenados) {
+    if (de !== null && m <= ate) {
+      ate = Math.max(ate, m + passo);
+      continue;
+    }
+    if (de !== null) {
+      faixas.push({ de: horaDe(de), ate: horaDe(ate) });
+    }
+    de = m;
+    ate = m + passo;
+  }
+  if (de !== null) {
+    faixas.push({ de: horaDe(de), ate: horaDe(ate) });
+  }
+  return faixas;
+}
+
+function cortar(texto: string, max: number): string {
+  const letras = [...texto];
+  return letras.length <= max ? texto : `${letras.slice(0, max).join("")}…`;
+}
+
+function codigoPg(erro: unknown): string | undefined {
+  if (typeof erro !== "object" || erro === null) {
+    return undefined;
+  }
+  const { code } = erro as { code?: unknown };
+  return typeof code === "string" ? code : undefined;
+}
+
+const NOME_INDISPONIVEL = "nome indisponível";
+
+/** O que cada tipo guarda em `acoes_dono.dados` (JSON cifrado). `rotulo` é o resumo curto do resultado. */
+type DadosDaAcao =
+  | {
+      readonly tipo: "bloquear";
+      readonly profissionalId: string;
+      readonly inicio: string;
+      readonly fim: string;
+      readonly titulo: string;
+      readonly rotulo: string;
+    }
+  | { readonly tipo: "desbloquear"; readonly bloqueioId: string; readonly rotulo: string }
+  | {
+      readonly tipo: "marcar";
+      readonly profissionalId: string;
+      readonly servicoId: string;
+      readonly inicio: string;
+      readonly clienteNome: string;
+      readonly rotulo: string;
+    }
+  | {
+      readonly tipo: "remarcar";
+      readonly agendamentoId: string;
+      readonly profissionalId: string;
+      readonly novoInicio: string;
+      readonly rotulo: string;
+    }
+  | {
+      readonly tipo: "cancelar";
+      readonly agendamentoId: string;
+      readonly motivo: string | null;
+      readonly rotulo: string;
+    }
+  | {
+      readonly tipo: "aprovar_orcamento";
+      readonly orcamentoId: string;
+      readonly valorCentavos: number;
+      readonly validadeDias: number;
+      readonly rotulo: string;
+    }
+  | {
+      readonly tipo: "recusar_orcamento";
+      readonly orcamentoId: string;
+      readonly motivo: string | null;
+      readonly rotulo: string;
+    }
+  | { readonly tipo: "liberar_conversa"; readonly conversaId: string; readonly rotulo: string };
+
+const ehTexto = (v: unknown): v is string => typeof v === "string" && v.length > 0;
+const ehInstante = (v: unknown): v is string =>
+  typeof v === "string" && Number.isFinite(new Date(v).getTime());
+
+/** Lê o JSON decifrado e confere a forma de cada tipo; `null` = ilegível (a ação não executa). */
+function lerDados(tipo: TipoAcao, json: string): DadosDaAcao | null {
+  let o: Record<string, unknown>;
+  try {
+    const bruto: unknown = JSON.parse(json);
+    if (typeof bruto !== "object" || bruto === null || Array.isArray(bruto)) {
+      return null;
+    }
+    o = bruto as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+  const uuid = (k: string): string | null => lerUuid(o[k]);
+  const rotulo = o.rotulo;
+  const motivo = o.motivo === null || o.motivo === undefined ? null : o.motivo;
+  if (!ehTexto(rotulo) || (motivo !== null && typeof motivo !== "string")) {
+    return null;
+  }
+  switch (tipo) {
+    case "bloquear": {
+      const profissionalId = uuid("profissionalId");
+      if (
+        profissionalId === null ||
+        !ehInstante(o.inicio) ||
+        !ehInstante(o.fim) ||
+        !ehTexto(o.titulo)
+      ) {
+        return null;
+      }
+      return { tipo, profissionalId, inicio: o.inicio, fim: o.fim, titulo: o.titulo, rotulo };
+    }
+    case "desbloquear": {
+      const bloqueioId = uuid("bloqueioId");
+      return bloqueioId === null ? null : { tipo, bloqueioId, rotulo };
+    }
+    case "marcar": {
+      const profissionalId = uuid("profissionalId");
+      const servicoId = uuid("servicoId");
+      if (
+        profissionalId === null ||
+        servicoId === null ||
+        !ehInstante(o.inicio) ||
+        !ehTexto(o.clienteNome)
+      ) {
+        return null;
+      }
+      return {
+        tipo,
+        profissionalId,
+        servicoId,
+        inicio: o.inicio,
+        clienteNome: o.clienteNome,
+        rotulo,
+      };
+    }
+    case "remarcar": {
+      const agendamentoId = uuid("agendamentoId");
+      const profissionalId = uuid("profissionalId");
+      if (agendamentoId === null || profissionalId === null || !ehInstante(o.novoInicio)) {
+        return null;
+      }
+      return { tipo, agendamentoId, profissionalId, novoInicio: o.novoInicio, rotulo };
+    }
+    case "cancelar": {
+      const agendamentoId = uuid("agendamentoId");
+      return agendamentoId === null ? null : { tipo, agendamentoId, motivo, rotulo };
+    }
+    case "aprovar_orcamento": {
+      const orcamentoId = uuid("orcamentoId");
+      const valorCentavos = lerValorCentavos(o.valorCentavos);
+      const validadeDias = lerValidadeDias(o.validadeDias);
+      if (
+        orcamentoId === null ||
+        valorCentavos === null ||
+        valorCentavos < 1 ||
+        validadeDias === null
+      ) {
+        return null;
+      }
+      return { tipo, orcamentoId, valorCentavos, validadeDias, rotulo };
+    }
+    case "recusar_orcamento": {
+      const orcamentoId = uuid("orcamentoId");
+      return orcamentoId === null ? null : { tipo, orcamentoId, motivo, rotulo };
+    }
+    case "liberar_conversa": {
+      const conversaId = uuid("conversaId");
+      return conversaId === null ? null : { tipo, conversaId, rotulo };
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Linhas lidas direto (só leitura, pela RLS da empresa)
+// ---------------------------------------------------------------------------------------------
+
+interface LinhaAtendimento {
+  id: string;
+  profissional_id: string;
+  profissional_nome: string;
+  servico_id: string;
+  servico_nome: string;
+  status: string;
+  origem: "painel" | "link" | "secretaria";
+  cliente_nome: Buffer;
+  dia: string;
+  hora: string;
+  hora_fim: string;
+  comecou: boolean;
+  duracao_min: number;
+}
+
+const SELECT_ATENDIMENTO = `
+  SELECT a.id, a.profissional_id, p.nome AS profissional_nome, a.servico_id, s.nome AS servico_nome,
+         a.status, a.origem, a.cliente_nome,
+         to_char(lower(a.periodo) AT TIME ZONE e.fuso_horario, 'YYYY-MM-DD') AS dia,
+         to_char(lower(a.periodo) AT TIME ZONE e.fuso_horario, 'HH24:MI') AS hora,
+         to_char(upper(a.periodo) AT TIME ZONE e.fuso_horario, 'HH24:MI') AS hora_fim,
+         (lower(a.periodo) <= clock_timestamp()) AS comecou,
+         (extract(epoch FROM upper(a.periodo) - lower(a.periodo)) / 60)::int AS duracao_min
+    FROM public.agendamentos a
+    JOIN public.profissionais p ON p.empresa_id = a.empresa_id AND p.id = a.profissional_id
+    JOIN public.servicos s ON s.empresa_id = a.empresa_id AND s.id = a.servico_id
+    JOIN public.empresas e ON e.id = a.empresa_id`;
+
+interface LinhaBloqueio {
+  id: string;
+  profissional_id: string;
+  profissional_nome: string;
+  titulo: string;
+  dia: string;
+  hora: string;
+  hora_fim: string;
+}
+
+const SELECT_BLOQUEIO = `
+  SELECT b.id, b.profissional_id, p.nome AS profissional_nome, b.titulo,
+         to_char(lower(b.periodo) AT TIME ZONE e.fuso_horario, 'YYYY-MM-DD') AS dia,
+         to_char(lower(b.periodo) AT TIME ZONE e.fuso_horario, 'HH24:MI') AS hora,
+         to_char(upper(b.periodo) AT TIME ZONE e.fuso_horario, 'HH24:MI') AS hora_fim
+    FROM public.bloqueios b
+    JOIN public.profissionais p ON p.empresa_id = b.empresa_id AND p.id = b.profissional_id
+    JOIN public.empresas e ON e.id = b.empresa_id`;
+
+// ---------------------------------------------------------------------------------------------
+// A fábrica
+// ---------------------------------------------------------------------------------------------
+
+export function criarModoDonoAcoes({ comEmpresa, cofre }: OpcoesModoDonoAcoes): ModoDonoAcoes {
+  const orcamentos: OrcamentosPainel = criarOrcamentosPainel({
+    comEmpresa,
+    cofre,
+    armazenamento: null,
+  });
+  const configSecretaria = criarSecretariaConfig({ comEmpresa });
+  const conversasDaSecretaria = criarSecretariaConversas({ comEmpresa, cofre });
+
+  /** O cifrador da empresa, pelo cofre. Chame ANTES de `comEmpresa`. `null` = empresa inexistente. */
+  async function cifradorDaEmpresa(empresaId: EmpresaId): Promise<CifradorEmpresa | null> {
+    try {
+      return await cofre.daEmpresa(empresaId);
+    } catch (erro) {
+      if (erro instanceof ErroEmpresaInexistente) {
+        return null;
+      }
+      throw new ErroModoDono("erro_interno", { cause: erro });
+    }
+  }
+
+  /** Transação do Modo Dono; erro inesperado vira `erro_interno` (sem texto). */
+  async function naEmpresa<T>(
+    ctx: ContextoDono,
+    fn: (tx: Transacao) => Promise<T>,
+    comAtor: boolean,
+  ): Promise<T> {
+    try {
+      return await comEmpresa(ctx.empresaId, fn, comAtor ? { atorId: ctx.contaId } : {});
+    } catch (erro) {
+      if (erro instanceof ErroModoDono) {
+        throw erro;
+      }
+      throw new ErroModoDono("erro_interno", { cause: erro });
+    }
+  }
+
+  function cifrar(
+    cifrador: CifradorEmpresa,
+    campo: Parameters<CifradorEmpresa["cifrar"]>[0],
+    texto: string,
+  ): Buffer {
+    try {
+      return cifrador.cifrar(campo, texto);
+    } catch (erro) {
+      throw new ErroModoDono("erro_interno", { cause: erro });
+    }
+  }
+
+  function decifrar(
+    cifrador: CifradorEmpresa,
+    campo: Parameters<CifradorEmpresa["decifrar"]>[0],
+    valor: Buffer,
+  ): string {
+    try {
+      return cifrador.decifrar(campo, valor);
+    } catch (erro) {
+      if (erro instanceof ErroCifra) {
+        throw new ErroModoDono("dado_ilegivel", { cause: erro });
+      }
+      throw erro;
+    }
+  }
+
+  /** Decifra para a tela do dono: o que não decifra vira `padrao`, sem derrubar a consulta. */
+  function decifrarOu(
+    cifrador: CifradorEmpresa,
+    campo: Parameters<CifradorEmpresa["decifrar"]>[0],
+    valor: Buffer,
+    padrao: string,
+  ): string {
+    try {
+      return cifrador.decifrar(campo, valor);
+    } catch (erro) {
+      if (erro instanceof ErroCifra) {
+        return padrao;
+      }
+      throw erro;
+    }
+  }
+
+  /** O contexto aponta para uma conversa DESTA pessoa, com a janela aberta? (A RLS limita à empresa.) */
+  async function contextoValidoNaTransacao(tx: Transacao, ctx: ContextoDono): Promise<boolean> {
+    const { rowCount } = await tx.query(
+      `SELECT 1 FROM public.conversas_dono
+        WHERE empresa_id = $1 AND id = $2 AND conta_id = $3 AND janela_fim > clock_timestamp()`,
+      [ctx.empresaId, ctx.conversaDonoId, ctx.contaId],
+    );
+    return (rowCount ?? 0) > 0;
+  }
+
+  async function contextoValido(ctx: ContextoDono): Promise<boolean> {
+    if (lerUuid(ctx.conversaDonoId) === null) {
+      return false;
+    }
+    return naEmpresa(ctx, (tx) => contextoValidoNaTransacao(tx, ctx), false);
+  }
+
+  // -------------------------------------------------------------------------------------------
+  // Códigos curtos
+  // -------------------------------------------------------------------------------------------
+
+  /** Dá (ou acha) o código de cada id, sob a trava `7305` `ref:<conversa>`. `null` = códigos esgotados. */
+  async function codigosNaTransacao(
+    tx: Transacao,
+    ctx: ContextoDono,
+    tipo: TipoReferencia,
+    ids: readonly string[],
+  ): Promise<Map<string, string> | null> {
+    const mapa = new Map<string, string>();
+    const unicos = [...new Set(ids)];
+    if (unicos.length === 0) {
+      return mapa;
+    }
+    await tx.query("SELECT pg_advisory_xact_lock($1::int, hashtext($2::text))", [
+      CLASSE_TRAVA_DONO,
+      `ref:${ctx.conversaDonoId}`,
+    ]);
+    const { rows: existentes } = await tx.query<{ alvo_id: string; codigo: string }>(
+      `SELECT alvo_id, codigo FROM public.referencias_dono
+        WHERE empresa_id = $1 AND conversa_dono_id = $2 AND tipo = $3 AND alvo_id = ANY($4::uuid[])`,
+      [ctx.empresaId, ctx.conversaDonoId, tipo, unicos],
+    );
+    for (const l of existentes) {
+      mapa.set(l.alvo_id, l.codigo);
+    }
+    const faltam = unicos.filter((id) => !mapa.has(id));
+    if (faltam.length === 0) {
+      return mapa;
+    }
+    const { rows } = await tx.query<{ n: number }>(
+      `SELECT COALESCE(max(substring(codigo FROM 2)::int), 0) AS n FROM public.referencias_dono
+        WHERE empresa_id = $1 AND conversa_dono_id = $2 AND tipo = $3`,
+      [ctx.empresaId, ctx.conversaDonoId, tipo],
+    );
+    let n = rows[0]?.n ?? 0;
+    for (const id of faltam) {
+      n += 1;
+      if (n > CODIGO_NUMERO_MAX) {
+        return null;
+      }
+      const codigo = codigoDe(tipo, n);
+      await tx.query(
+        `INSERT INTO public.referencias_dono (empresa_id, conversa_dono_id, codigo, tipo, alvo_id)
+         VALUES ($1, $2, $3, $4, $5)`,
+        [ctx.empresaId, ctx.conversaDonoId, codigo, tipo, id],
+      );
+      mapa.set(id, codigo);
+    }
+    return mapa;
+  }
+
+  async function registrarCodigos(
+    ctx: ContextoDono,
+    tipo: TipoReferencia,
+    ids: readonly string[],
+  ): Promise<ResultadoRegistroDeCodigos> {
+    const limpos = ids.map((i) => lerUuid(i));
+    if (limpos.some((i) => i === null)) {
+      throw new ErroModoDono("dado_invalido");
+    }
+    return naEmpresa(
+      ctx,
+      async (tx): Promise<ResultadoRegistroDeCodigos> => {
+        if (!(await contextoValidoNaTransacao(tx, ctx))) {
+          return { ok: false, motivo: "contexto_invalido" };
+        }
+        const mapa = await codigosNaTransacao(tx, ctx, tipo, limpos as string[]);
+        return mapa === null
+          ? { ok: false, motivo: "codigos_esgotados" }
+          : { ok: true, codigos: mapa };
+      },
+      true,
+    );
+  }
+
+  async function resolverCodigo(
+    ctx: ContextoDono,
+    codigoBruto: string,
+    tipoEsperado: TipoReferencia,
+  ): Promise<ResultadoCodigo> {
+    const codigo = lerCodigo(codigoBruto);
+    if (codigo === null) {
+      return { ok: false, motivo: "codigo_desconhecido" };
+    }
+    // A letra do código já diz o tipo: o código de outro tipo é recusado sem ir ao banco.
+    if (tipoDoCodigo(codigo) !== tipoEsperado) {
+      const existe = await contextoValido(ctx);
+      return { ok: false, motivo: existe ? "codigo_de_outro_tipo" : "contexto_invalido" };
+    }
+    return naEmpresa(
+      ctx,
+      async (tx): Promise<ResultadoCodigo> => {
+        if (!(await contextoValidoNaTransacao(tx, ctx))) {
+          return { ok: false, motivo: "contexto_invalido" };
+        }
+        const { rows } = await tx.query<{ alvo_id: string }>(
+          `SELECT alvo_id FROM public.referencias_dono
+            WHERE empresa_id = $1 AND conversa_dono_id = $2 AND codigo = $3 AND tipo = $4`,
+          [ctx.empresaId, ctx.conversaDonoId, codigo, tipoEsperado],
+        );
+        const l = rows[0];
+        return l === undefined
+          ? { ok: false, motivo: "codigo_desconhecido" }
+          : { ok: true, alvoId: l.alvo_id };
+      },
+      false,
+    );
+  }
+
+  /** Resolve o código opcional (ausente = `null`). */
+  async function resolverOpcional(
+    ctx: ContextoDono,
+    codigo: string | undefined,
+    tipo: TipoReferencia,
+  ): Promise<ResultadoCodigo | null> {
+    return codigo === undefined ? null : resolverCodigo(ctx, codigo, tipo);
+  }
+
+  // -------------------------------------------------------------------------------------------
+  // Consultas
+  // -------------------------------------------------------------------------------------------
+
+  /** Os atendimentos e bloqueios do dia local, já com o código curto de cada um. */
+  async function itensDoDia(
+    ctx: ContextoDono,
+    dia: string,
+    profissionalId: string | null,
+    limite: number,
+  ): Promise<
+    | {
+        ok: true;
+        itens: ItemDeAgenda[];
+        truncado: boolean;
+        atendimentos: number;
+        bloqueios: number;
+      }
+    | Recusa<"contexto_invalido" | "codigos_esgotados">
+  > {
+    const cifrador = await cifradorDaEmpresa(ctx.empresaId);
+    const janela = `(SELECT tstzrange(($1::date)::timestamp AT TIME ZONE e2.fuso_horario,
+                                      (($1::date) + 1)::timestamp AT TIME ZONE e2.fuso_horario, '[)')
+                      FROM public.empresas e2 WHERE e2.id = $2)`;
+    const lido = await naEmpresa(
+      ctx,
+      async (tx) => {
+        if (!(await contextoValidoNaTransacao(tx, ctx))) {
+          return null;
+        }
+        const ag = await tx.query<LinhaAtendimento>(
+          `${SELECT_ATENDIMENTO}
+            WHERE a.empresa_id = $2 AND a.periodo && ${janela} AND a.status = 'confirmado'
+              AND ($3::uuid IS NULL OR a.profissional_id = $3::uuid)
+            ORDER BY lower(a.periodo), a.id LIMIT $4`,
+          [dia, ctx.empresaId, profissionalId, limite + 1],
+        );
+        const bl = await tx.query<LinhaBloqueio>(
+          `${SELECT_BLOQUEIO}
+            WHERE b.empresa_id = $2 AND b.periodo && ${janela}
+              AND ($3::uuid IS NULL OR b.profissional_id = $3::uuid)
+            ORDER BY lower(b.periodo), b.id LIMIT $4`,
+          [dia, ctx.empresaId, profissionalId, limite + 1],
+        );
+        const contagem = await tx.query<{ a: number; b: number }>(
+          `SELECT (SELECT count(*)::int FROM public.agendamentos a
+                    WHERE a.empresa_id = $2 AND a.periodo && ${janela} AND a.status = 'confirmado'
+                      AND ($3::uuid IS NULL OR a.profissional_id = $3::uuid)) AS a,
+                  (SELECT count(*)::int FROM public.bloqueios b
+                    WHERE b.empresa_id = $2 AND b.periodo && ${janela}
+                      AND ($3::uuid IS NULL OR b.profissional_id = $3::uuid)) AS b`,
+          [dia, ctx.empresaId, profissionalId],
+        );
+        return { ag: ag.rows, bl: bl.rows, total: contagem.rows[0] ?? { a: 0, b: 0 } };
+      },
+      false,
+    );
+    if (lido === null) {
+      return { ok: false, motivo: "contexto_invalido" };
+    }
+    // Decifra FORA da transação: um nome ilegível não derruba a consulta.
+    const atendimentos = lido.ag.map((l) => ({
+      l,
+      cliente:
+        cifrador === null
+          ? NOME_INDISPONIVEL
+          : decifrarOu(cifrador, "agendamentos.cliente_nome", l.cliente_nome, NOME_INDISPONIVEL),
+    }));
+    const todos = [
+      ...atendimentos.map((x) => ({ chave: `${x.l.hora}|${x.l.id}`, x, bloqueio: null })),
+      ...lido.bl.map((b) => ({ chave: `${b.hora}|${b.id}`, x: null, bloqueio: b })),
+    ].sort((p, q) => (p.chave < q.chave ? -1 : p.chave > q.chave ? 1 : 0));
+    const truncado = todos.length > limite;
+    const corte = todos.slice(0, limite);
+    const idsA = corte.flatMap((t) => (t.x === null ? [] : [t.x.l.id]));
+    const idsB = corte.flatMap((t) => (t.bloqueio === null ? [] : [t.bloqueio.id]));
+    const codigos = await naEmpresa(
+      ctx,
+      async (tx) => {
+        const a = await codigosNaTransacao(tx, ctx, "agendamento", idsA);
+        const b = await codigosNaTransacao(tx, ctx, "bloqueio", idsB);
+        return a === null || b === null ? null : { a, b };
+      },
+      true,
+    );
+    if (codigos === null) {
+      return { ok: false, motivo: "codigos_esgotados" };
+    }
+    const itens = corte.map((t): ItemDeAgenda => {
+      if (t.x !== null) {
+        return {
+          tipo: "atendimento",
+          codigo: codigos.a.get(t.x.l.id) ?? "",
+          hora: t.x.l.hora,
+          horaFim: t.x.l.hora_fim,
+          profissional: t.x.l.profissional_nome,
+          servico: t.x.l.servico_nome,
+          cliente: t.x.cliente,
+          origem: t.x.l.origem,
+          titulo: null,
+        };
+      }
+      const b = t.bloqueio as LinhaBloqueio;
+      return {
+        tipo: "bloqueio",
+        codigo: codigos.b.get(b.id) ?? "",
+        hora: b.hora,
+        horaFim: b.hora_fim,
+        profissional: b.profissional_nome,
+        servico: null,
+        cliente: null,
+        origem: null,
+        titulo: b.titulo,
+      };
+    });
+    return {
+      ok: true,
+      itens,
+      truncado,
+      atendimentos: lido.total.a,
+      bloqueios: lido.total.b,
+    };
+  }
+
+  async function profissionalOpcional(
+    ctx: ContextoDono,
+    codigo: string | undefined,
+  ): Promise<{ ok: true; id: string | null } | Recusa> {
+    const r = await resolverOpcional(ctx, codigo, "profissional");
+    if (r === null) {
+      return { ok: true, id: null };
+    }
+    return r.ok ? { ok: true, id: r.alvoId } : { ok: false, motivo: r.motivo };
+  }
+
+  async function verAgenda(
+    ctx: ContextoDono,
+    diaBruto: string,
+    profissionalCodigo?: string,
+  ): Promise<ResultadoVerAgenda> {
+    const dia = lerDia(diaBruto);
+    if (dia === null) {
+      return { ok: false, motivo: "dado_invalido" };
+    }
+    const p = await profissionalOpcional(ctx, profissionalCodigo);
+    if (!p.ok) {
+      return p;
+    }
+    const r = await itensDoDia(ctx, dia, p.id, AGENDA_ITENS_MAX);
+    return r.ok ? { ok: true, dia, itens: r.itens, truncado: r.truncado } : r;
+  }
+
+  async function verHorariosLivres(
+    ctx: ContextoDono,
+    diaBruto: string,
+    profissionalCodigo?: string,
+    servicoCodigo?: string,
+  ): Promise<ResultadoVerLivres> {
+    const dia = lerDia(diaBruto);
+    if (dia === null) {
+      return { ok: false, motivo: "dado_invalido" };
+    }
+    const p = await profissionalOpcional(ctx, profissionalCodigo);
+    if (!p.ok) {
+      return p;
+    }
+    const s = await resolverOpcional(ctx, servicoCodigo, "servico");
+    if (s !== null && !s.ok) {
+      return { ok: false, motivo: s.motivo };
+    }
+    if (!(await contextoValido(ctx))) {
+      return { ok: false, motivo: "contexto_invalido" };
+    }
+    const todos = await listarProfissionais(ctx.empresaId);
+    const alvos = todos.filter((x) => x.ativo && (p.id === null || x.id === p.id));
+    if (p.id !== null && alvos.length === 0) {
+      return { ok: false, motivo: "alvo_nao_encontrado" };
+    }
+    let servico: { codigo: string; nome: string; id: string } | null = null;
+    if (s !== null) {
+      const nome = await naEmpresa(
+        ctx,
+        async (tx) => {
+          const { rows } = await tx.query<{ nome: string }>(
+            "SELECT nome FROM public.servicos WHERE empresa_id = $1 AND id = $2 AND ativo",
+            [ctx.empresaId, s.alvoId],
+          );
+          return rows[0]?.nome ?? null;
+        },
+        false,
+      );
+      if (nome === null) {
+        return { ok: false, motivo: "alvo_nao_encontrado" };
+      }
+      servico = { codigo: lerCodigo(servicoCodigo) ?? "", nome, id: s.alvoId };
+    }
+    const porProfissional: Array<{ id: string; nome: string; rotulos: string[] }> = [];
+    for (const x of alvos) {
+      if (servico !== null && !x.servicoIds.includes(servico.id)) {
+        porProfissional.push({ id: x.id, nome: x.nome, rotulos: [] });
+        continue;
+      }
+      const livres = await horariosLivres(ctx.empresaId, {
+        profissionalId: x.id,
+        dia,
+        ...(servico === null
+          ? { duracaoMin: FAIXA_LIVRE_PASSO_MINUTOS, passoMin: FAIXA_LIVRE_PASSO_MINUTOS }
+          : { servicoId: servico.id }),
+      });
+      porProfissional.push({ id: x.id, nome: x.nome, rotulos: livres.map((h) => h.rotulo) });
+    }
+    const codigos = await registrarCodigos(
+      ctx,
+      "profissional",
+      porProfissional.map((x) => x.id),
+    );
+    if (!codigos.ok) {
+      return codigos;
+    }
+    return {
+      ok: true,
+      dia,
+      servico: servico === null ? null : { codigo: servico.codigo, nome: servico.nome },
+      profissionais: porProfissional.map((x) => ({
+        profissional: x.nome,
+        codigo: codigos.codigos.get(x.id) ?? "",
+        inicios: servico === null ? [] : x.rotulos,
+        faixas: servico === null ? faixasDeInicios(x.rotulos, FAIXA_LIVRE_PASSO_MINUTOS) : [],
+      })),
+    };
+  }
+
+  async function verServicosEEquipe(ctx: ContextoDono): Promise<ResultadoVerEquipe> {
+    if (!(await contextoValido(ctx))) {
+      return { ok: false, motivo: "contexto_invalido" };
+    }
+    const servicos = await naEmpresa(
+      ctx,
+      async (tx) => {
+        const { rows } = await tx.query<{
+          id: string;
+          nome: string;
+          duracao_min: number;
+          preco_centavos: number;
+          tipo_preco: TipoPreco;
+        }>(
+          `SELECT id, nome, duracao_min, preco_centavos, tipo_preco FROM public.servicos
+            WHERE empresa_id = $1 AND ativo ORDER BY lower(nome), id`,
+          [ctx.empresaId],
+        );
+        return rows;
+      },
+      false,
+    );
+    const profissionais = (await listarProfissionais(ctx.empresaId)).filter((p) => p.ativo);
+    const cs = await registrarCodigos(
+      ctx,
+      "servico",
+      servicos.map((s) => s.id),
+    );
+    if (!cs.ok) {
+      return cs;
+    }
+    const cp = await registrarCodigos(
+      ctx,
+      "profissional",
+      profissionais.map((p) => p.id),
+    );
+    if (!cp.ok) {
+      return cp;
+    }
+    return {
+      ok: true,
+      servicos: servicos.map((s) => ({
+        codigo: cs.codigos.get(s.id) ?? "",
+        nome: s.nome,
+        duracaoMin: s.duracao_min,
+        preco: formatarReais(s.preco_centavos),
+        tipoPreco: s.tipo_preco,
+      })),
+      profissionais: profissionais.map((p) => ({
+        codigo: cp.codigos.get(p.id) ?? "",
+        nome: p.nome,
+        servicos: p.servicoIds.flatMap((id) => {
+          const c = cs.codigos.get(id);
+          return c === undefined ? [] : [c];
+        }),
+      })),
+    };
+  }
+
+  async function verPendencias(ctx: ContextoDono): Promise<ResultadoVerPendencias> {
+    if (!(await contextoValido(ctx))) {
+      return { ok: false, motivo: "contexto_invalido" };
+    }
+    const lista = await orcamentos.listarOrcamentos(
+      ctx.empresaId,
+      "esperando",
+      PENDENCIAS_ITENS_MAX,
+    );
+    const detalhes = (
+      await Promise.all(lista.map((o) => orcamentos.lerOrcamento(ctx.empresaId, o.id)))
+    ).flatMap((d) => (d === null || d.estado !== "esperando_dono" ? [] : [d]));
+    const cifrador = await cifradorDaEmpresa(ctx.empresaId);
+    const lidas = await naEmpresa(
+      ctx,
+      async (tx) => {
+        const dias = await tx.query<{ id: string; dia: string }>(
+          `SELECT o.id, to_char(o.criado_em AT TIME ZONE e.fuso_horario, 'DD/MM') AS dia
+             FROM public.orcamentos o JOIN public.empresas e ON e.id = o.empresa_id
+            WHERE o.empresa_id = $1 AND o.id = ANY($2::uuid[])`,
+          [ctx.empresaId, detalhes.map((d) => d.id)],
+        );
+        const conversas = await tx.query<{
+          id: string;
+          motivo_dono: string;
+          hora: string;
+          resumo: Buffer | null;
+        }>(
+          `SELECT c.id, c.motivo_dono, a.resumo,
+                  to_char(a.criado_em AT TIME ZONE e.fuso_horario, 'HH24:MI') AS hora
+             FROM public.conversas c
+             JOIN public.avisos_dono a ON a.empresa_id = c.empresa_id AND a.conversa_id = c.id
+                                      AND a.tipo = 'precisa_do_dono' AND a.resolvido_em IS NULL
+             JOIN public.empresas e ON e.id = c.empresa_id
+            WHERE c.empresa_id = $1 AND c.estado = 'precisa_do_dono'
+            ORDER BY a.criado_em DESC, c.id DESC LIMIT $2`,
+          [ctx.empresaId, PENDENCIAS_ITENS_MAX],
+        );
+        return { dias: dias.rows, conversas: conversas.rows };
+      },
+      false,
+    );
+    const co = await registrarCodigos(
+      ctx,
+      "orcamento",
+      detalhes.map((d) => d.id),
+    );
+    if (!co.ok) {
+      return co;
+    }
+    const cc = await registrarCodigos(
+      ctx,
+      "conversa",
+      lidas.conversas.map((c) => c.id),
+    );
+    if (!cc.ok) {
+      return cc;
+    }
+    const diaDe = new Map(lidas.dias.map((d) => [d.id, d.dia]));
+    return {
+      ok: true,
+      orcamentos: detalhes.map((d) => ({
+        codigo: co.codigos.get(d.id) ?? "",
+        origem: d.origem,
+        servico: d.servico?.nome ?? null,
+        precoDeTabela:
+          d.tipoPreco === null || d.precoTabelaCentavos === null
+            ? null
+            : rotuloDoPreco(d.tipoPreco, d.precoTabelaCentavos),
+        percentualPedido: d.percentualPedido,
+        descricao: d.descricao === null ? null : cortar(d.descricao, DESCRICAO_TRECHO_MAX),
+        dia: diaDe.get(d.id) ?? "",
+        fotos: d.fotos.length,
+        teste: d.teste,
+      })),
+      conversas: lidas.conversas.map((c) => ({
+        codigo: cc.codigos.get(c.id) ?? "",
+        motivo: c.motivo_dono,
+        resumo:
+          c.resumo === null || cifrador === null
+            ? "resumo indisponível"
+            : decifrarOu(cifrador, "avisos_dono.resumo", c.resumo, "resumo indisponível"),
+        hora: c.hora,
+      })),
+    };
+  }
+
+  async function resumoDoDia(ctx: ContextoDono, diaBruto?: string): Promise<ResultadoResumoDoDia> {
+    if (!(await contextoValido(ctx))) {
+      return { ok: false, motivo: "contexto_invalido" };
+    }
+    const dia = diaBruto === undefined ? await diaDeHoje(ctx.empresaId) : lerDia(diaBruto);
+    if (dia === null) {
+      return { ok: false, motivo: "dado_invalido" };
+    }
+    const r = await itensDoDia(ctx, dia, null, AGENDA_ITENS_MAX);
+    if (!r.ok) {
+      return r;
+    }
+    const agora = await agoraDoBanco(ctx.empresaId);
+    // Os próximos: atendimentos que ainda não terminaram, por hora (no dia de hoje; em outro dia, os primeiros).
+    const hoje = await diaDeHoje(ctx.empresaId);
+    const horaAgora =
+      dia === hoje
+        ? await naEmpresa(
+            ctx,
+            async (tx) => {
+              const { rows } = await tx.query<{ h: string }>(
+                `SELECT to_char(clock_timestamp() AT TIME ZONE fuso_horario, 'HH24:MI') AS h
+                   FROM public.empresas WHERE id = $1`,
+                [ctx.empresaId],
+              );
+              return rows[0]?.h ?? null;
+            },
+            false,
+          )
+        : null;
+    void agora;
+    const proximos = r.itens
+      .filter((i) => i.tipo === "atendimento" && (horaAgora === null || i.horaFim > horaAgora))
+      .slice(0, 5);
+    const pendentes = await naEmpresa(
+      ctx,
+      async (tx) => {
+        const { rows } = await tx.query<{ o: number; c: number }>(
+          `SELECT (SELECT count(*)::int FROM public.orcamentos
+                    WHERE empresa_id = $1 AND estado = 'esperando_dono') AS o,
+                  (SELECT count(*)::int FROM public.conversas
+                    WHERE empresa_id = $1 AND estado = 'precisa_do_dono') AS c`,
+          [ctx.empresaId],
+        );
+        return rows[0] ?? { o: 0, c: 0 };
+      },
+      false,
+    );
+    return {
+      ok: true,
+      dia,
+      atendimentos: r.atendimentos,
+      bloqueios: r.bloqueios,
+      proximos,
+      orcamentosEsperando: pendentes.o,
+      conversasCaladas: pendentes.c,
+    };
+  }
+
+  // -------------------------------------------------------------------------------------------
+  // Preparar
+  // -------------------------------------------------------------------------------------------
+
+  /** Os alvos pedidos pelo código, lidos pelo `id` (RLS da empresa). */
+  async function lerAtendimento(
+    ctx: ContextoDono,
+    id: string,
+  ): Promise<{ l: LinhaAtendimento; cliente: string } | null> {
+    const cifrador = await cifradorDaEmpresa(ctx.empresaId);
+    const l = await naEmpresa(
+      ctx,
+      async (tx) => {
+        const { rows } = await tx.query<LinhaAtendimento>(
+          `${SELECT_ATENDIMENTO} WHERE a.empresa_id = $1 AND a.id = $2`,
+          [ctx.empresaId, id],
+        );
+        return rows[0] ?? null;
+      },
+      false,
+    );
+    if (l === null) {
+      return null;
+    }
+    return {
+      l,
+      cliente:
+        cifrador === null
+          ? NOME_INDISPONIVEL
+          : decifrarOu(cifrador, "agendamentos.cliente_nome", l.cliente_nome, NOME_INDISPONIVEL),
+    };
+  }
+
+  /**
+   * O instante é um horário livre para a duração? Pelo MESMO predicado da grade (funcionamento,
+   * pausa, bloqueio, agendamento, antecedência e passado), com passo de 1 minuto: o painel aceita
+   * qualquer minuto, então o Modo Dono também. É um aviso: a trava de verdade é a da execução.
+   */
+  async function horarioLivre(
+    ctx: ContextoDono,
+    profissionalId: string,
+    dia: string,
+    duracaoMin: number,
+    inicio: Date,
+    ignorarAgendamentoId?: string,
+  ): Promise<boolean> {
+    const livres = await horariosLivres(ctx.empresaId, {
+      profissionalId,
+      dia,
+      duracaoMin,
+      passoMin: 1,
+      ...(ignorarAgendamentoId === undefined ? {} : { ignorarAgendamentoId }),
+    });
+    return livres.some((h) => h.inicio.getTime() === inicio.getTime());
+  }
+
+  /**
+   * Guarda a ação `aberta`: descarta a aberta anterior, reserva o `seq` do resumo e grava `dados` e
+   * `resumo` cifrados, tudo numa transação sob a trava `mensagens_dono:<conversa>`.
+   */
+  async function guardarAcao(
+    ctx: ContextoDono,
+    tipo: TipoAcao,
+    dados: DadosDaAcao,
+    resumoSemFecho: string,
+  ): Promise<ResultadoPreparo> {
+    const resumo = `${resumoSemFecho} ${FECHO_DO_RESUMO}`;
+    const json = JSON.stringify(dados);
+    if ([...resumo].length > RESUMO_ACAO_MAX || [...json].length > DADOS_ACAO_MAX) {
+      return { ok: false, motivo: "dado_invalido" };
+    }
+    const cifrador = await cifradorDaEmpresa(ctx.empresaId);
+    if (cifrador === null) {
+      return { ok: false, motivo: "contexto_invalido" };
+    }
+    const dadosCifrados = cifrar(cifrador, "acoes_dono.dados", json);
+    const resumoCifrado = cifrar(cifrador, "acoes_dono.resumo", resumo);
+    return naEmpresa(
+      ctx,
+      async (tx): Promise<ResultadoPreparo> => {
+        if (!(await contextoValidoNaTransacao(tx, ctx))) {
+          return { ok: false, motivo: "contexto_invalido" };
+        }
+        // A trava das mensagens da conversa serializa dois preparos e reserva o `seq` do resumo.
+        const seq = await proximoSeqNaTransacao(
+          tx,
+          "mensagens_dono",
+          ctx.empresaId,
+          ctx.conversaDonoId,
+        );
+        const executando = await tx.query(
+          `SELECT 1 FROM public.acoes_dono
+            WHERE empresa_id = $1 AND conversa_dono_id = $2 AND estado = 'executando'`,
+          [ctx.empresaId, ctx.conversaDonoId],
+        );
+        if (executando.rowCount) {
+          return { ok: false, motivo: "acao_em_execucao" };
+        }
+        await tx.query(
+          `UPDATE public.acoes_dono SET estado = 'descartada'
+            WHERE empresa_id = $1 AND conversa_dono_id = $2 AND estado = 'aberta'`,
+          [ctx.empresaId, ctx.conversaDonoId],
+        );
+        const { rows } = await tx.query<{ id: string; expira_em: Date }>(
+          `INSERT INTO public.acoes_dono
+             (empresa_id, conversa_dono_id, conta_id, tipo, dados, resumo, seq_resumo)
+           VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id, expira_em`,
+          [ctx.empresaId, ctx.conversaDonoId, ctx.contaId, tipo, dadosCifrados, resumoCifrado, seq],
+        );
+        const l = rows[0];
+        if (l === undefined) {
+          throw new Error("sem_linha");
+        }
+        return { ok: true, acaoId: l.id, tipo, resumo, expiraEm: l.expira_em, seqResumo: seq };
+      },
+      true,
+    );
+  }
+
+  async function profissionalAtivo(
+    ctx: ContextoDono,
+    id: string,
+  ): Promise<
+    | { ok: true; nome: string; servicoIds: readonly string[] }
+    | Recusa<"alvo_nao_encontrado" | "profissional_inativo">
+  > {
+    const p = (await listarProfissionais(ctx.empresaId)).find((x) => x.id === id);
+    if (p === undefined) {
+      return { ok: false, motivo: "alvo_nao_encontrado" };
+    }
+    return p.ativo
+      ? { ok: true, nome: p.nome, servicoIds: p.servicoIds }
+      : { ok: false, motivo: "profissional_inativo" };
+  }
+
+  async function prepararBloqueio(
+    ctx: ContextoDono,
+    e: EntradaBloqueio,
+  ): Promise<ResultadoPreparo> {
+    const dia = lerDia(e.dia);
+    const titulo = lerTextoOpcional(e.titulo, TITULO_BLOQUEIO_MAX);
+    if (dia === null || !ehHoraLocal(e.inicio) || !ehHoraLocal(e.fim) || titulo === undefined) {
+      return { ok: false, motivo: "dado_invalido" };
+    }
+    const r = await resolverCodigo(ctx, e.profissional, "profissional");
+    if (!r.ok) {
+      return r;
+    }
+    const p = await profissionalAtivo(ctx, r.alvoId);
+    if (!p.ok) {
+      return p;
+    }
+    const inicio = await instanteLocal(ctx.empresaId, dia, e.inicio);
+    const fim = await instanteLocal(ctx.empresaId, dia, e.fim);
+    if (inicio === null || fim === null) {
+      return { ok: false, motivo: "dado_invalido" };
+    }
+    const minutos = (fim.getTime() - inicio.getTime()) / 60_000;
+    if (minutos < BLOQUEIO_MIN_MINUTOS || minutos > BLOQUEIO_MAX_MINUTOS) {
+      return { ok: false, motivo: "bloqueio_duracao" };
+    }
+    const tituloFinal = titulo ?? TITULO_BLOQUEIO_PADRAO;
+    const quando = `${rotuloDoDia(dia)}, ${rotuloDaHora(e.inicio)} às ${rotuloDaHora(e.fim)}`;
+    return guardarAcao(
+      ctx,
+      "bloquear",
+      {
+        tipo: "bloquear",
+        profissionalId: r.alvoId,
+        inicio: inicio.toISOString(),
+        fim: fim.toISOString(),
+        titulo: tituloFinal,
+        rotulo: `${p.nome}, ${quando}`,
+      },
+      `Bloquear a agenda de ${p.nome}: ${quando}. Título: ${tituloFinal}.`,
+    );
+  }
+
+  async function prepararDesbloqueio(
+    ctx: ContextoDono,
+    e: EntradaDesbloqueio,
+  ): Promise<ResultadoPreparo> {
+    const r = await resolverCodigo(ctx, e.bloqueio, "bloqueio");
+    if (!r.ok) {
+      return r;
+    }
+    const b = await naEmpresa(
+      ctx,
+      async (tx) => {
+        const { rows } = await tx.query<LinhaBloqueio>(
+          `${SELECT_BLOQUEIO} WHERE b.empresa_id = $1 AND b.id = $2`,
+          [ctx.empresaId, r.alvoId],
+        );
+        return rows[0] ?? null;
+      },
+      false,
+    );
+    if (b === null) {
+      return { ok: false, motivo: "alvo_nao_encontrado" };
+    }
+    const quando = `${rotuloDoDia(b.dia)}, ${rotuloDaHora(b.hora)} às ${rotuloDaHora(b.hora_fim)}`;
+    return guardarAcao(
+      ctx,
+      "desbloquear",
+      { tipo: "desbloquear", bloqueioId: b.id, rotulo: `${b.profissional_nome}, ${quando}` },
+      `Desbloquear a agenda de ${b.profissional_nome}: ${quando} (${b.titulo}).`,
+    );
+  }
+
+  async function prepararMarcacao(
+    ctx: ContextoDono,
+    e: EntradaMarcacao,
+  ): Promise<ResultadoPreparo> {
+    const dia = lerDia(e.dia);
+    const nome = lerTextoObrigatorio(e.clienteNome, CLIENTE_NOME_MAX);
+    if (dia === null || !ehHoraLocal(e.hora) || nome === null) {
+      return { ok: false, motivo: "dado_invalido" };
+    }
+    const rp = await resolverCodigo(ctx, e.profissional, "profissional");
+    if (!rp.ok) {
+      return rp;
+    }
+    const rs = await resolverCodigo(ctx, e.servico, "servico");
+    if (!rs.ok) {
+      return rs;
+    }
+    const p = await profissionalAtivo(ctx, rp.alvoId);
+    if (!p.ok) {
+      return p;
+    }
+    const servico = await naEmpresa(
+      ctx,
+      async (tx) => {
+        const { rows } = await tx.query<{
+          nome: string;
+          duracao_min: number;
+          preco_centavos: number;
+          ativo: boolean;
+        }>(
+          `SELECT nome, duracao_min, preco_centavos, ativo FROM public.servicos
+            WHERE empresa_id = $1 AND id = $2`,
+          [ctx.empresaId, rs.alvoId],
+        );
+        return rows[0] ?? null;
+      },
+      false,
+    );
+    if (servico === null) {
+      return { ok: false, motivo: "alvo_nao_encontrado" };
+    }
+    if (!servico.ativo) {
+      return { ok: false, motivo: "servico_inativo" };
+    }
+    if (!p.servicoIds.includes(rs.alvoId)) {
+      return { ok: false, motivo: "profissional_nao_faz_servico" };
+    }
+    const inicio = await instanteLocal(ctx.empresaId, dia, e.hora);
+    if (inicio === null) {
+      return { ok: false, motivo: "dado_invalido" };
+    }
+    if (!(await horarioLivre(ctx, rp.alvoId, dia, servico.duracao_min, inicio))) {
+      return { ok: false, motivo: "horario_indisponivel" };
+    }
+    const quando = `${rotuloDoDia(dia)}, ${rotuloDaHora(e.hora)}`;
+    return guardarAcao(
+      ctx,
+      "marcar",
+      {
+        tipo: "marcar",
+        profissionalId: rp.alvoId,
+        servicoId: rs.alvoId,
+        inicio: inicio.toISOString(),
+        clienteNome: nome,
+        rotulo: `${nome}, ${servico.nome} com ${p.nome}, ${quando}`,
+      },
+      `Marcar ${nome}: ${servico.nome} com ${p.nome}, ${quando} (${formatarReais(servico.preco_centavos)}).`,
+    );
+  }
+
+  async function atendimentoAbertoParaMudar(
+    ctx: ContextoDono,
+    codigo: string,
+  ): Promise<
+    | { ok: true; l: LinhaAtendimento; cliente: string }
+    | Recusa<
+        | "codigo_desconhecido"
+        | "codigo_de_outro_tipo"
+        | "contexto_invalido"
+        | "alvo_nao_encontrado"
+        | "alvo_ja_decidido"
+        | "alvo_ja_comecou"
+      >
+  > {
+    const r = await resolverCodigo(ctx, codigo, "agendamento");
+    if (!r.ok) {
+      return r;
+    }
+    const a = await lerAtendimento(ctx, r.alvoId);
+    if (a === null) {
+      return { ok: false, motivo: "alvo_nao_encontrado" };
+    }
+    if (a.l.status !== "confirmado") {
+      return { ok: false, motivo: "alvo_ja_decidido" };
+    }
+    if (a.l.comecou) {
+      return { ok: false, motivo: "alvo_ja_comecou" };
+    }
+    return { ok: true, l: a.l, cliente: a.cliente };
+  }
+
+  async function prepararRemarcacao(
+    ctx: ContextoDono,
+    e: EntradaRemarcacao,
+  ): Promise<ResultadoPreparo> {
+    const dia = lerDia(e.dia);
+    if (dia === null || !ehHoraLocal(e.hora)) {
+      return { ok: false, motivo: "dado_invalido" };
+    }
+    const a = await atendimentoAbertoParaMudar(ctx, e.agendamento);
+    if (!a.ok) {
+      return a;
+    }
+    const destino = await profissionalOpcional(ctx, e.profissional);
+    if (!destino.ok) {
+      return destino;
+    }
+    const profissionalId = destino.id ?? a.l.profissional_id;
+    const p = await profissionalAtivo(ctx, profissionalId);
+    if (!p.ok) {
+      return p;
+    }
+    if (profissionalId !== a.l.profissional_id && !p.servicoIds.includes(a.l.servico_id)) {
+      return { ok: false, motivo: "profissional_nao_faz_servico" };
+    }
+    const inicio = await instanteLocal(ctx.empresaId, dia, e.hora);
+    if (inicio === null) {
+      return { ok: false, motivo: "dado_invalido" };
+    }
+    if (!(await horarioLivre(ctx, profissionalId, dia, a.l.duracao_min, inicio, a.l.id))) {
+      return { ok: false, motivo: "horario_indisponivel" };
+    }
+    const de = `${rotuloDoDia(a.l.dia)}, ${rotuloDaHora(a.l.hora)}`;
+    const para = `${rotuloDoDia(dia)}, ${rotuloDaHora(e.hora)}`;
+    const com = profissionalId === a.l.profissional_id ? "" : ` com ${p.nome}`;
+    return guardarAcao(
+      ctx,
+      "remarcar",
+      {
+        tipo: "remarcar",
+        agendamentoId: a.l.id,
+        profissionalId,
+        novoInicio: inicio.toISOString(),
+        rotulo: `${a.cliente}, ${a.l.servico_nome}, ${para}${com}`,
+      },
+      `Remarcar ${a.cliente} (${a.l.servico_nome}): de ${de} para ${para}${com}.`,
+    );
+  }
+
+  async function prepararCancelamento(
+    ctx: ContextoDono,
+    e: EntradaCancelamento,
+  ): Promise<ResultadoPreparo> {
+    const motivo = lerTextoOpcional(e.motivo, MOTIVO_CANCELAMENTO_MAX);
+    if (motivo === undefined) {
+      return { ok: false, motivo: "dado_invalido" };
+    }
+    const a = await atendimentoAbertoParaMudar(ctx, e.agendamento);
+    if (!a.ok) {
+      return a;
+    }
+    const quando = `${rotuloDoDia(a.l.dia)}, ${rotuloDaHora(a.l.hora)}`;
+    return guardarAcao(
+      ctx,
+      "cancelar",
+      {
+        tipo: "cancelar",
+        agendamentoId: a.l.id,
+        motivo,
+        rotulo: `${a.cliente}, ${a.l.servico_nome}, ${quando}`,
+      },
+      `Cancelar o atendimento de ${a.cliente} (${a.l.servico_nome}), ${quando}.${
+        motivo === null ? "" : ` Motivo: ${motivo}.`
+      }`,
+    );
+  }
+
+  /** O pedido de orçamento ainda esperando o dono, lido pelo painel (mesma regra da tela). */
+  async function orcamentoEsperando(ctx: ContextoDono, codigo: string) {
+    const r = await resolverCodigo(ctx, codigo, "orcamento");
+    if (!r.ok) {
+      return r;
+    }
+    const o = await orcamentos.lerOrcamento(ctx.empresaId, r.alvoId);
+    if (o === null) {
+      return { ok: false, motivo: "alvo_nao_encontrado" } as const;
+    }
+    if (o.estado !== "esperando_dono") {
+      return { ok: false, motivo: "alvo_ja_decidido" } as const;
+    }
+    return { ok: true, o } as const;
+  }
+
+  async function prepararAprovacao(
+    ctx: ContextoDono,
+    e: EntradaAprovacao,
+  ): Promise<ResultadoPreparo> {
+    const valor = lerValorCentavos(e.valorCentavos);
+    if (valor === null || valor < 1 || valor > VALOR_ORCAMENTO_MAX_CENTAVOS) {
+      return { ok: false, motivo: "valor_invalido" };
+    }
+    let dias: number | null;
+    if (e.validadeDias === undefined) {
+      dias = (await orcamentos.lerRegras(ctx.empresaId)).validadeDias;
+    } else {
+      dias = lerValidadeDias(e.validadeDias);
+    }
+    if (dias === null) {
+      return { ok: false, motivo: "validade_invalida" };
+    }
+    const alvo = await orcamentoEsperando(ctx, e.orcamento);
+    if (!alvo.ok) {
+      return alvo;
+    }
+    const ate = await naEmpresa(
+      ctx,
+      async (tx) => {
+        const { rows } = await tx.query<{ ate: string }>(
+          `SELECT to_char((clock_timestamp() AT TIME ZONE fuso_horario)::date + $2::int, 'DD/MM') AS ate
+             FROM public.empresas WHERE id = $1`,
+          [ctx.empresaId, dias],
+        );
+        return rows[0]?.ate ?? null;
+      },
+      false,
+    );
+    if (ate === null) {
+      return { ok: false, motivo: "contexto_invalido" };
+    }
+    const tom = (await configSecretaria.lerConfigSecretaria(ctx.empresaId)).tom;
+    const servico = alvo.o.servico?.nome ?? null;
+    const aoCliente = textoValorAprovado(tom, { servico, valorCentavos: valor, ate });
+    return guardarAcao(
+      ctx,
+      "aprovar_orcamento",
+      {
+        tipo: "aprovar_orcamento",
+        orcamentoId: alvo.o.id,
+        valorCentavos: valor,
+        validadeDias: dias,
+        rotulo: `${servico ?? "pedido especial"} por ${formatarReais(valor)}, válido até ${ate}`,
+      },
+      `Aprovar o orçamento de ${servico ?? "pedido especial"} por ${formatarReais(valor)}, válido até ${ate}. O cliente vai receber: "${aoCliente}"`,
+    );
+  }
+
+  async function prepararRecusa(ctx: ContextoDono, e: EntradaRecusa): Promise<ResultadoPreparo> {
+    const motivo = lerTextoOpcional(e.motivo, MOTIVO_CANCELAMENTO_MAX);
+    if (motivo === undefined) {
+      return { ok: false, motivo: "dado_invalido" };
+    }
+    const alvo = await orcamentoEsperando(ctx, e.orcamento);
+    if (!alvo.ok) {
+      return alvo;
+    }
+    const tom = (await configSecretaria.lerConfigSecretaria(ctx.empresaId)).tom;
+    const servico = alvo.o.servico?.nome ?? "pedido especial";
+    return guardarAcao(
+      ctx,
+      "recusar_orcamento",
+      { tipo: "recusar_orcamento", orcamentoId: alvo.o.id, motivo, rotulo: servico },
+      `Não orçar: ${servico}. O cliente vai receber: "${textoNaoOrcar(tom)}"`,
+    );
+  }
+
+  async function prepararLiberacao(
+    ctx: ContextoDono,
+    e: EntradaLiberacao,
+  ): Promise<ResultadoPreparo> {
+    const r = await resolverCodigo(ctx, e.conversa, "conversa");
+    if (!r.ok) {
+      return r;
+    }
+    const c = await naEmpresa(
+      ctx,
+      async (tx) => {
+        const { rows } = await tx.query<{ estado: string; motivo_dono: string | null }>(
+          "SELECT estado, motivo_dono FROM public.conversas WHERE empresa_id = $1 AND id = $2",
+          [ctx.empresaId, r.alvoId],
+        );
+        return rows[0] ?? null;
+      },
+      false,
+    );
+    if (c === null) {
+      return { ok: false, motivo: "alvo_nao_encontrado" };
+    }
+    if (c.estado !== "precisa_do_dono") {
+      return { ok: false, motivo: "conversa_ja_liberada" };
+    }
+    const motivo = (c.motivo_dono ?? "outro").replaceAll("_", " ");
+    return guardarAcao(
+      ctx,
+      "liberar_conversa",
+      { tipo: "liberar_conversa", conversaId: r.alvoId, rotulo: `motivo: ${motivo}` },
+      `Liberar a conversa com o cliente (motivo: ${motivo}). A secretária volta a atender.`,
+    );
+  }
+
+  // -------------------------------------------------------------------------------------------
+  // A ação da conversa
+  // -------------------------------------------------------------------------------------------
+
+  async function acaoDaConversa(ctx: ContextoDono): Promise<AcaoDaConversa | null> {
+    if (lerUuid(ctx.conversaDonoId) === null) {
+      return null;
+    }
+    const cifrador = await cifradorDaEmpresa(ctx.empresaId);
+    if (cifrador === null) {
+      return null;
+    }
+    const l = await naEmpresa(
+      ctx,
+      async (tx) => {
+        const { rows } = await tx.query<{
+          id: string;
+          tipo: TipoAcao;
+          estado: "aberta" | "executando";
+          seq_resumo: number;
+          criada_em: Date;
+          expira_em: Date;
+          venceu: boolean;
+          resumo: Buffer;
+        }>(
+          `SELECT a.id, a.tipo, a.estado, a.seq_resumo, a.criada_em, a.expira_em,
+                  (a.expira_em <= clock_timestamp()) AS venceu, a.resumo
+             FROM public.acoes_dono a
+            WHERE a.empresa_id = $1 AND a.conversa_dono_id = $2 AND a.conta_id = $3
+              AND a.estado IN ('aberta', 'executando')
+            ORDER BY a.criada_em DESC LIMIT 1`,
+          [ctx.empresaId, ctx.conversaDonoId, ctx.contaId],
+        );
+        return rows[0] ?? null;
+      },
+      false,
+    );
+    if (l === null) {
+      return null;
+    }
+    return {
+      id: l.id,
+      tipo: l.tipo,
+      estado: l.estado,
+      seqResumo: l.seq_resumo,
+      criadaEm: l.criada_em,
+      expiraEm: l.expira_em,
+      venceu: l.venceu,
+      resumo: decifrar(cifrador, "acoes_dono.resumo", l.resumo),
+    };
+  }
+
+  /** Muda o estado de uma ação desta conversa. `false` se a condição não valeu (ou o banco recusou). */
+  async function mudarEstado(
+    ctx: ContextoDono,
+    acaoId: string,
+    de: EstadoAcao,
+    para: EstadoAcao,
+    soDepoisDoPrazo = false,
+  ): Promise<boolean> {
+    const id = lerUuid(acaoId);
+    if (id === null) {
+      return false;
+    }
+    return naEmpresa(
+      ctx,
+      async (tx) => {
+        await tx.query("SAVEPOINT mudar_acao");
+        try {
+          const { rowCount } = await tx.query(
+            `UPDATE public.acoes_dono SET estado = $5
+              WHERE empresa_id = $1 AND id = $2 AND conversa_dono_id = $3 AND conta_id = $4
+                AND estado = $6 AND ($7::boolean = false OR expira_em <= clock_timestamp())`,
+            [ctx.empresaId, id, ctx.conversaDonoId, ctx.contaId, para, de, soDepoisDoPrazo],
+          );
+          return (rowCount ?? 0) > 0;
+        } catch (erro) {
+          // 23514: o banco recusou a transição (a corrida perdida): nada mudou.
+          if (codigoPg(erro) === "23514") {
+            await tx.query("ROLLBACK TO SAVEPOINT mudar_acao");
+            return false;
+          }
+          throw erro;
+        }
+      },
+      true,
+    );
+  }
+
+  const descartarAcao = (ctx: ContextoDono, acaoId: string) =>
+    mudarEstado(ctx, acaoId, "aberta", "descartada");
+  const vencerAcao = (ctx: ContextoDono, acaoId: string) =>
+    mudarEstado(ctx, acaoId, "aberta", "vencida", true);
+  const interromperAcao = (ctx: ContextoDono, acaoId: string) =>
+    mudarEstado(ctx, acaoId, "executando", "interrompida");
+
+  // -------------------------------------------------------------------------------------------
+  // Executar
+  // -------------------------------------------------------------------------------------------
+
+  /** O que a função do painel respondeu, em termos fechados. */
+  interface Efeito {
+    readonly resultado: ResultadoDaAcao;
+    readonly alvoId: string | null;
+  }
+
+  const falha = (r: string): Efeito => ({
+    resultado: ehResultadoDeFalha(r) ? r : "recusado",
+    alvoId: null,
+  });
+
+  /** Chama a função do painel com a CONTA da conversa como ator. O canal `modo_dono` vai na auditoria. */
+  async function chamarPainel(ctx: ContextoDono, d: DadosDaAcao): Promise<Efeito> {
+    const empresa = ctx.empresaId;
+    const conta = ctx.contaId;
+    switch (d.tipo) {
+      case "bloquear": {
+        const r = await criarBloqueio(empresa, conta, {
+          profissionalId: d.profissionalId,
+          quando: { tipo: "instantes", inicio: new Date(d.inicio), fim: new Date(d.fim) },
+          titulo: d.titulo,
+        });
+        if (r.ok) {
+          return { resultado: "ok", alvoId: r.id };
+        }
+        return falha(
+          r.motivo === "dados_invalidos"
+            ? "dado_invalido"
+            : r.motivo === "profissional_inexistente"
+              ? "nao_encontrado"
+              : r.motivo,
+        );
+      }
+      case "desbloquear":
+        return (await removerBloqueio(empresa, conta, d.bloqueioId))
+          ? { resultado: "ok", alvoId: d.bloqueioId }
+          : falha("nao_encontrado");
+      case "marcar": {
+        const r = await marcar(empresa, conta, {
+          profissionalId: d.profissionalId,
+          servicoId: d.servicoId,
+          inicio: new Date(d.inicio),
+          clienteNome: d.clienteNome,
+        });
+        if (r.ok) {
+          return { resultado: "ok", alvoId: r.id };
+        }
+        return falha(
+          r.motivo === "dados_invalidos"
+            ? "dado_invalido"
+            : r.motivo === "servico_inexistente" || r.motivo === "profissional_inexistente"
+              ? "nao_encontrado"
+              : r.motivo === "sobre_bloqueio"
+                ? "sobre_bloqueio"
+                : r.motivo,
+        );
+      }
+      case "remarcar": {
+        const r = await remarcar(empresa, conta, {
+          agendamentoId: d.agendamentoId,
+          novoInicio: new Date(d.novoInicio),
+          profissionalId: d.profissionalId,
+        });
+        if (r.ok) {
+          return { resultado: "ok", alvoId: r.id };
+        }
+        return falha(
+          r.motivo === "dados_invalidos"
+            ? "dado_invalido"
+            : r.motivo === "servico_inexistente" || r.motivo === "profissional_inexistente"
+              ? "nao_encontrado"
+              : r.motivo,
+        );
+      }
+      case "cancelar": {
+        const r = await cancelar(empresa, conta, d.agendamentoId, d.motivo);
+        return r === "ok"
+          ? { resultado: "ok", alvoId: d.agendamentoId }
+          : falha(r === "dados_invalidos" ? "dado_invalido" : r);
+      }
+      case "aprovar_orcamento": {
+        const r = await orcamentos.aprovarOrcamento(empresa, d.orcamentoId, conta, {
+          valorCentavos: d.valorCentavos,
+          validadeDias: d.validadeDias,
+        });
+        return r.ok ? { resultado: "ok", alvoId: d.orcamentoId } : falha(r.motivo);
+      }
+      case "recusar_orcamento": {
+        const r = await orcamentos.naoOrcar(empresa, d.orcamentoId, conta, d.motivo);
+        return r.ok ? { resultado: "ok", alvoId: d.orcamentoId } : falha(r.motivo);
+      }
+      case "liberar_conversa":
+        return (await conversasDaSecretaria.liberarConversa(empresa, d.conversaId, conta))
+          ? { resultado: "ok", alvoId: d.conversaId }
+          : falha("ja_liberada");
+    }
+  }
+
+  async function executarAcao(ctx: ContextoDono, acaoIdBruto: string): Promise<ResultadoExecucao> {
+    const acaoId = lerUuid(acaoIdBruto);
+    if (acaoId === null || lerUuid(ctx.conversaDonoId) === null) {
+      return { ok: false, motivo: "nao_encontrada" };
+    }
+    const cifrador = await cifradorDaEmpresa(ctx.empresaId);
+    if (cifrador === null) {
+      return { ok: false, motivo: "nao_encontrada" };
+    }
+    // 1. Consome o "sim": `aberta` para `executando`, uma vez só, antes do prazo (relógio do banco).
+    const consumida = await naEmpresa(
+      ctx,
+      async (tx) => {
+        await tx.query("SAVEPOINT consumir_acao");
+        try {
+          const { rows } = await tx.query<{ tipo: TipoAcao; dados: Buffer }>(
+            `UPDATE public.acoes_dono SET estado = 'executando'
+              WHERE empresa_id = $1 AND id = $2 AND conversa_dono_id = $3 AND conta_id = $4
+                AND estado = 'aberta' AND expira_em > clock_timestamp()
+          RETURNING tipo, dados`,
+            [ctx.empresaId, acaoId, ctx.conversaDonoId, ctx.contaId],
+          );
+          const l = rows[0];
+          if (l !== undefined) {
+            return { ok: true, tipo: l.tipo, dados: l.dados } as const;
+          }
+        } catch (erro) {
+          // 23514: o banco recusou (venceu entre a conferência e a gravação): trata abaixo.
+          if (codigoPg(erro) !== "23514") {
+            throw erro;
+          }
+          await tx.query("ROLLBACK TO SAVEPOINT consumir_acao");
+        }
+        const { rows } = await tx.query<{ estado: EstadoAcao; venceu: boolean }>(
+          `SELECT estado, (expira_em <= clock_timestamp()) AS venceu FROM public.acoes_dono
+            WHERE empresa_id = $1 AND id = $2 AND conversa_dono_id = $3 AND conta_id = $4`,
+          [ctx.empresaId, acaoId, ctx.conversaDonoId, ctx.contaId],
+        );
+        const l = rows[0];
+        if (l === undefined) {
+          return { ok: false, motivo: "nao_encontrada" } as const;
+        }
+        if (l.estado === "aberta" && l.venceu) {
+          await tx.query(
+            `UPDATE public.acoes_dono SET estado = 'vencida'
+              WHERE empresa_id = $1 AND id = $2 AND estado = 'aberta'`,
+            [ctx.empresaId, acaoId],
+          );
+          return { ok: false, motivo: "vencida" } as const;
+        }
+        return { ok: false, motivo: "nao_esta_aberta" } as const;
+      },
+      true,
+    );
+    if (!consumida.ok) {
+      return consumida;
+    }
+    // 2. Chama a função do painel (conta como ator, canal `modo_dono` na auditoria).
+    const dados = lerDados(consumida.tipo, decifrar(cifrador, "acoes_dono.dados", consumida.dados));
+    const interrompida = async (): Promise<ResultadoExecucao> => {
+      await mudarEstado(ctx, acaoId, "executando", "interrompida");
+      return {
+        ok: true,
+        estado: "interrompida",
+        resultado: null,
+        texto: TEXTO_ACAO_INTERROMPIDA,
+        alvoId: null,
+      };
+    };
+    if (dados === null) {
+      // Os dados guardados não valem mais: nada foi chamado, então nada foi gravado.
+      await finalizar(ctx, acaoId, "falhou", "dado_invalido", null);
+      return {
+        ok: true,
+        estado: "falhou",
+        resultado: "dado_invalido",
+        texto: textoDaFalha("dado_invalido"),
+        alvoId: null,
+      };
+    }
+    let efeito: Efeito;
+    try {
+      efeito = await comCanalDeAuditoria("modo_dono", () => chamarPainel(ctx, dados));
+    } catch {
+      // Ninguém sabe se gravou: a ação fica `interrompida` e o dono confere no painel.
+      return interrompida();
+    }
+    // 3. Grava o resultado.
+    if (efeito.resultado === "ok") {
+      await finalizar(ctx, acaoId, "confirmada", "ok", efeito.alvoId);
+      return {
+        ok: true,
+        estado: "confirmada",
+        resultado: "ok",
+        texto: textoDoSucesso(dados.tipo, dados.rotulo),
+        alvoId: efeito.alvoId,
+      };
+    }
+    await finalizar(ctx, acaoId, "falhou", efeito.resultado, null);
+    return {
+      ok: true,
+      estado: "falhou",
+      resultado: efeito.resultado,
+      texto: textoDaFalha(efeito.resultado),
+      alvoId: null,
+    };
+  }
+
+  /** `executando` para o estado final, com o resultado fechado e o alvo. */
+  async function finalizar(
+    ctx: ContextoDono,
+    acaoId: string,
+    estado: "confirmada" | "falhou",
+    resultado: ResultadoDaAcao,
+    alvoId: string | null,
+  ): Promise<void> {
+    await naEmpresa(
+      ctx,
+      async (tx) => {
+        await tx.query(
+          `UPDATE public.acoes_dono SET estado = $5, resultado = $6, alvo_id = $7
+            WHERE empresa_id = $1 AND id = $2 AND conversa_dono_id = $3 AND conta_id = $4
+              AND estado = 'executando'`,
+          [ctx.empresaId, acaoId, ctx.conversaDonoId, ctx.contaId, estado, resultado, alvoId],
+        );
+      },
+      true,
+    );
+  }
+
+  return {
+    registrarCodigos,
+    resolverCodigo,
+    verAgenda,
+    verHorariosLivres,
+    verServicosEEquipe,
+    verPendencias,
+    resumoDoDia,
+    prepararBloqueio,
+    prepararDesbloqueio,
+    prepararMarcacao,
+    prepararRemarcacao,
+    prepararCancelamento,
+    prepararAprovacao,
+    prepararRecusa,
+    prepararLiberacao,
+    acaoDaConversa,
+    descartarAcao,
+    vencerAcao,
+    interromperAcao,
+    executarAcao,
+  };
+}
+
+/** Os tipos de ação que existem (para quem monta ferramentas e testes). */
+export const TIPOS_DE_ACAO_DO_DONO: readonly TipoAcao[] = TIPOS_ACAO;
+
+/** O resultado fechado é um dos conhecidos? */
+export type { ResultadoDeFalha };
+
+const padrao = (): ModoDonoAcoes =>
+  criarModoDonoAcoes({ comEmpresa: comEmpresaPadrao, cofre: obterCofre() });
+
+export const registrarCodigos: ModoDonoAcoes["registrarCodigos"] = (ctx, tipo, ids) =>
+  padrao().registrarCodigos(ctx, tipo, ids);
+export const resolverCodigo: ModoDonoAcoes["resolverCodigo"] = (ctx, codigo, tipo) =>
+  padrao().resolverCodigo(ctx, codigo, tipo);
+export const verAgenda: ModoDonoAcoes["verAgenda"] = (ctx, dia, profissional) =>
+  padrao().verAgenda(ctx, dia, profissional);
+export const verHorariosLivres: ModoDonoAcoes["verHorariosLivres"] = (
+  ctx,
+  dia,
+  profissional,
+  servico,
+) => padrao().verHorariosLivres(ctx, dia, profissional, servico);
+export const verServicosEEquipe: ModoDonoAcoes["verServicosEEquipe"] = (ctx) =>
+  padrao().verServicosEEquipe(ctx);
+export const verPendencias: ModoDonoAcoes["verPendencias"] = (ctx) => padrao().verPendencias(ctx);
+export const resumoDoDia: ModoDonoAcoes["resumoDoDia"] = (ctx, dia) =>
+  padrao().resumoDoDia(ctx, dia);
+export const prepararBloqueio: ModoDonoAcoes["prepararBloqueio"] = (ctx, e) =>
+  padrao().prepararBloqueio(ctx, e);
+export const prepararDesbloqueio: ModoDonoAcoes["prepararDesbloqueio"] = (ctx, e) =>
+  padrao().prepararDesbloqueio(ctx, e);
+export const prepararMarcacao: ModoDonoAcoes["prepararMarcacao"] = (ctx, e) =>
+  padrao().prepararMarcacao(ctx, e);
+export const prepararRemarcacao: ModoDonoAcoes["prepararRemarcacao"] = (ctx, e) =>
+  padrao().prepararRemarcacao(ctx, e);
+export const prepararCancelamento: ModoDonoAcoes["prepararCancelamento"] = (ctx, e) =>
+  padrao().prepararCancelamento(ctx, e);
+export const prepararAprovacao: ModoDonoAcoes["prepararAprovacao"] = (ctx, e) =>
+  padrao().prepararAprovacao(ctx, e);
+export const prepararRecusa: ModoDonoAcoes["prepararRecusa"] = (ctx, e) =>
+  padrao().prepararRecusa(ctx, e);
+export const prepararLiberacao: ModoDonoAcoes["prepararLiberacao"] = (ctx, e) =>
+  padrao().prepararLiberacao(ctx, e);
+export const acaoDaConversa: ModoDonoAcoes["acaoDaConversa"] = (ctx) =>
+  padrao().acaoDaConversa(ctx);
+export const descartarAcao: ModoDonoAcoes["descartarAcao"] = (ctx, id) =>
+  padrao().descartarAcao(ctx, id);
+export const vencerAcao: ModoDonoAcoes["vencerAcao"] = (ctx, id) => padrao().vencerAcao(ctx, id);
+export const interromperAcao: ModoDonoAcoes["interromperAcao"] = (ctx, id) =>
+  padrao().interromperAcao(ctx, id);
+export const executarAcao: ModoDonoAcoes["executarAcao"] = (ctx, id) =>
+  padrao().executarAcao(ctx, id);

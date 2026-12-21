@@ -49,7 +49,14 @@ export type CampoCifrado =
   | "orcamentos.descricao"
   | "orcamentos.respostas"
   | "orcamentos.motivo_cancelamento"
-  | "fotos_orcamento.arquivo";
+  | "fotos_orcamento.arquivo"
+  // Modo Dono (fatia 2.1b): telefone pessoal autorizado, texto das mensagens, blocos do histórico do
+  // modelo e dados e resumo da ação que espera o "sim".
+  | "telefones_dono.telefone"
+  | "mensagens_dono.texto"
+  | "historico_dono.blocos"
+  | "acoes_dono.dados"
+  | "acoes_dono.resumo";
 
 export type CodigoErroCifra =
   "formato_invalido" | "versao_desconhecida" | "autenticacao_falhou" | "chave_mestra_desconhecida";

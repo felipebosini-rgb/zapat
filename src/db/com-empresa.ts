@@ -1,6 +1,7 @@
 import type pg from "pg";
 import { type ContaId, parseContaId } from "../dominio/conta-id.ts";
 import { type EmpresaId, parseEmpresaId } from "../dominio/empresa-id.ts";
+import { canalDeAuditoriaAtual } from "./canal-auditoria.ts";
 import { obterPool } from "./pool.ts";
 
 /** Resultado de uma consulta (subconjunto do QueryResult do pg). */
@@ -38,7 +39,9 @@ export type ComEmpresa = <T>(
  * e, nos testes, com pools pequenos.
  *
  * Contrato: BEGIN, set_config('app.empresa_id', id, true) (local à transação) e, se houver
- * `atorId`, set_config('app.ator_id', ator, true) (também local), fn, COMMIT, RESET ALL.
+ * `atorId`, set_config('app.ator_id', ator, true) (também local) e, se houver canal de auditoria
+ * no contexto (`comCanalDeAuditoria`, fatia 2.1b), set_config('app.canal', canal, true) (também
+ * local; sem canal no contexto não há consulta a mais), fn, COMMIT, RESET ALL.
  * Em erro: ROLLBACK e a conexão é destruída (release(true)), nunca devolvida ao pool.
  * Nunca usa SET de sessão.
  */
@@ -51,6 +54,8 @@ export function criarComEmpresa(pool: pg.Pool): ComEmpresa {
     // Revalida em tempo de execução: o tipo marcado não protege contra cast.
     const id = parseEmpresaId(empresaId);
     const ator = opcoes.atorId === undefined ? null : parseContaId(opcoes.atorId);
+    // Lido aqui, antes de qualquer `await`: é o contexto de quem chamou.
+    const canal = canalDeAuditoriaAtual();
 
     const client = await pool.connect();
     let ativa = true;
@@ -69,6 +74,9 @@ export function criarComEmpresa(pool: pg.Pool): ComEmpresa {
       await client.query("SELECT set_config('app.empresa_id', $1, true)", [id]);
       if (ator !== null) {
         await client.query("SELECT set_config('app.ator_id', $1, true)", [ator]);
+      }
+      if (canal !== undefined) {
+        await client.query("SELECT set_config('app.canal', $1, true)", [canal]);
       }
       const resultado = await fn(tx);
       ativa = false;
