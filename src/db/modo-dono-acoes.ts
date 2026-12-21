@@ -46,6 +46,7 @@ import {
   textoValorAprovado,
   VALOR_ORCAMENTO_MAX_CENTAVOS,
 } from "../dominio/orcamentos.ts";
+import { VEZ_VALIDADE_MINUTOS } from "../dominio/secretaria.ts";
 import { lerUuid } from "../dominio/uuid.ts";
 import { ErroCifra } from "../seguranca/cifra.ts";
 import {
@@ -61,7 +62,7 @@ import { type CifradorEmpresa, type Cofre, obterCofre } from "./chaves.ts";
 import { type ComEmpresa, comEmpresa as comEmpresaPadrao, type Transacao } from "./com-empresa.ts";
 import { diaDeHoje, horariosLivres, instanteLocal } from "./disponibilidade.ts";
 import { ErroEmpresaInexistente } from "./erros-plataforma.ts";
-import { CLASSE_TRAVA_DONO, proximoSeqNaTransacao } from "./modo-dono-conversas.ts";
+import { CLASSE_TRAVA_DONO, proximoSeqNaTransacao, type VezDono } from "./modo-dono-conversas.ts";
 import { criarOrcamentosPainel, type OrcamentosPainel } from "./orcamentos-painel.ts";
 import { criarSecretariaConfig } from "./secretaria-config.ts";
 import { criarSecretariaConversas } from "./secretaria-conversas.ts";
@@ -112,7 +113,8 @@ export type MotivoRecusaDono =
   | "valor_invalido"
   | "validade_invalida"
   | "conversa_ja_liberada"
-  | "acao_em_execucao";
+  | "acao_em_execucao"
+  | "vez_perdida";
 
 export type Recusa<M extends string = MotivoRecusaDono> = {
   readonly ok: false;
@@ -268,8 +270,11 @@ export interface AcaoDaConversa {
   readonly expiraEm: Date;
   /** Já passou dos 15 minutos, pelo relógio do banco. */
   readonly venceu: boolean;
-  /** O resumo exato mostrado ao dono (decifrado). */
-  readonly resumo: string;
+  /**
+   * O resumo exato mostrado ao dono (decifrado). `null` se não decifra: a ação continua visível
+   * para o laço poder descartá-la ou vencê-la, mas ela não pode ser executada sem resumo legível.
+   */
+  readonly resumo: string | null;
 }
 
 export type ResultadoExecucao =
@@ -357,14 +362,14 @@ export interface ModoDonoAcoes {
   verPendencias(ctx: ContextoDono): Promise<ResultadoVerPendencias>;
   resumoDoDia(ctx: ContextoDono, dia?: string): Promise<ResultadoResumoDoDia>;
   // Preparar (cria a ação `aberta` e devolve o resumo do sistema)
-  prepararBloqueio(ctx: ContextoDono, e: EntradaBloqueio): Promise<ResultadoPreparo>;
-  prepararDesbloqueio(ctx: ContextoDono, e: EntradaDesbloqueio): Promise<ResultadoPreparo>;
-  prepararMarcacao(ctx: ContextoDono, e: EntradaMarcacao): Promise<ResultadoPreparo>;
-  prepararRemarcacao(ctx: ContextoDono, e: EntradaRemarcacao): Promise<ResultadoPreparo>;
-  prepararCancelamento(ctx: ContextoDono, e: EntradaCancelamento): Promise<ResultadoPreparo>;
-  prepararAprovacao(ctx: ContextoDono, e: EntradaAprovacao): Promise<ResultadoPreparo>;
-  prepararRecusa(ctx: ContextoDono, e: EntradaRecusa): Promise<ResultadoPreparo>;
-  prepararLiberacao(ctx: ContextoDono, e: EntradaLiberacao): Promise<ResultadoPreparo>;
+  prepararBloqueio(vez: VezDono, e: EntradaBloqueio): Promise<ResultadoPreparo>;
+  prepararDesbloqueio(vez: VezDono, e: EntradaDesbloqueio): Promise<ResultadoPreparo>;
+  prepararMarcacao(vez: VezDono, e: EntradaMarcacao): Promise<ResultadoPreparo>;
+  prepararRemarcacao(vez: VezDono, e: EntradaRemarcacao): Promise<ResultadoPreparo>;
+  prepararCancelamento(vez: VezDono, e: EntradaCancelamento): Promise<ResultadoPreparo>;
+  prepararAprovacao(vez: VezDono, e: EntradaAprovacao): Promise<ResultadoPreparo>;
+  prepararRecusa(vez: VezDono, e: EntradaRecusa): Promise<ResultadoPreparo>;
+  prepararLiberacao(vez: VezDono, e: EntradaLiberacao): Promise<ResultadoPreparo>;
   // A ação da conversa (o laço do dono, PR B, decide o "sim" com isto)
   /** A ação `aberta` ou `executando` da conversa, ou `null`. */
   acaoDaConversa(ctx: ContextoDono): Promise<AcaoDaConversa | null>;
@@ -1371,11 +1376,13 @@ export function criarModoDonoAcoes({ comEmpresa, cofre }: OpcoesModoDonoAcoes): 
   }
 
   /**
-   * Guarda a ação `aberta`: descarta a aberta anterior, reserva o `seq` do resumo e grava `dados` e
-   * `resumo` cifrados, tudo numa transação sob a trava `mensagens_dono:<conversa>`.
+   * Guarda a ação `aberta`: confere a vez do turno, descarta a aberta anterior, grava a mensagem do
+   * resumo (autor `secretaria`, texto = resumo) e a ação com `dados` e `resumo` cifrados, tudo numa
+   * transação sob a trava `mensagens_dono:<conversa>`. O `seq_resumo` é o `seq` real dessa
+   * mensagem: uma mensagem do dono gravada em paralelo nunca o ocupa.
    */
   async function guardarAcao(
-    ctx: ContextoDono,
+    vez: VezDono,
     tipo: TipoAcao,
     dados: DadosDaAcao,
     resumoSemFecho: string,
@@ -1385,49 +1392,86 @@ export function criarModoDonoAcoes({ comEmpresa, cofre }: OpcoesModoDonoAcoes): 
     if ([...resumo].length > RESUMO_ACAO_MAX || [...json].length > DADOS_ACAO_MAX) {
       return { ok: false, motivo: "dado_invalido" };
     }
-    const cifrador = await cifradorDaEmpresa(ctx.empresaId);
+    const cifrador = await cifradorDaEmpresa(vez.empresaId);
     if (cifrador === null) {
       return { ok: false, motivo: "contexto_invalido" };
     }
     const dadosCifrados = cifrar(cifrador, "acoes_dono.dados", json);
     const resumoCifrado = cifrar(cifrador, "acoes_dono.resumo", resumo);
+    const mensagemCifrada = cifrar(cifrador, "mensagens_dono.texto", resumo);
     return naEmpresa(
-      ctx,
+      vez,
       async (tx): Promise<ResultadoPreparo> => {
-        if (!(await contextoValidoNaTransacao(tx, ctx))) {
+        if (!(await contextoValidoNaTransacao(tx, vez))) {
           return { ok: false, motivo: "contexto_invalido" };
         }
-        // A trava das mensagens da conversa serializa dois preparos e reserva o `seq` do resumo.
+        // A vez do turno, igual à de `gravarMensagemSecretaria`: só quem a tem grava a mensagem da
+        // secretária. A linha da conversa é travada antes da trava das mensagens (mesma ordem).
+        const comVez = await tx.query(
+          `SELECT 1 FROM public.conversas_dono
+            WHERE empresa_id = $1 AND id = $2 AND conta_id = $3 AND turno_id = $4
+              AND turno_desde > clock_timestamp() - make_interval(mins => $5::int)
+              FOR NO KEY UPDATE`,
+          [vez.empresaId, vez.conversaDonoId, vez.contaId, vez.turnoId, VEZ_VALIDADE_MINUTOS],
+        );
+        if (!comVez.rowCount) {
+          return { ok: false, motivo: "vez_perdida" };
+        }
+        // A trava das mensagens da conversa serializa dois preparos e a gravação do `seq` do resumo.
         const seq = await proximoSeqNaTransacao(
           tx,
           "mensagens_dono",
-          ctx.empresaId,
-          ctx.conversaDonoId,
+          vez.empresaId,
+          vez.conversaDonoId,
         );
         const executando = await tx.query(
           `SELECT 1 FROM public.acoes_dono
             WHERE empresa_id = $1 AND conversa_dono_id = $2 AND estado = 'executando'`,
-          [ctx.empresaId, ctx.conversaDonoId],
+          [vez.empresaId, vez.conversaDonoId],
         );
         if (executando.rowCount) {
           return { ok: false, motivo: "acao_em_execucao" };
         }
-        await tx.query(
-          `UPDATE public.acoes_dono SET estado = 'descartada'
-            WHERE empresa_id = $1 AND conversa_dono_id = $2 AND estado = 'aberta'`,
-          [ctx.empresaId, ctx.conversaDonoId],
-        );
-        const { rows } = await tx.query<{ id: string; expira_em: Date }>(
-          `INSERT INTO public.acoes_dono
-             (empresa_id, conversa_dono_id, conta_id, tipo, dados, resumo, seq_resumo)
-           VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id, expira_em`,
-          [ctx.empresaId, ctx.conversaDonoId, ctx.contaId, tipo, dadosCifrados, resumoCifrado, seq],
-        );
-        const l = rows[0];
-        if (l === undefined) {
-          throw new Error("sem_linha");
+        await tx.query("SAVEPOINT guardar_acao");
+        try {
+          await tx.query(
+            `UPDATE public.acoes_dono SET estado = 'descartada'
+              WHERE empresa_id = $1 AND conversa_dono_id = $2 AND estado = 'aberta'`,
+            [vez.empresaId, vez.conversaDonoId],
+          );
+          const { rows } = await tx.query<{ id: string; expira_em: Date }>(
+            `INSERT INTO public.acoes_dono
+               (empresa_id, conversa_dono_id, conta_id, tipo, dados, resumo, seq_resumo)
+             VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id, expira_em`,
+            [
+              vez.empresaId,
+              vez.conversaDonoId,
+              vez.contaId,
+              tipo,
+              dadosCifrados,
+              resumoCifrado,
+              seq,
+            ],
+          );
+          const l = rows[0];
+          if (l === undefined) {
+            throw new Error("sem_linha");
+          }
+          await tx.query(
+            `INSERT INTO public.mensagens_dono (empresa_id, conversa_dono_id, seq, autor, texto)
+             VALUES ($1, $2, $3, 'secretaria', $4)`,
+            [vez.empresaId, vez.conversaDonoId, seq, mensagemCifrada],
+          );
+          return { ok: true, acaoId: l.id, tipo, resumo, expiraEm: l.expira_em, seqResumo: seq };
+        } catch (erro) {
+          // 23505: o "sim" consumiu a ação (`aberta` para `executando`) depois da conferência acima
+          // e o índice de uma ação ativa por conversa barrou a nova. Nada fica gravado.
+          if (codigoPg(erro) !== "23505") {
+            throw erro;
+          }
+          await tx.query("ROLLBACK TO SAVEPOINT guardar_acao");
+          return { ok: false, motivo: "acao_em_execucao" };
         }
-        return { ok: true, acaoId: l.id, tipo, resumo, expiraEm: l.expira_em, seqResumo: seq };
       },
       true,
     );
@@ -1449,10 +1493,7 @@ export function criarModoDonoAcoes({ comEmpresa, cofre }: OpcoesModoDonoAcoes): 
       : { ok: false, motivo: "profissional_inativo" };
   }
 
-  async function prepararBloqueio(
-    ctx: ContextoDono,
-    e: EntradaBloqueio,
-  ): Promise<ResultadoPreparo> {
+  async function prepararBloqueio(ctx: VezDono, e: EntradaBloqueio): Promise<ResultadoPreparo> {
     const dia = lerDia(e.dia);
     const titulo = lerTextoOpcional(e.titulo, TITULO_BLOQUEIO_MAX);
     if (dia === null || !ehHoraLocal(e.inicio) || !ehHoraLocal(e.fim) || titulo === undefined) {
@@ -1493,7 +1534,7 @@ export function criarModoDonoAcoes({ comEmpresa, cofre }: OpcoesModoDonoAcoes): 
   }
 
   async function prepararDesbloqueio(
-    ctx: ContextoDono,
+    ctx: VezDono,
     e: EntradaDesbloqueio,
   ): Promise<ResultadoPreparo> {
     const r = await resolverCodigo(ctx, e.bloqueio, "bloqueio");
@@ -1523,10 +1564,7 @@ export function criarModoDonoAcoes({ comEmpresa, cofre }: OpcoesModoDonoAcoes): 
     );
   }
 
-  async function prepararMarcacao(
-    ctx: ContextoDono,
-    e: EntradaMarcacao,
-  ): Promise<ResultadoPreparo> {
+  async function prepararMarcacao(ctx: VezDono, e: EntradaMarcacao): Promise<ResultadoPreparo> {
     const dia = lerDia(e.dia);
     const nome = lerTextoObrigatorio(e.clienteNome, CLIENTE_NOME_MAX);
     if (dia === null || !ehHoraLocal(e.hora) || nome === null) {
@@ -1624,10 +1662,7 @@ export function criarModoDonoAcoes({ comEmpresa, cofre }: OpcoesModoDonoAcoes): 
     return { ok: true, l: a.l, cliente: a.cliente };
   }
 
-  async function prepararRemarcacao(
-    ctx: ContextoDono,
-    e: EntradaRemarcacao,
-  ): Promise<ResultadoPreparo> {
+  async function prepararRemarcacao(ctx: VezDono, e: EntradaRemarcacao): Promise<ResultadoPreparo> {
     const dia = lerDia(e.dia);
     if (dia === null || !ehHoraLocal(e.hora)) {
       return { ok: false, motivo: "dado_invalido" };
@@ -1673,7 +1708,7 @@ export function criarModoDonoAcoes({ comEmpresa, cofre }: OpcoesModoDonoAcoes): 
   }
 
   async function prepararCancelamento(
-    ctx: ContextoDono,
+    ctx: VezDono,
     e: EntradaCancelamento,
   ): Promise<ResultadoPreparo> {
     const motivo = lerTextoOpcional(e.motivo, MOTIVO_CANCELAMENTO_MAX);
@@ -1716,10 +1751,7 @@ export function criarModoDonoAcoes({ comEmpresa, cofre }: OpcoesModoDonoAcoes): 
     return { ok: true, o } as const;
   }
 
-  async function prepararAprovacao(
-    ctx: ContextoDono,
-    e: EntradaAprovacao,
-  ): Promise<ResultadoPreparo> {
+  async function prepararAprovacao(ctx: VezDono, e: EntradaAprovacao): Promise<ResultadoPreparo> {
     const valor = lerValorCentavos(e.valorCentavos);
     if (valor === null || valor < 1 || valor > VALOR_ORCAMENTO_MAX_CENTAVOS) {
       return { ok: false, motivo: "valor_invalido" };
@@ -1765,11 +1797,11 @@ export function criarModoDonoAcoes({ comEmpresa, cofre }: OpcoesModoDonoAcoes): 
         validadeDias: dias,
         rotulo: `${servico ?? "pedido especial"} por ${formatarReais(valor)}, válido até ${ate}`,
       },
-      `Aprovar o orçamento de ${servico ?? "pedido especial"} por ${formatarReais(valor)}, válido até ${ate}. O cliente vai receber: "${aoCliente}"`,
+      `Aprovar o orçamento de ${servico ?? "pedido especial"} por ${formatarReais(valor)}, válido até ${ate}. Se a conversa do cliente ainda estiver aberta, ele vai receber: "${aoCliente}"`,
     );
   }
 
-  async function prepararRecusa(ctx: ContextoDono, e: EntradaRecusa): Promise<ResultadoPreparo> {
+  async function prepararRecusa(ctx: VezDono, e: EntradaRecusa): Promise<ResultadoPreparo> {
     const motivo = lerTextoOpcional(e.motivo, MOTIVO_CANCELAMENTO_MAX);
     if (motivo === undefined) {
       return { ok: false, motivo: "dado_invalido" };
@@ -1784,14 +1816,11 @@ export function criarModoDonoAcoes({ comEmpresa, cofre }: OpcoesModoDonoAcoes): 
       ctx,
       "recusar_orcamento",
       { tipo: "recusar_orcamento", orcamentoId: alvo.o.id, motivo, rotulo: servico },
-      `Não orçar: ${servico}. O cliente vai receber: "${textoNaoOrcar(tom)}"`,
+      `Não orçar: ${servico}. Se a conversa do cliente ainda estiver aberta, ele vai receber: "${textoNaoOrcar(tom)}"`,
     );
   }
 
-  async function prepararLiberacao(
-    ctx: ContextoDono,
-    e: EntradaLiberacao,
-  ): Promise<ResultadoPreparo> {
+  async function prepararLiberacao(ctx: VezDono, e: EntradaLiberacao): Promise<ResultadoPreparo> {
     const r = await resolverCodigo(ctx, e.conversa, "conversa");
     if (!r.ok) {
       return r;
@@ -1870,8 +1899,20 @@ export function criarModoDonoAcoes({ comEmpresa, cofre }: OpcoesModoDonoAcoes): 
       criadaEm: l.criada_em,
       expiraEm: l.expira_em,
       venceu: l.venceu,
-      resumo: decifrar(cifrador, "acoes_dono.resumo", l.resumo),
+      resumo: resumoLegivel(cifrador, l.resumo),
     };
+  }
+
+  /** O resumo decifrado, ou `null` se não decifra (nunca lança, nunca leva texto de erro). */
+  function resumoLegivel(cifrador: CifradorEmpresa, valor: Buffer): string | null {
+    try {
+      return decifrar(cifrador, "acoes_dono.resumo", valor);
+    } catch (erro) {
+      if (erro instanceof ErroModoDono && erro.codigo === "dado_ilegivel") {
+        return null;
+      }
+      throw erro;
+    }
   }
 
   /** Muda o estado de uma ação desta conversa. `false` se a condição não valeu (ou o banco recusou). */
@@ -1926,11 +1967,14 @@ export function criarModoDonoAcoes({ comEmpresa, cofre }: OpcoesModoDonoAcoes): 
   interface Efeito {
     readonly resultado: ResultadoDaAcao;
     readonly alvoId: string | null;
+    /** A mensagem ao cliente saiu? Só vale para aprovar e recusar orçamento; o resto é `true`. */
+    readonly entregue: boolean;
   }
 
   const falha = (r: string): Efeito => ({
     resultado: ehResultadoDeFalha(r) ? r : "recusado",
     alvoId: null,
+    entregue: false,
   });
 
   /** Chama a função do painel com a CONTA da conversa como ator. O canal `modo_dono` vai na auditoria. */
@@ -1945,7 +1989,7 @@ export function criarModoDonoAcoes({ comEmpresa, cofre }: OpcoesModoDonoAcoes): 
           titulo: d.titulo,
         });
         if (r.ok) {
-          return { resultado: "ok", alvoId: r.id };
+          return { resultado: "ok", alvoId: r.id, entregue: true };
         }
         return falha(
           r.motivo === "dados_invalidos"
@@ -1957,7 +2001,7 @@ export function criarModoDonoAcoes({ comEmpresa, cofre }: OpcoesModoDonoAcoes): 
       }
       case "desbloquear":
         return (await removerBloqueio(empresa, conta, d.bloqueioId))
-          ? { resultado: "ok", alvoId: d.bloqueioId }
+          ? { resultado: "ok", alvoId: d.bloqueioId, entregue: true }
           : falha("nao_encontrado");
       case "marcar": {
         const r = await marcar(empresa, conta, {
@@ -1967,7 +2011,7 @@ export function criarModoDonoAcoes({ comEmpresa, cofre }: OpcoesModoDonoAcoes): 
           clienteNome: d.clienteNome,
         });
         if (r.ok) {
-          return { resultado: "ok", alvoId: r.id };
+          return { resultado: "ok", alvoId: r.id, entregue: true };
         }
         return falha(
           r.motivo === "dados_invalidos"
@@ -1986,7 +2030,7 @@ export function criarModoDonoAcoes({ comEmpresa, cofre }: OpcoesModoDonoAcoes): 
           profissionalId: d.profissionalId,
         });
         if (r.ok) {
-          return { resultado: "ok", alvoId: r.id };
+          return { resultado: "ok", alvoId: r.id, entregue: true };
         }
         return falha(
           r.motivo === "dados_invalidos"
@@ -1999,7 +2043,7 @@ export function criarModoDonoAcoes({ comEmpresa, cofre }: OpcoesModoDonoAcoes): 
       case "cancelar": {
         const r = await cancelar(empresa, conta, d.agendamentoId, d.motivo);
         return r === "ok"
-          ? { resultado: "ok", alvoId: d.agendamentoId }
+          ? { resultado: "ok", alvoId: d.agendamentoId, entregue: true }
           : falha(r === "dados_invalidos" ? "dado_invalido" : r);
       }
       case "aprovar_orcamento": {
@@ -2007,15 +2051,19 @@ export function criarModoDonoAcoes({ comEmpresa, cofre }: OpcoesModoDonoAcoes): 
           valorCentavos: d.valorCentavos,
           validadeDias: d.validadeDias,
         });
-        return r.ok ? { resultado: "ok", alvoId: d.orcamentoId } : falha(r.motivo);
+        return r.ok
+          ? { resultado: "ok", alvoId: d.orcamentoId, entregue: r.entregue }
+          : falha(r.motivo);
       }
       case "recusar_orcamento": {
         const r = await orcamentos.naoOrcar(empresa, d.orcamentoId, conta, d.motivo);
-        return r.ok ? { resultado: "ok", alvoId: d.orcamentoId } : falha(r.motivo);
+        return r.ok
+          ? { resultado: "ok", alvoId: d.orcamentoId, entregue: r.entregue }
+          : falha(r.motivo);
       }
       case "liberar_conversa":
         return (await conversasDaSecretaria.liberarConversa(empresa, d.conversaId, conta))
-          ? { resultado: "ok", alvoId: d.conversaId }
+          ? { resultado: "ok", alvoId: d.conversaId, entregue: true }
           : falha("ja_liberada");
     }
   }
@@ -2123,7 +2171,7 @@ export function criarModoDonoAcoes({ comEmpresa, cofre }: OpcoesModoDonoAcoes): 
         ok: true,
         estado: "confirmada",
         resultado: "ok",
-        texto: textoDoSucesso(dados.tipo, dados.rotulo),
+        texto: textoDoSucesso(dados.tipo, dados.rotulo, efeito.entregue),
         alvoId: efeito.alvoId,
       };
     }

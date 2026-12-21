@@ -285,6 +285,7 @@ describe("DA1. catálogo das 7 tabelas, das 2 funções DEFINER e de auditoria.c
     }
     expect(await triggers("acoes_dono")).toEqual([
       ...base("acoes_dono"),
+      "acoes_dono_2_nova",
       "acoes_dono_2_transicao",
       "acoes_dono_auditoria",
     ]);
@@ -860,6 +861,17 @@ describe("DA5. conversas do dono", () => {
     expect(semPrivilegio.code).toBe("42501");
   });
 
+  it("a empresa da conversa é imutável, até para o dono do banco", async () => {
+    const id = await inserirConversa(w);
+    const erro = await erroDe(
+      comoDonoAtor(a.dono, w.empresa, w.conta, (c) =>
+        c.query("UPDATE public.conversas_dono SET empresa_id = $2 WHERE id = $1", [id, b.empresa]),
+      ),
+    );
+    expect(erro.message).toContain("conversa_dono_imutavel");
+    expect(erro.code).toBe("23514");
+  });
+
   it("os contadores e o custo recusam negativos (CHECK)", async () => {
     const id = await inserirConversa(w);
     const erro = await erroDe(
@@ -1017,24 +1029,86 @@ describe("DA7. ações esperando o sim (R17)", () => {
       "acoes_dono.resumo",
       "Bloquear a agenda da Ju na sexta.",
     );
+    const outraConversa = await inserirConversa(w, { canal: "whatsapp" });
+    // O gatilho de INSERT ignora o prazo pedido e usa o relógio do banco (15 minutos): o app não
+    // ganha prazo maior. O CHECK `acoes_dono_validade_15min` fica como segunda barreira.
     const comValidade = (minutos: number) =>
       comoApp(w, w.conta, async (q) => {
-        await q(
+        const r = await q(
           `INSERT INTO public.acoes_dono
              (empresa_id, conversa_dono_id, conta_id, tipo, dados, resumo, seq_resumo, expira_em)
-           VALUES ($1, $2, $3, 'bloquear', $4, $5, 1, now() + make_interval(mins => $6::int))`,
-          [w.empresa, conv, w.conta, dados, resumo, minutos],
+           VALUES ($1, $2, $3, 'bloquear', $4, $5, 1, now() + make_interval(mins => $6::int))
+           RETURNING (expira_em - criada_em = interval '15 minutes') AS quinze`,
+          [w.empresa, outraConversa, w.conta, dados, resumo, minutos],
         );
-        return null;
+        return r.rows[0]?.quinze;
       });
-    expect((await erroDe(comValidade(60))).constraint).toBe("acoes_dono_validade_15min");
-    expect((await erroDe(comValidade(16))).constraint).toBe("acoes_dono_validade_15min");
+    expect(await comValidade(60)).toBe(true);
     expect((await erroDe(inserirAcao(w, conv, "pagar_conta"))).constraint).toBe(
       "acoes_dono_tipo_valido",
     );
     const id = await inserirAcao(w, conv);
     const estado = await erroDe(mudarEstadoAcao(w, id, "feita"));
     expect(estado.message).toContain("acao_transicao_invalida");
+  });
+
+  it("INSERT direto não contorna estado nem prazo: nasce aberta, sem resultado nem alvo, com o prazo do relógio do banco", async () => {
+    const conv = await inserirConversa(w);
+    const dados = cifradoDeTeste(w.empresa, "acoes_dono.dados", '{"tipo":"bloquear","x":"dados"}');
+    const resumo = cifradoDeTeste(w.empresa, "acoes_dono.resumo", "Bloquear a agenda da Ju.");
+    const inserir = (extra: string, valor: unknown, conversa = conv) =>
+      comoApp(w, w.conta, async (q) => {
+        const r = await q(
+          `INSERT INTO public.acoes_dono
+             (empresa_id, conversa_dono_id, conta_id, tipo, dados, resumo, seq_resumo, ${extra})
+           VALUES ($1, $2, $3, 'bloquear', $4, $5, 1, ${valor})
+           RETURNING estado, resultado, (criada_em <= now() AND expira_em = criada_em + interval '15 minutes') AS prazo_do_banco`,
+          [w.empresa, conversa, w.conta, dados, resumo],
+        );
+        return r.rows[0];
+      });
+    // Já confirmada, com resultado, com alvo ou já resolvida: recusado antes de gravar.
+    for (const [coluna, valor] of [
+      ["estado", "'confirmada'"],
+      ["estado", "'executando'"],
+      ["resultado", "'ok'"],
+      ["alvo_id", "uuidv7()"],
+      ["resolvida_em", "now()"],
+    ] as const) {
+      const erro = await erroDe(inserir(coluna, valor));
+      expect(erro.message, `${coluna} ${valor}`).toContain("acao_nova_invalida");
+      expect(erro.code).toBe("23514");
+    }
+    // Criada daqui a um dia: o relógio do app não vale; a ação nasce agora, com 15 minutos.
+    expect(await inserir("criada_em", "now() + interval '1 day'")).toMatchObject({
+      estado: "aberta",
+      resultado: null,
+      prazo_do_banco: true,
+    });
+    const futuro = await comoApp(w, w.conta, async (q) => {
+      const r = await q(
+        `SELECT (criada_em BETWEEN now() - interval '1 minute' AND now() + interval '1 minute')
+                AS dentro_da_janela
+           FROM public.acoes_dono WHERE conversa_dono_id = $1`,
+        [conv],
+      );
+      return r.rows;
+    });
+    expect(futuro).toEqual([{ dentro_da_janela: true }]);
+    // Criada no passado com prazo largo: também ignorada (nem ganha prazo, nem nasce vencida).
+    const outra = await inserirConversa(w, { canal: "whatsapp" });
+    expect(
+      await comoApp(w, w.conta, async (q) => {
+        const r = await q(
+          `INSERT INTO public.acoes_dono
+             (empresa_id, conversa_dono_id, conta_id, tipo, dados, resumo, seq_resumo, criada_em, expira_em)
+           VALUES ($1, $2, $3, 'bloquear', $4, $5, 1, now() - interval '2 days', now() - interval '2 days' + interval '15 minutes')
+           RETURNING (expira_em > now()) AS ainda_vale`,
+          [w.empresa, outra, w.conta, dados, resumo],
+        );
+        return r.rows[0];
+      }),
+    ).toEqual({ ainda_vale: true });
   });
 
   it("executando depois do prazo dá acao_vencida; vencida antes do prazo dá acao_ainda_valida", async () => {

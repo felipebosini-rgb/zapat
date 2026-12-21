@@ -11,6 +11,7 @@ import {
   contextoDonoDe,
   criarModoDonoConversas,
   type ModoDonoConversas,
+  type VezDono,
 } from "../../src/db/modo-dono-conversas.ts";
 import {
   criarModoDonoTelefones,
@@ -179,6 +180,15 @@ export async function abrirConversaDono(
 }
 
 export const ctxDono = (c: ConversaDono): ContextoDono => contextoDonoDe(c);
+
+/** Pega a vez do turno da conversa (`preparar*` grava a mensagem do resumo e exige a vez). */
+export async function vezDono(mundo: MundoDono, c: ConversaDono): Promise<VezDono> {
+  const vez = await mundo.m.conversas.pegarVez(contextoDonoDe(c));
+  if (vez === null) {
+    throw new Error("a vez do turno já estava com outro");
+  }
+  return vez;
+}
 
 /** Linhas de uma consulta como dono do banco, com empresa e a conta dada como ator. */
 export async function lerComoConta<T extends Record<string, unknown>>(

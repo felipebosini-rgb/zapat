@@ -298,13 +298,14 @@ $$;
 REVOKE ALL ON FUNCTION app.conversas_dono_so_do_dono() FROM PUBLIC;
 
 -- O modelo sobe uma vez e nao desce; custo e mensagens so crescem; o alerta e o teto nao se
--- desfazem; a pessoa, o canal, o telefone, a janela e o contexto sao imutaveis.
+-- desfazem; a empresa, a pessoa, o canal, o telefone, a janela e o contexto sao imutaveis.
 CREATE FUNCTION app.conversas_dono_transicao() RETURNS trigger
   LANGUAGE plpgsql SECURITY INVOKER
   SET search_path = pg_catalog
   AS $$
 BEGIN
-  IF NEW.conta_id IS DISTINCT FROM OLD.conta_id OR NEW.canal IS DISTINCT FROM OLD.canal
+  IF NEW.empresa_id IS DISTINCT FROM OLD.empresa_id OR NEW.conta_id IS DISTINCT FROM OLD.conta_id
+     OR NEW.canal IS DISTINCT FROM OLD.canal
      OR NEW.telefone_indice IS DISTINCT FROM OLD.telefone_indice
      OR NEW.aberta_em IS DISTINCT FROM OLD.aberta_em
      OR NEW.janela_fim IS DISTINCT FROM OLD.janela_fim
@@ -640,6 +641,28 @@ CREATE TRIGGER acoes_dono_1_ator_pessoa BEFORE INSERT OR UPDATE ON public.acoes_
   FOR EACH ROW EXECUTE FUNCTION app.modo_dono_ator_pessoa();
 CREATE TRIGGER acoes_dono_2_transicao BEFORE UPDATE ON public.acoes_dono
   FOR EACH ROW EXECUTE FUNCTION app.acoes_dono_transicao();
+
+-- Uma acao nasce 'aberta', sem resultado, sem alvo e sem hora de resolucao (recusado com 23514:
+-- 'acao_nova_invalida'). O prazo e do relogio do banco: criada_em e expira_em do INSERT sao
+-- ignorados e forcados para now() e now() + 15 minutos, entao o app nao ganha prazo maior nem
+-- cria acao ja vencida. O CHECK acoes_dono_validade_15min continua como segunda barreira.
+CREATE FUNCTION app.acoes_dono_nova() RETURNS trigger
+  LANGUAGE plpgsql SECURITY INVOKER
+  SET search_path = pg_catalog
+  AS $$
+BEGIN
+  IF NEW.estado IS DISTINCT FROM 'aberta' OR NEW.resultado IS NOT NULL
+     OR NEW.alvo_id IS NOT NULL OR NEW.resolvida_em IS NOT NULL THEN
+    RAISE EXCEPTION 'acao_nova_invalida' USING ERRCODE = '23514';
+  END IF;
+  NEW.criada_em := pg_catalog.now();
+  NEW.expira_em := pg_catalog.now() + interval '15 minutes';
+  RETURN NEW;
+END
+$$;
+REVOKE ALL ON FUNCTION app.acoes_dono_nova() FROM PUBLIC;
+CREATE TRIGGER acoes_dono_2_nova BEFORE INSERT ON public.acoes_dono
+  FOR EACH ROW EXECUTE FUNCTION app.acoes_dono_nova();
 -- "O dono pediu, viu este resumo e disse sim" fica na auditoria (dados e resumo vao cifrados).
 CREATE TRIGGER acoes_dono_auditoria AFTER INSERT OR UPDATE OR DELETE ON public.acoes_dono
   FOR EACH ROW EXECUTE FUNCTION app.auditar();

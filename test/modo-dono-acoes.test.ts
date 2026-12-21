@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { cancelar } from "../src/db/agenda.ts";
+import type { VezDono } from "../src/db/modo-dono-conversas.ts";
 import { formatarReais } from "../src/dominio/dinheiro.ts";
-import type { ContextoDono } from "../src/dominio/modo-dono.ts";
 import {
   ACAO_VALIDADE_MINUTOS,
   AGENDA_ITENS_MAX,
@@ -39,6 +39,7 @@ import {
   mundoDono,
   preparoOk,
   semearConta,
+  vezDono,
 } from "./ajudantes/modo-dono.ts";
 import {
   apagarPasta,
@@ -50,14 +51,14 @@ import {
   rotuloDeHoje,
   semearPedido,
 } from "./ajudantes/orcamentos.ts";
-import { confirmar, ctxDe, proporOk, vezDe } from "./ajudantes/secretaria.ts";
+import { confirmar, ctxDe, deslocarJanela, proporOk, vezDe } from "./ajudantes/secretaria.ts";
 
 /** Fatia 2.1b, ações do Modo Dono: DA16 a DA20 (consultas, preparar, executar, auditoria, concorrência). */
 
 let a: Ambiente;
 let o: Orcamentos;
 let c: CenaDono;
-let ctx: ContextoDono;
+let ctx: VezDono;
 
 beforeAll(async () => {
   a = await abrirAmbiente(10);
@@ -70,7 +71,7 @@ afterAll(async () => {
 beforeEach(async () => {
   await limparTudo(a);
   c = await cenaDono(a);
-  ctx = ctxDono(await abrirConversaDono(c));
+  ctx = await vezDono(c, await abrirConversaDono(c));
 });
 
 const DIA = (): string => diaDeHoje(10);
@@ -1380,7 +1381,7 @@ describe("DA19. auditoria: conta e canal", () => {
 
   it("o administrador atuando aparece como ele mesmo, no simulador", async () => {
     const admin = await semearConta(a, c.empresa, { papel: "admin_axiordos" });
-    const ctxAdmin = ctxDono(await abrirConversaDono(c, { conta: admin }));
+    const ctxAdmin = await vezDono(c, await abrirConversaDono(c, { conta: admin }));
     const p = await codigoDe(c, ctxAdmin, "profissional", c.profissional);
     const r = preparoOk(
       await c.m.acoes.prepararBloqueio(ctxAdmin, {
@@ -1472,7 +1473,7 @@ describe("DA20. concorrência", () => {
     for (let rodada = 0; rodada < 4; rodada++) {
       await limparTudo(a);
       c = await cenaDono(a);
-      ctx = ctxDono(await abrirConversaDono(c));
+      ctx = await vezDono(c, await abrirConversaDono(c));
       const hora = "11:00";
       const p = preparoOk(
         await c.m.acoes.prepararMarcacao(ctx, {
@@ -1553,5 +1554,189 @@ describe("DA20. concorrência", () => {
       "SELECT count(*)::int AS n FROM public.acoes_dono WHERE estado IN ('aberta','executando')",
     );
     expect(ativas[0]?.n).toBe(1);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// Correções da revisão de segurança (PR A): resumo reservado de verdade, entrega, vez, prazo
+// ---------------------------------------------------------------------------------------------
+
+describe("revisão: o resumo é uma mensagem real, a entrega é dita como foi, o preparo tem a vez", () => {
+  const ju = () => codigoDe(c, ctx, "profissional", c.profissional);
+  const bloqueio = async (hora = "14:00", fim = "15:00") => ({
+    profissional: await ju(),
+    dia: DIA(),
+    inicio: hora,
+    fim,
+  });
+
+  it("seq_resumo aponta para a mensagem da secretária com o texto do resumo", async () => {
+    await c.m.conversas.gravarMensagemDono(ctx, "bloqueia sexta à tarde");
+    const r = preparoOk(await c.m.acoes.prepararBloqueio(ctx, await bloqueio()));
+    const t = await c.m.conversas.transcricao(ctx);
+    const doResumo = t.find((m) => m.seq === r.seqResumo);
+    expect(doResumo).toMatchObject({ autor: "secretaria", texto: r.resumo });
+    expect(t.map((m) => m.seq)).toEqual([1, 2]);
+    // O resumo vigente é o mesmo texto da mensagem.
+    expect((await c.m.acoes.acaoDaConversa(ctx))?.resumo).toBe(doResumo?.texto);
+  });
+
+  it("mensagens do dono gravadas em paralelo ao preparo nunca ocupam o seq_resumo", async () => {
+    const hora = (i: number) => `${String(8 + i).padStart(2, "0")}:00`;
+    for (let rodada = 0; rodada < 4; rodada++) {
+      const [r] = await Promise.all([
+        c.m.acoes.prepararBloqueio(
+          ctx,
+          await bloqueio(hora(rodada), `${hora(rodada).slice(0, 2)}:30`),
+        ),
+        ...Array.from({ length: 4 }, (_, i) =>
+          c.m.conversas.gravarMensagemDono(ctx, `mensagem ${rodada}.${i}`),
+        ),
+      ]);
+      const p = preparoOk(r);
+      const t = await c.m.conversas.transcricao(ctx);
+      expect(t.find((m) => m.seq === p.seqResumo)).toMatchObject({
+        autor: "secretaria",
+        texto: p.resumo,
+      });
+      const l = await linhaDaAcao(p.acaoId);
+      expect(l.seq_resumo).toBe(p.seqResumo);
+    }
+    const t = await c.m.conversas.transcricao(ctx);
+    expect(t.map((m) => m.seq)).toEqual(t.map((_, i) => i + 1));
+    expect(t.filter((m) => m.autor === "secretaria")).toHaveLength(4);
+  });
+
+  it("sem a vez do turno o preparo não grava nada (vez_perdida), nem a ação nem a mensagem", async () => {
+    const falsa = { ...ctx, turnoId: crypto.randomUUID() };
+    expect(await c.m.acoes.prepararBloqueio(falsa, await bloqueio())).toEqual({
+      ok: false,
+      motivo: "vez_perdida",
+    });
+    expect(await c.m.conversas.soltarVez(ctx)).toBe(true);
+    expect(await c.m.acoes.prepararBloqueio(ctx, await bloqueio())).toEqual({
+      ok: false,
+      motivo: "vez_perdida",
+    });
+    expect(await c.m.conversas.transcricao(ctx)).toEqual([]);
+    const n = await lerComoConta<{ n: number }>(
+      a,
+      c.empresa,
+      c.conta,
+      "SELECT count(*)::int AS n FROM public.acoes_dono",
+    );
+    expect(n[0]?.n).toBe(0);
+  });
+
+  it("aprovar com a conversa do cliente fora da janela de 24 h: confirmada, e o texto não diz que enviou", async () => {
+    const id = await pedido();
+    const p = preparoOk(
+      await c.m.acoes.prepararAprovacao(ctx, {
+        orcamento: await codigoDoOrcamento(id),
+        valorCentavos: 35_000,
+      }),
+    );
+    expect(p.resumo).toContain("Se a conversa do cliente ainda estiver aberta, ele vai receber:");
+    await deslocarJanela(a, c.empresa, c.conv.id, 30);
+    const r = await c.m.acoes.executarAcao(ctx, p.acaoId);
+    expect(r).toMatchObject({ ok: true, estado: "confirmada", resultado: "ok", alvoId: id });
+    if (!r.ok) {
+      throw new Error("esperava ok");
+    }
+    expect(r.texto).toContain("Orçamento aprovado e registrado");
+    expect(r.texto).toContain("avise o cliente por outro caminho");
+    expect(r.texto).not.toMatch(/enviado|avisado/);
+    expect((await linhaDaAcao(p.acaoId)).estado).toBe("confirmada");
+    expect(await orcamentoDoBanco(a, c.empresa, id)).toMatchObject({
+      estado: "enviado",
+      entregue_conversa_id: null,
+    });
+    expect(await mensagensDe(a, c.empresa, c.conv.id)).toHaveLength(0);
+  });
+
+  it("recusar com a conversa do cliente fora da janela de 24 h: confirmada, e o texto não diz que avisou", async () => {
+    const id = await pedido();
+    const p = preparoOk(
+      await c.m.acoes.prepararRecusa(ctx, { orcamento: await codigoDoOrcamento(id) }),
+    );
+    expect(p.resumo).toContain("Se a conversa do cliente ainda estiver aberta, ele vai receber:");
+    await deslocarJanela(a, c.empresa, c.conv.id, 30);
+    const r = await c.m.acoes.executarAcao(ctx, p.acaoId);
+    expect(r).toMatchObject({ ok: true, estado: "confirmada", resultado: "ok", alvoId: id });
+    if (!r.ok) {
+      throw new Error("esperava ok");
+    }
+    expect(r.texto).toContain("Pedido registrado como não orçado");
+    expect(r.texto).toContain("avise o cliente por outro caminho");
+    expect(r.texto).not.toMatch(/enviado|avisado/);
+    expect((await orcamentoDoBanco(a, c.empresa, id)).estado).toBe("cancelado");
+    expect(await mensagensDe(a, c.empresa, c.conv.id)).toHaveLength(0);
+  });
+
+  it("resumo que não decifra: a ação continua visível sem resumo e pode ser descartada", async () => {
+    const outra = await mundoDono(a, { nome: "Outra" });
+    const p = preparoOk(await c.m.acoes.prepararBloqueio(ctx, await bloqueio()));
+    await comoDonoAtor(a.dono, c.empresa, c.conta, async (cl) => {
+      await cl.query("ALTER TABLE public.acoes_dono DISABLE TRIGGER acoes_dono_2_transicao");
+      await cl.query("UPDATE public.acoes_dono SET resumo = $1 WHERE id = $2", [
+        cifradoDeTeste(outra.empresa, "acoes_dono.resumo", "resumo de outra empresa"),
+        p.acaoId,
+      ]);
+      await cl.query("ALTER TABLE public.acoes_dono ENABLE TRIGGER acoes_dono_2_transicao");
+    });
+    const vigente = await c.m.acoes.acaoDaConversa(ctx);
+    expect(vigente).toMatchObject({ id: p.acaoId, estado: "aberta", resumo: null });
+    expect(await c.m.acoes.descartarAcao(ctx, p.acaoId)).toBe(true);
+    expect(await c.m.acoes.acaoDaConversa(ctx)).toBeNull();
+    // Outra ação, agora ilegível e vencida: o laço pode vencê-la também.
+    const q = preparoOk(await c.m.acoes.prepararBloqueio(ctx, await bloqueio("16:00", "17:00")));
+    await comoDonoAtor(a.dono, c.empresa, c.conta, async (cl) => {
+      await cl.query("ALTER TABLE public.acoes_dono DISABLE TRIGGER acoes_dono_2_transicao");
+      await cl.query("UPDATE public.acoes_dono SET resumo = $1 WHERE id = $2", [
+        cifradoDeTeste(outra.empresa, "acoes_dono.resumo", "resumo de outra empresa"),
+        q.acaoId,
+      ]);
+      await cl.query("ALTER TABLE public.acoes_dono ENABLE TRIGGER acoes_dono_2_transicao");
+    });
+    await envelhecerAcao(a, c.empresa, c.conta, q.acaoId, 16);
+    expect(await c.m.acoes.acaoDaConversa(ctx)).toMatchObject({ venceu: true, resumo: null });
+    expect(await c.m.acoes.vencerAcao(ctx, q.acaoId)).toBe(true);
+    expect(await c.m.acoes.acaoDaConversa(ctx)).toBeNull();
+  });
+
+  it("preparo que chega junto com o 'sim' (a ação vira executando no meio) dá acao_em_execucao, não erro interno", async () => {
+    const primeira = preparoOk(await c.m.acoes.prepararBloqueio(ctx, await bloqueio()));
+    const antes = (await c.m.conversas.transcricao(ctx)).length;
+    const preparo = await comoDonoAtor(a.dono, c.empresa, c.conta, async (cl) => {
+      // O "sim" consome a ação (aberta para executando) e ainda não confirmou a transação...
+      await cl.query("UPDATE public.acoes_dono SET estado = 'executando' WHERE id = $1", [
+        primeira.acaoId,
+      ]);
+      // ...e o preparo novo começa: lê "nenhuma executando" e trava no descarte da aberta.
+      const nova = c.m.acoes.prepararBloqueio(ctx, await bloqueio("16:00", "17:00"));
+      for (let i = 0; i < 100; i++) {
+        const { rowCount } = await a.pool.query(
+          `SELECT 1 FROM pg_stat_activity
+            WHERE wait_event_type = 'Lock' AND query LIKE '%SET estado = ''descartada''%'`,
+        );
+        if (rowCount) {
+          break;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      // Embrulhado: devolver a promessa direto faria a transação esperar o preparo antes do COMMIT.
+      return { nova };
+    });
+    // A transação do "sim" terminou: o preparo acorda, reavalia e esbarra no índice de uma ativa.
+    expect(await preparo.nova).toEqual({ ok: false, motivo: "acao_em_execucao" });
+    expect((await linhaDaAcao(primeira.acaoId)).estado).toBe("executando");
+    expect((await c.m.conversas.transcricao(ctx)).length).toBe(antes);
+    const n = await lerComoConta<{ n: number }>(
+      a,
+      c.empresa,
+      c.conta,
+      "SELECT count(*)::int AS n FROM public.acoes_dono",
+    );
+    expect(n[0]?.n).toBe(1);
   });
 });

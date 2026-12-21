@@ -254,7 +254,28 @@ const TEXTO_DO_SUCESSO: Readonly<Record<TipoAcao, string>> = {
   liberar_conversa: "Pronto, conversa liberada",
 };
 
-export function textoDoSucesso(tipo: TipoAcao, rotulo: string): string {
+/**
+ * O pedido foi gravado, mas a conversa do cliente já tinha terminado (fora da janela de 24 h): o
+ * painel registra a decisão e não entrega a mensagem. O texto nunca diz "enviado" nem "avisado".
+ */
+const TEXTO_SEM_ENTREGA: Readonly<Partial<Record<TipoAcao, string>>> = {
+  aprovar_orcamento: "Orçamento aprovado e registrado",
+  recusar_orcamento: "Pedido registrado como não orçado",
+};
+
+/** O que o dono precisa fazer quando a mensagem ao cliente não saiu. */
+const AVISO_SEM_ENTREGA =
+  "Mas a conversa do cliente já tinha terminado: avise o cliente por outro caminho.";
+
+/**
+ * O texto de sucesso. `entregue` só importa para aprovar e recusar orçamento: `false` quer dizer que
+ * a decisão foi gravada, mas a mensagem ao cliente não saiu (a conversa dele já tinha terminado).
+ */
+export function textoDoSucesso(tipo: TipoAcao, rotulo: string, entregue = true): string {
+  const semEntrega = entregue ? undefined : TEXTO_SEM_ENTREGA[tipo];
+  if (semEntrega !== undefined) {
+    return `${semEntrega}: ${rotulo}. ${AVISO_SEM_ENTREGA}`;
+  }
   return `${TEXTO_DO_SUCESSO[tipo]}: ${rotulo}.`;
 }
 
