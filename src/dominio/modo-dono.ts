@@ -306,3 +306,117 @@ export const TIPO_DO_SIM: Readonly<Partial<Record<TipoAcao, "marcar" | "remarcar
     remarcar: "remarcar",
     cancelar: "cancelar",
   };
+
+// ---------------------------------------------------------------------------------------------
+// O cérebro do dono (fatia 2.1b, PR B): textos fixos, limites e a lista da guarda de saída
+// ---------------------------------------------------------------------------------------------
+
+/** O turno inteiro do dono desiste aos 150 s (menos que os 3 minutos da vez). */
+export const TURNO_DONO_MAX_MS = 150_000;
+
+/**
+ * O que entra no histórico quando o turno anterior acabou com o aviso `system` por último e o dono
+ * NÃO recebeu a resposta (queda do processo, vez perdida). Neutro: não afirma nada.
+ */
+export const TEXTO_RESPOSTA_DONO_NAO_ENVIADA = "(resposta anterior não enviada)";
+
+/** Erro do modelo, M7 sem saída, tempo esgotado: o dono não tem a quem "chamar", então usa o painel. */
+export const TEXTO_ERRO_DO_MODELO_DONO =
+  "Não consegui responder agora. Tente de novo em instantes ou use o painel.";
+
+/** A guarda "afirma que gravou" barrou duas vezes. */
+export const TEXTO_GUARDA_DONO = "Não consegui responder agora. Pode repetir o pedido?";
+
+/** Mais de 8 chamadas ao modelo ou mais de 12 ferramentas num mesmo turno. */
+export const TEXTO_LIMITE_DO_TURNO_DONO =
+  "Esse pedido ficou grande demais para resolver de uma vez. Peça uma coisa por vez.";
+
+/** O aviso que volta ao modelo (mensagem `system`) quando a resposta dele afirma que gravou. */
+export const AVISO_AFIRMA_QUE_GRAVOU =
+  "Sua resposta foi barrada: ela diz que algo já foi gravado. Quem grava é o sistema, só depois do sim do dono. Reescreva sem dizer que bloqueou, marcou, remarcou, cancelou, aprovou, recusou ou liberou: use uma ferramenta preparar_ ou responda só o que as consultas mostraram.";
+
+/**
+ * "DD/MM às HH:MM" de um instante no fuso da empresa (o fim da janela de 24 horas do dono). Fuso
+ * desconhecido cai em São Paulo (a conta nunca falha por causa de um texto de aviso).
+ */
+export function rotuloDoInstante(instante: Date, fusoHorario: string): string {
+  const formatar = (fuso: string): string => {
+    const partes = new Intl.DateTimeFormat("pt-BR", {
+      timeZone: fuso,
+      day: "2-digit",
+      month: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      hourCycle: "h23",
+    }).formatToParts(instante);
+    const p = (tipo: string): string => partes.find((x) => x.type === tipo)?.value ?? "00";
+    return `${p("day")}/${p("month")} às ${p("hour")}:${p("minute")}`;
+  };
+  try {
+    return formatar(fusoHorario);
+  } catch {
+    return formatar("America/Sao_Paulo");
+  }
+}
+
+/** O texto fixo ao bater o teto de custo da janela; o fim da janela é quando o Modo Dono volta. */
+export function textoDoTeto(fimDaJanela: Date, fusoHorario: string): string {
+  return `Por hoje, o Modo Dono chegou ao limite de uso. Use o painel; ele volta em ${rotuloDoInstante(fimDaJanela, fusoHorario)}.`;
+}
+
+/**
+ * Expressões que, na resposta do modelo, afirmam que algo JÁ foi gravado ("bloqueei", "já está
+ * marcado", "pronto, bloqueado"). Quem diz "pronto" é só o texto fixo do sistema, depois do "sim"
+ * do dono. Já normalizadas (minúsculas, sem acento, sem pontuação), como `normalizarTexto` as
+ * deixa; a guarda procura cada uma como palavra inteira ou expressão inteira.
+ */
+export const TERMOS_VERBO_PRIMEIRA_PESSOA: readonly string[] = [
+  "bloqueei",
+  "desbloqueei",
+  "marquei",
+  "remarquei",
+  "cancelei",
+  "aprovei",
+  "recusei",
+  "liberei",
+  "gravei",
+  "registrei",
+  "enviei o valor",
+  "enviei o orcamento",
+  "avisei o cliente",
+];
+
+export const TERMOS_AFIRMA_GRAVOU: readonly string[] = [
+  // Primeira pessoa do passado: é o único tipo que aceita negação antes ("não marquei").
+  ...TERMOS_VERBO_PRIMEIRA_PESSOA,
+  // "já está / já ficou" ligado a uma ação: SEMPRE barrado, mesmo com "não" antes ("Não, já está
+  // marcado." responde à pergunta e afirma que marcou). Não entra em `TERMOS_VERBO_PRIMEIRA_PESSOA`.
+  ...[
+    "bloqueado",
+    "desbloqueado",
+    "marcado",
+    "remarcado",
+    "cancelado",
+    "aprovado",
+    "recusado",
+    "liberado",
+    "gravado",
+  ].flatMap((p) => [`ja esta ${p}`, `ja ficou ${p}`]),
+  // O começo dos textos fixos de sucesso: o modelo nunca os escreve.
+  "pronto bloqueado",
+  "pronto desbloqueado",
+  "pronto marcado",
+  "pronto remarcado",
+  "pronto cancelado",
+  "pronto orcamento aprovado",
+  "pronto conversa liberada",
+];
+
+/**
+ * O que, logo antes de um termo de `TERMOS_VERBO_PRIMEIRA_PESSOA` (normalizado, com espaço em volta),
+ * o NEGA: "não marquei", "ainda não bloqueei". Uma ocorrência negada não afirma nada; outra ocorrência
+ * do mesmo termo, ou de outro, sem negação, continua barrando. Os demais termos nunca são negados.
+ */
+// "ainda nao" é redundante: todo "ainda nao X" termina em "nao X", e "nao" sozinho já é checado.
+// Fica aqui só como documentação do que a guarda aceita como negação.
+export const PREFIXOS_DE_NEGACAO: readonly string[] = ["nao", "ainda nao"];

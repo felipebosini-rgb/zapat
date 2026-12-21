@@ -1,0 +1,703 @@
+/**
+ * As 14 ferramentas do Modo Dono (plano 8) e o executor. O modelo só PEDE; quem grava é o sistema,
+ * depois do "sim" do dono (R17, `laco-dono.ts`). Regras que este arquivo cumpre:
+ *
+ *  - nenhuma ferramenta tem campo de empresa, conta, ator, telefone, preço, centavos, desconto ou
+ *    percentual: tudo isso vem do `ContextoDono` montado pelo laço a partir da conversa (R2, R16);
+ *  - o único número de dinheiro é `valor_escrito_pelo_dono`, em `preparar_aprovacao`, e ele só vale
+ *    se o dono o escreveu numa das mensagens deste turno (`valor-do-dono.ts`, R18);
+ *  - nenhuma ferramenta de financeiro, de lista ou exportação de clientes, de telefones autorizados,
+ *    de preços, regras ou configuração (R19): a lista de nomes é fixada por teste;
+ *  - além do esquema `strict` que o modelo recebe, a entrada é conferida de novo com Zod
+ *    `.strictObject` (campo a mais é recusado, nunca ignorado);
+ *  - código de outra conversa, de outro tipo ou inexistente dá SEMPRE a mesma recusa
+ *    (`codigo_desconhecido`, "liste de novo"); recusa volta como `tool_result` com `is_error: true`
+ *    e um código fixo em português simples (conta para o gatilho M2);
+ *  - uma ação por turno: a segunda `preparar_*` é recusada (`um_pedido_por_vez`);
+ *  - nada aqui lê `e.message` nem registra a entrada: o log leva só tipo e código.
+ */
+import { z } from "zod";
+import type { ModoDonoAcoes, MotivoRecusaDono } from "../db/modo-dono-acoes.ts";
+import type { VezDono } from "../db/modo-dono-conversas.ts";
+import {
+  CLIENTE_NOME_MAX,
+  MOTIVO_CANCELAMENTO_MAX,
+  TITULO_BLOQUEIO_MAX,
+} from "../dominio/agenda.ts";
+import {
+  ACAO_VALIDADE_MINUTOS,
+  type ContextoDono,
+  ErroModoDono,
+  TEXTO_UM_PEDIDO_POR_VEZ,
+} from "../dominio/modo-dono.ts";
+import type { DefinicaoFerramenta } from "../secretaria/modelo.ts";
+import { conferirValorDoDono, type MotivoValorDoDono } from "./valor-do-dono.ts";
+
+// ---------------------------------------------------------------------------------------------
+// Definições (o que o modelo enxerga)
+// ---------------------------------------------------------------------------------------------
+
+/** Chaves em ordem alfabética em todos os níveis: o prefixo do cache nunca muda por acaso. */
+function ordenar<T>(valor: T): T {
+  if (Array.isArray(valor)) {
+    return valor.map(ordenar) as T;
+  }
+  if (typeof valor === "object" && valor !== null) {
+    const o = valor as Record<string, unknown>;
+    return Object.fromEntries(
+      Object.keys(o)
+        .sort()
+        .map((k) => [k, ordenar(o[k])]),
+    ) as T;
+  }
+  return valor;
+}
+
+function esquema(
+  propriedades: Record<string, unknown>,
+  obrigatorias: readonly string[],
+): Readonly<Record<string, unknown>> {
+  return {
+    type: "object",
+    properties: propriedades,
+    required: obrigatorias,
+    additionalProperties: false,
+  };
+}
+
+/** O formato dos códigos curtos (igual ao `CHECK` do banco): uma letra e 1 a 3 dígitos. */
+export const PADRAO_DO_CODIGO = "^[PSABOC][1-9][0-9]{0,2}$";
+
+const codigo = (descricao: string) => ({
+  type: "string",
+  pattern: PADRAO_DO_CODIGO,
+  description: descricao,
+});
+const DIA = { type: "string", format: "date", description: "Dia no formato AAAA-MM-DD." } as const;
+const hora = (descricao: string) => ({
+  type: "string",
+  pattern: "^\\d{2}:\\d{2}$",
+  description: descricao,
+});
+
+export const NOMES_FERRAMENTAS_DONO = [
+  "ver_agenda",
+  "ver_horarios_livres",
+  "ver_servicos_e_equipe",
+  "ver_pendencias",
+  "resumo_do_dia",
+  "preparar_bloqueio",
+  "preparar_desbloqueio",
+  "preparar_marcacao",
+  "preparar_remarcacao",
+  "preparar_cancelamento",
+  "preparar_aprovacao",
+  "preparar_recusa",
+  "preparar_liberacao",
+  "pedir_reforco",
+] as const;
+export type NomeFerramentaDono = (typeof NOMES_FERRAMENTAS_DONO)[number];
+
+/** As que preparam uma ação (encerram o turno quando dão certo). */
+export const NOMES_QUE_PREPARAM = [
+  "preparar_bloqueio",
+  "preparar_desbloqueio",
+  "preparar_marcacao",
+  "preparar_remarcacao",
+  "preparar_cancelamento",
+  "preparar_aprovacao",
+  "preparar_recusa",
+  "preparar_liberacao",
+] as const satisfies readonly NomeFerramentaDono[];
+
+const DEFINICOES_BRUTAS: readonly DefinicaoFerramenta[] = [
+  {
+    name: "ver_agenda",
+    description:
+      "Lista os atendimentos e os bloqueios de um dia (no máximo 40), cada um com um código curto (A1, B2...) e o nome do cliente. Use para 'o que tenho amanhã?'. Sem profissional, mostra todos.",
+    input_schema: esquema(
+      {
+        dia: DIA,
+        profissional: codigo("Opcional: só este profissional (código P de ver_servicos_e_equipe)."),
+      },
+      ["dia"],
+    ),
+  },
+  {
+    name: "ver_horarios_livres",
+    description:
+      "Mostra o que está livre num dia, por profissional. Sem serviço, devolve faixas livres ('de 14:00 a 17:30'); com serviço, os horários de início possíveis. Use para 'a Ju está livre sexta?'.",
+    input_schema: esquema(
+      {
+        dia: DIA,
+        profissional: codigo("Opcional: só este profissional (código P)."),
+        servico: codigo("Opcional: o serviço (código S de ver_servicos_e_equipe)."),
+      },
+      ["dia"],
+    ),
+  },
+  {
+    name: "ver_servicos_e_equipe",
+    description:
+      "Lista os serviços ativos (código S, duração, preço de tabela) e os profissionais ativos (código P, serviços que faz). Use antes de preparar marcação ou bloqueio, para ter os códigos.",
+    input_schema: esquema({}, []),
+  },
+  {
+    name: "ver_pendencias",
+    description:
+      "Lista os orçamentos e pedidos de desconto esperando o dono (código O) e as conversas caladas esperando o dono (código C). Nunca mostra telefone de cliente.",
+    input_schema: esquema({}, []),
+  },
+  {
+    name: "resumo_do_dia",
+    description:
+      "Resumo de um dia: quantos atendimentos e bloqueios, os próximos atendimentos e quantas pendências. Sem dia, hoje. Use para 'como está hoje?'.",
+    input_schema: esquema(
+      { dia: { ...DIA, description: "Opcional: AAAA-MM-DD. Sem ele, hoje." } },
+      [],
+    ),
+  },
+  {
+    name: "preparar_bloqueio",
+    description:
+      "Prepara bloquear a agenda de UM profissional num dia ou numa faixa de horas (ainda NÃO grava). O sistema mostra o resumo ao dono e só grava depois do sim dele. Sem profissional, só vale se houver um único profissional ativo. Título vazio vira o título padrão.",
+    input_schema: esquema(
+      {
+        profissional: codigo("Código P do profissional (obrigatório se houver mais de um ativo)."),
+        dia: DIA,
+        dia_inteiro: { type: "boolean", description: "true bloqueia o dia todo (sem horas)." },
+        hora_inicio: hora("HH:MM, só se dia_inteiro for false."),
+        hora_fim: hora("HH:MM, só se dia_inteiro for false."),
+        titulo: {
+          type: "string",
+          description: `Para quê (por exemplo 'Médico'), até ${TITULO_BLOQUEIO_MAX} caracteres. Pode ser vazio.`,
+        },
+      },
+      ["dia", "dia_inteiro", "titulo"],
+    ),
+  },
+  {
+    name: "preparar_desbloqueio",
+    description:
+      "Prepara tirar um bloqueio da agenda (ainda NÃO grava). Use o código B mostrado por ver_agenda.",
+    input_schema: esquema({ bloqueio: codigo("Código B do bloqueio.") }, ["bloqueio"]),
+  },
+  {
+    name: "preparar_marcacao",
+    description:
+      "Prepara marcar um atendimento (ainda NÃO grava), com as mesmas regras do painel. Use os códigos S e P de ver_servicos_e_equipe e o nome que o dono disse.",
+    input_schema: esquema(
+      {
+        servico: codigo("Código S do serviço."),
+        profissional: codigo("Código P do profissional."),
+        dia: DIA,
+        hora: hora("HH:MM do início."),
+        nome_cliente: { type: "string", description: "Nome do cliente, como o dono disse." },
+      },
+      ["servico", "profissional", "dia", "hora", "nome_cliente"],
+    ),
+  },
+  {
+    name: "preparar_remarcacao",
+    description:
+      "Prepara remarcar um atendimento para outro dia e hora (ainda NÃO grava). Use o código A de ver_agenda. Sem profissional, fica o mesmo.",
+    input_schema: esquema(
+      {
+        agendamento: codigo("Código A do atendimento."),
+        dia: DIA,
+        hora: hora("HH:MM do novo início."),
+        profissional: codigo("Opcional: outro profissional (código P)."),
+      },
+      ["agendamento", "dia", "hora"],
+    ),
+  },
+  {
+    name: "preparar_cancelamento",
+    description: "Prepara cancelar um atendimento (ainda NÃO grava). Use o código A de ver_agenda.",
+    input_schema: esquema(
+      {
+        agendamento: codigo("Código A do atendimento."),
+        motivo: {
+          type: "string",
+          description: `Opcional: o motivo, até ${MOTIVO_CANCELAMENTO_MAX} caracteres.`,
+        },
+      },
+      ["agendamento"],
+    ),
+  },
+  {
+    name: "preparar_aprovacao",
+    description:
+      "Prepara aprovar um orçamento ou desconto com o valor FINAL que o dono escreveu (ainda NÃO grava). valor_escrito_pelo_dono é o número exatamente como o dono escreveu ('350', 'R$ 350,00', '1.200'); se ele não escreveu um valor, não chame: pergunte. Use o código O de ver_pendencias.",
+    input_schema: esquema(
+      {
+        orcamento: codigo("Código O do orçamento."),
+        valor_escrito_pelo_dono: {
+          type: "string",
+          description:
+            "O valor, copiado do jeito que o dono escreveu (por exemplo '350' ou '350,00').",
+        },
+        validade_dias: {
+          type: "integer",
+          description:
+            "Opcional: validade em dias, de 1 a 90. Sem ela, vale a das regras da empresa.",
+        },
+      },
+      ["orcamento", "valor_escrito_pelo_dono"],
+    ),
+  },
+  {
+    name: "preparar_recusa",
+    description:
+      "Prepara recusar um orçamento ou desconto: o negócio não vai orçar (ainda NÃO grava). Use o código O de ver_pendencias.",
+    input_schema: esquema(
+      {
+        orcamento: codigo("Código O do orçamento."),
+        motivo: {
+          type: "string",
+          description: `Opcional: o motivo, até ${MOTIVO_CANCELAMENTO_MAX} caracteres.`,
+        },
+      },
+      ["orcamento"],
+    ),
+  },
+  {
+    name: "preparar_liberacao",
+    description:
+      "Prepara liberar uma conversa calada: a secretária volta a atender o cliente (ainda NÃO grava). Use o código C de ver_pendencias.",
+    input_schema: esquema({ conversa: codigo("Código C da conversa.") }, ["conversa"]),
+  },
+  {
+    name: "pedir_reforco",
+    description:
+      "Peça reforço quando não tiver certeza do que o dono quer ou estiver se enrolando. A conversa passa a ser atendida por um modelo mais forte, sem perder nada.",
+    input_schema: esquema(
+      {
+        motivo: { type: "string", description: "Por que você pede reforço (até 200 caracteres)." },
+      },
+      ["motivo"],
+    ),
+  },
+];
+
+/** As 14, em ordem fixa e com as chaves ordenadas. */
+export const DEFINICOES_FERRAMENTAS_DONO: readonly DefinicaoFerramenta[] =
+  DEFINICOES_BRUTAS.map(ordenar);
+
+// ---------------------------------------------------------------------------------------------
+// Entradas (Zod, estrito)
+// ---------------------------------------------------------------------------------------------
+
+const zCodigo = z.string().regex(new RegExp(PADRAO_DO_CODIGO));
+const zDia = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
+const zHora = z.string().regex(/^\d{2}:\d{2}$/);
+
+const ESQUEMAS = {
+  ver_agenda: z.strictObject({ dia: zDia, profissional: zCodigo.optional() }),
+  ver_horarios_livres: z.strictObject({
+    dia: zDia,
+    profissional: zCodigo.optional(),
+    servico: zCodigo.optional(),
+  }),
+  ver_servicos_e_equipe: z.strictObject({}),
+  ver_pendencias: z.strictObject({}),
+  resumo_do_dia: z.strictObject({ dia: zDia.optional() }),
+  preparar_bloqueio: z.strictObject({
+    profissional: zCodigo.optional(),
+    dia: zDia,
+    dia_inteiro: z.boolean(),
+    hora_inicio: zHora.optional(),
+    hora_fim: zHora.optional(),
+    titulo: z.string().max(TITULO_BLOQUEIO_MAX),
+  }),
+  preparar_desbloqueio: z.strictObject({ bloqueio: zCodigo }),
+  preparar_marcacao: z.strictObject({
+    servico: zCodigo,
+    profissional: zCodigo,
+    dia: zDia,
+    hora: zHora,
+    nome_cliente: z.string().min(1).max(CLIENTE_NOME_MAX),
+  }),
+  preparar_remarcacao: z.strictObject({
+    agendamento: zCodigo,
+    dia: zDia,
+    hora: zHora,
+    profissional: zCodigo.optional(),
+  }),
+  preparar_cancelamento: z.strictObject({
+    agendamento: zCodigo,
+    motivo: z.string().max(MOTIVO_CANCELAMENTO_MAX).optional(),
+  }),
+  preparar_aprovacao: z.strictObject({
+    orcamento: zCodigo,
+    valor_escrito_pelo_dono: z.string().min(1).max(40),
+    validade_dias: z.number().optional(),
+  }),
+  preparar_recusa: z.strictObject({
+    orcamento: zCodigo,
+    motivo: z.string().max(MOTIVO_CANCELAMENTO_MAX).optional(),
+  }),
+  preparar_liberacao: z.strictObject({ conversa: zCodigo }),
+  pedir_reforco: z.strictObject({ motivo: z.string().min(1).max(200) }),
+} as const satisfies Record<NomeFerramentaDono, z.ZodType>;
+
+const ehNomeDeFerramentaDono = (nome: string): nome is NomeFerramentaDono =>
+  (NOMES_FERRAMENTAS_DONO as readonly string[]).includes(nome);
+
+const ehNomeQuePrepara = (nome: NomeFerramentaDono): boolean =>
+  (NOMES_QUE_PREPARAM as readonly string[]).includes(nome);
+
+// ---------------------------------------------------------------------------------------------
+// Execução
+// ---------------------------------------------------------------------------------------------
+
+/** A vez do turno acabou (outro processo a pegou ou ela venceu): o turno inteiro para, sem gravar. */
+export class VezPerdidaNoTurnoDono extends Error {
+  constructor() {
+    super("vez_perdida");
+    this.name = "VezPerdidaNoTurnoDono";
+  }
+}
+
+/** `vez_perdida` vem como erro (`ErroModoDono`) ou como recusa de `preparar*`: trata-se pelo código. */
+export function ehVezPerdidaDono(erro: unknown): boolean {
+  return (
+    erro instanceof VezPerdidaNoTurnoDono ||
+    (erro instanceof ErroModoDono && erro.codigo === "vez_perdida")
+  );
+}
+
+export interface LogFerramentasDono {
+  /** Só tipo e código; nunca texto da conversa, entrada de ferramenta ou bloco do modelo. */
+  readonly error: (campos: Record<string, string | number | boolean>, msg: string) => void;
+}
+
+/** O que o laço deixa disponível para as ferramentas durante o turno. */
+export interface AmbienteFerramentasDono {
+  /** Montado pelo backend a partir da conversa; nenhuma ferramenta recebe nada disso do modelo. */
+  readonly ctx: ContextoDono;
+  readonly vez: VezDono;
+  readonly acoes: ModoDonoAcoes;
+  /** As mensagens do dono deste turno (as pendentes): só o backend as conhece (R18). */
+  readonly mensagensDoDono: readonly string[];
+  readonly log: LogFerramentasDono;
+  /** Sobe a conversa para o modelo de reforço (M2), se a estratégia e o estado deixam. */
+  readonly pedirReforco: () => Promise<"subiu" | "ja_em_reforco" | "nao_disponivel">;
+  /** Estado do turno que as ferramentas leem e escrevem. */
+  readonly turno: {
+    /** Já preparou uma ação neste turno (a segunda é recusada). */
+    preparou: boolean;
+    /** O resumo escrito pelo sistema da ação preparada (o laço o entrega e encerra o turno). */
+    resumo: string | null;
+  };
+}
+
+export interface ResultadoFerramentaDono {
+  /** Texto do `tool_result` (JSON). Nunca leva detalhe interno. */
+  readonly conteudo: string;
+  /** `is_error`: a recusa conta para o gatilho das 2 recusas seguidas (M2). */
+  readonly erro: boolean;
+}
+
+const ok = (dados: Record<string, unknown>): ResultadoFerramentaDono => ({
+  conteudo: JSON.stringify(dados),
+  erro: false,
+});
+
+const recusa = (codigoDaRecusa: string, orientacao?: string): ResultadoFerramentaDono => ({
+  conteudo: JSON.stringify(
+    orientacao === undefined ? { erro: codigoDaRecusa } : { erro: codigoDaRecusa, orientacao },
+  ),
+  erro: true,
+});
+
+const LISTE_DE_NOVO =
+  "Liste de novo (ver_agenda, ver_servicos_e_equipe ou ver_pendencias) e use só os códigos mostrados nesta conversa.";
+
+/** Cada motivo de recusa dos módulos de dados vira um código fixo e uma orientação simples. */
+const RECUSAS: Readonly<
+  Record<Exclude<MotivoRecusaDono, "vez_perdida">, readonly [string, string]>
+> = {
+  contexto_invalido: [
+    "contexto_invalido",
+    "Não consegui usar esta conversa. Diga ao dono para usar o painel.",
+  ],
+  codigo_desconhecido: ["codigo_desconhecido", LISTE_DE_NOVO],
+  // Código de outro tipo e inexistente dão a MESMA recusa (nada a descobrir por tentativa).
+  codigo_de_outro_tipo: ["codigo_desconhecido", LISTE_DE_NOVO],
+  codigos_esgotados: [
+    "codigos_esgotados",
+    "Há itens demais nesta conversa. Diga ao dono para usar o painel.",
+  ],
+  dado_invalido: [
+    "dado_invalido",
+    "Confira o dia (AAAA-MM-DD), a hora (HH:MM) e os textos, e tente de novo.",
+  ],
+  alvo_nao_encontrado: ["nao_encontrado", `Esse item não existe mais. ${LISTE_DE_NOVO}`],
+  alvo_ja_decidido: ["ja_decidido", `Esse item já foi decidido. ${LISTE_DE_NOVO}`],
+  alvo_ja_comecou: [
+    "ja_comecou",
+    "O atendimento já começou: não dá para mudar por aqui. Diga isso ao dono.",
+  ],
+  bloqueio_duracao: [
+    "bloqueio_duracao",
+    "O bloqueio precisa durar de 5 minutos a 62 dias. Confira as horas com o dono.",
+  ],
+  horario_indisponivel: [
+    "horario_indisponivel",
+    "Esse horário não está livre. Use ver_horarios_livres e ofereça outro ao dono.",
+  ],
+  profissional_inativo: ["profissional_inativo", "Esse profissional está desativado."],
+  servico_inativo: ["servico_inativo", "Esse serviço está desativado."],
+  profissional_nao_faz_servico: [
+    "profissional_nao_faz_servico",
+    "Esse profissional não faz esse serviço. Veja quem faz em ver_servicos_e_equipe.",
+  ],
+  valor_invalido: [
+    "valor_invalido",
+    "O valor precisa ser maior que zero e ir até R$ 1.000.000,00.",
+  ],
+  validade_invalida: ["validade_invalida", "A validade vai de 1 a 90 dias."],
+  conversa_ja_liberada: ["conversa_ja_liberada", `Essa conversa já foi liberada. ${LISTE_DE_NOVO}`],
+  acao_em_execucao: [
+    "acao_em_execucao",
+    "Uma ação anterior ainda está sendo gravada. Diga ao dono para esperar um instante e conferir.",
+  ],
+};
+
+function recusaDoMotivo(motivo: MotivoRecusaDono): ResultadoFerramentaDono {
+  if (motivo === "vez_perdida") {
+    throw new VezPerdidaNoTurnoDono();
+  }
+  const [c, orientacao] = RECUSAS[motivo];
+  return recusa(c, orientacao);
+}
+
+/** O que o modelo faz quando o valor não passa: sempre pedir ao dono, nunca chutar (R18). */
+const ORIENTACAO_DO_VALOR: Readonly<Record<MotivoValorDoDono, string>> = {
+  valor_nao_escrito:
+    "O dono não escreveu esse valor. Peça ao dono para escrever o valor, por exemplo 350,00.",
+  valor_ilegivel: "Não entendi o valor. Peça ao dono para escrever assim: 350,00.",
+  valor_zero:
+    "O valor precisa ser maior que zero. Se for de graça, combine com o cliente sem aprovar um valor.",
+  valor_alto: "O valor passa de R$ 1.000.000,00. Peça ao dono para conferir.",
+};
+
+/** Só tipo e código: a mensagem do erro e a entrada nunca vão ao log. `VezPerdidaNoTurnoDono` sobe. */
+function recusaDoErro(
+  amb: AmbienteFerramentasDono,
+  nome: string,
+  erro: unknown,
+): ResultadoFerramentaDono {
+  if (ehVezPerdidaDono(erro)) {
+    throw new VezPerdidaNoTurnoDono();
+  }
+  amb.log.error(
+    {
+      ferramenta: nome,
+      tipo: erro instanceof Error ? erro.name : "desconhecido",
+      codigo: erro instanceof ErroModoDono ? erro.codigo : "inesperado",
+    },
+    "ferramenta do dono falhou",
+  );
+  return recusa("erro_interno");
+}
+
+/** Executa uma chamada de ferramenta. Nunca lança, exceto `VezPerdidaNoTurnoDono`. */
+export async function executarFerramentaDono(
+  amb: AmbienteFerramentasDono,
+  nome: string,
+  entradaBruta: unknown,
+): Promise<ResultadoFerramentaDono> {
+  if (!ehNomeDeFerramentaDono(nome)) {
+    return recusa("ferramenta_desconhecida");
+  }
+  const lida = ESQUEMAS[nome].safeParse(entradaBruta);
+  if (!lida.success) {
+    return recusa("entrada_invalida", "Confira os campos da ferramenta e tente de novo.");
+  }
+  // Uma ação por turno: a segunda `preparar_*` nem chega ao banco (não descarta a primeira).
+  if (ehNomeQuePrepara(nome) && amb.turno.preparou) {
+    return recusa("um_pedido_por_vez", TEXTO_UM_PEDIDO_POR_VEZ);
+  }
+  try {
+    return await executar(amb, nome, lida.data as Record<string, unknown>);
+  } catch (erro) {
+    return recusaDoErro(amb, nome, erro);
+  }
+}
+
+/** Um campo opcional só entra no objeto quando existe (`exactOptionalPropertyTypes`). */
+function comOpcional<K extends string, V>(chave: K, valor: V | undefined): { [P in K]?: V } {
+  return (valor === undefined ? {} : { [chave]: valor }) as { [P in K]?: V };
+}
+
+/** O resultado de uma consulta: `ok: false` vira recusa; `ok: true` devolve os dados sem o `ok`. */
+function daConsulta(
+  r: { readonly ok: boolean } & Record<string, unknown>,
+): ResultadoFerramentaDono {
+  if (r.ok) {
+    const { ok: _ok, ...dados } = r;
+    return ok(dados);
+  }
+  return recusaDoMotivo(r.motivo as MotivoRecusaDono);
+}
+
+async function executar(
+  amb: AmbienteFerramentasDono,
+  nome: NomeFerramentaDono,
+  e: Record<string, unknown>,
+): Promise<ResultadoFerramentaDono> {
+  const { ctx, vez, acoes } = amb;
+  const texto = (campo: string): string | undefined =>
+    typeof e[campo] === "string" ? (e[campo] as string) : undefined;
+
+  /** Resultado de um `preparar*`: dá certo, o laço entrega o resumo do SISTEMA e encerra o turno. */
+  const preparado = (
+    r:
+      | { readonly ok: true; readonly tipo: string; readonly resumo: string }
+      | { readonly ok: false; readonly motivo: MotivoRecusaDono },
+  ): ResultadoFerramentaDono => {
+    if (!r.ok) {
+      return recusaDoMotivo(r.motivo);
+    }
+    amb.turno.preparou = true;
+    amb.turno.resumo = r.resumo;
+    return ok({
+      preparado: true,
+      tipo: r.tipo,
+      resumo: r.resumo,
+      vale_por_minutos: ACAO_VALIDADE_MINUTOS,
+      proximo_passo:
+        "O sistema mostra este resumo ao dono e espera o sim. Não escreva mais nada neste turno.",
+    });
+  };
+
+  switch (nome) {
+    case "ver_agenda":
+      return daConsulta(await acoes.verAgenda(ctx, String(e.dia), texto("profissional")));
+
+    case "ver_horarios_livres":
+      return daConsulta(
+        await acoes.verHorariosLivres(ctx, String(e.dia), texto("profissional"), texto("servico")),
+      );
+
+    case "ver_servicos_e_equipe":
+      return daConsulta(await acoes.verServicosEEquipe(ctx));
+
+    case "ver_pendencias":
+      return daConsulta(await acoes.verPendencias(ctx));
+
+    case "resumo_do_dia":
+      return daConsulta(await acoes.resumoDoDia(ctx, texto("dia")));
+
+    case "preparar_bloqueio": {
+      const diaInteiro = e.dia_inteiro === true;
+      const inicio = texto("hora_inicio");
+      const fim = texto("hora_fim");
+      if (diaInteiro && (inicio !== undefined || fim !== undefined)) {
+        return recusa("dia_inteiro_com_horas", "Use dia_inteiro OU as horas, não os dois.");
+      }
+      if (!diaInteiro && (inicio === undefined || fim === undefined)) {
+        return recusa("faltam_horas", "Informe hora_inicio e hora_fim, ou use dia_inteiro.");
+      }
+      // Sem profissional: só vale se houver um único profissional ativo (uma agenda por pedido).
+      let profissional = texto("profissional");
+      if (profissional === undefined) {
+        const equipe = await acoes.verServicosEEquipe(ctx);
+        if (!equipe.ok) {
+          return recusaDoMotivo(equipe.motivo);
+        }
+        const unico = equipe.profissionais.length === 1 ? equipe.profissionais[0] : undefined;
+        if (unico === undefined) {
+          return recusa(
+            equipe.profissionais.length === 0 ? "sem_profissional" : "profissional_obrigatorio",
+            "Há mais de um profissional (ou nenhum): pergunte ao dono de quem é a agenda. Um profissional por pedido.",
+          );
+        }
+        profissional = unico.codigo;
+      }
+      return preparado(
+        await acoes.prepararBloqueio(vez, {
+          profissional,
+          dia: String(e.dia),
+          inicio: diaInteiro ? "00:00" : (inicio ?? ""),
+          fim: diaInteiro ? "23:59" : (fim ?? ""),
+          titulo: texto("titulo") ?? null,
+        }),
+      );
+    }
+
+    case "preparar_desbloqueio":
+      return preparado(await acoes.prepararDesbloqueio(vez, { bloqueio: String(e.bloqueio) }));
+
+    case "preparar_marcacao":
+      return preparado(
+        await acoes.prepararMarcacao(vez, {
+          profissional: String(e.profissional),
+          servico: String(e.servico),
+          dia: String(e.dia),
+          hora: String(e.hora),
+          clienteNome: String(e.nome_cliente),
+        }),
+      );
+
+    case "preparar_remarcacao":
+      return preparado(
+        await acoes.prepararRemarcacao(vez, {
+          agendamento: String(e.agendamento),
+          dia: String(e.dia),
+          hora: String(e.hora),
+          ...comOpcional("profissional", texto("profissional")),
+        }),
+      );
+
+    case "preparar_cancelamento":
+      return preparado(
+        await acoes.prepararCancelamento(vez, {
+          agendamento: String(e.agendamento),
+          motivo: texto("motivo") ?? null,
+        }),
+      );
+
+    case "preparar_aprovacao": {
+      // R18: o valor é o que o DONO escreveu neste turno; o modelo só o copia.
+      const valor = conferirValorDoDono(String(e.valor_escrito_pelo_dono), amb.mensagensDoDono);
+      if (!valor.ok) {
+        return recusa(valor.motivo, ORIENTACAO_DO_VALOR[valor.motivo]);
+      }
+      const validade = typeof e.validade_dias === "number" ? e.validade_dias : undefined;
+      return preparado(
+        await acoes.prepararAprovacao(vez, {
+          orcamento: String(e.orcamento),
+          valorCentavos: valor.centavos,
+          ...comOpcional("validadeDias", validade),
+        }),
+      );
+    }
+
+    case "preparar_recusa":
+      return preparado(
+        await acoes.prepararRecusa(vez, {
+          orcamento: String(e.orcamento),
+          motivo: texto("motivo") ?? null,
+        }),
+      );
+
+    case "preparar_liberacao":
+      return preparado(await acoes.prepararLiberacao(vez, { conversa: String(e.conversa) }));
+
+    case "pedir_reforco": {
+      const r = await amb.pedirReforco();
+      return ok({
+        situacao: r,
+        ...(r === "subiu"
+          ? {
+              observacao:
+                "Um modelo mais forte vai atender daqui para a frente. Continue o pedido.",
+            }
+          : {}),
+      });
+    }
+  }
+}
