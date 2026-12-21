@@ -1,6 +1,6 @@
 # Atendente 2 em 1 · guia para quem edita o código (humano ou IA)
 
-Secretária virtual no WhatsApp da Axiordos. TypeScript (Node), PostgreSQL com row-level security por empresa, em português (nomes, comentários e textos). As regras gerais de trabalho (papéis, aprovação, verificação, testes, quando travar) estão na FABLE e no `~/.claude/CLAUDE.md`; aqui fica só o que é deste projeto.
+Secretária virtual no WhatsApp da Axiordos. TypeScript (Node), PostgreSQL com row-level security por empresa, em português (nomes, comentários e textos). Papéis, aprovação, contrato de tarefa e formato de entrega seguem a FABLE (skill `fable-coding`); aqui fica o que vale neste projeto.
 
 ## Leitura obrigatória
 - [`docs/premissas.md`](docs/premissas.md): escopo, regras invioláveis R1 a R19, roteamento M1 a M12, negativas, segurança. O que não estiver lá é decidido pelo Felipe.
@@ -21,6 +21,17 @@ Os de verificação estão em `package.json` e `.github/workflows/ci.yml` (`pnpm
 
 ## Exceção à aprovação (Felipe, 16/12/2026)
 PR deste repositório pode ser mesclada sem pedir, depois da CI verde e da revisão; só informar o Felipe. Implantação em produção, mudança de escopo e de decisão aprovada continuam exigindo o ok dele.
+
+## Verificação e testes
+- Nunca dizer "passou", "corrigido" ou "pronto" sem a saída de um comando rodado na versão atual do código. Parte pulada pela CI não conta como aprovada: dizer o que não rodou.
+- Relatório de subagente não é prova: conferir o diff e rodar os comandos por conta própria.
+- Antes de mudança não trivial, escrever em 2-3 linhas o que precisa ser verdade, como provar e o que pode enganar.
+- Correção de defeito começa por um teste que falha sem a correção e passa com ela, quando praticável.
+- Cálculo tem teste de caso normal e de caso degenerado (zero, vazio, limite).
+- Mudou comportamento: atualizar a documentação na mesma tarefa. Regra cobrada por máquina (Biome, CI) não se repete em texto: aponta para a configuração.
+
+## Quando travar
+- Três tentativas falhas na mesma correção: parar, dividir a tarefa ou rever o desenho. Não tentar uma quarta vez igual.
 
 ## Processo
 1. Ideia nova começa por um briefing, aprovado pelo Felipe antes do plano e do código.
