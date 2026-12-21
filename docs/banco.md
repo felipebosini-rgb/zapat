@@ -770,7 +770,7 @@ Classe de trava `7305` ("conversa do dono"): `dono:<empresa>:<conta>:<canal>` (a
 
 ### R$ 0 (D7)
 
-`orcamentos_aprovado_maior_que_zero`: `aprovado_por IS NULL OR (valor_centavos IS NOT NULL AND valor_centavos > 0)`. Aprovar com R$ 0 deixa de existir para o painel e para o Modo Dono; o desconto de 100 % pela regra (sem `aprovado_por`) continua podendo dar R$ 0 (rever na 2.1c). `aprovarOrcamento` devolve `dado_invalido` para valor menor que 1 centavo antes da transação e a rota responde 400 com a mensagem; `lerValorCentavos` continua aceitando 0 (a leitura do valor é outra coisa). Em desenvolvimento, se a migração falhar por orçamento já aprovado com R$ 0, recriar o banco.
+`orcamentos_valor_valido_aprovado_positivo`: `aprovado_por IS NULL OR (valor_centavos IS NOT NULL AND valor_centavos > 0)`. Aprovar com R$ 0 deixa de existir para o painel e para o Modo Dono; o desconto de 100 % pela regra (sem `aprovado_por`) continua podendo dar R$ 0 (rever na 2.1c). `aprovarOrcamento` devolve `dado_invalido` para valor menor que 1 centavo antes da transação e a rota responde 400 com a mensagem; `lerValorCentavos` continua aceitando 0 (a leitura do valor é outra coisa). Em desenvolvimento, se a migração falhar por orçamento já aprovado com R$ 0, recriar o banco.
 
 ### Limites conhecidos
 

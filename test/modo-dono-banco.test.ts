@@ -1209,7 +1209,7 @@ describe("DA9. orçamento aprovado com R$ 0 (D7)", () => {
     const c = await cenaOrcamentos(a, s);
     const zero = await semearPedido(a, c.empresa, c.conv, { servicoId: c.mechas });
     const erro = await erroDe(aprovarComoDono(a, c.empresa, zero, c.conta, { valor: 0 }));
-    expect(erro.constraint).toBe("orcamentos_aprovado_maior_que_zero");
+    expect(erro.constraint).toBe("orcamentos_valor_valido_aprovado_positivo");
     await aprovarComoDono(a, c.empresa, zero, c.conta, { valor: 1 });
     expect((await orcamentoDoBanco(a, c.empresa, zero)).valor_centavos).toBe(1);
   });

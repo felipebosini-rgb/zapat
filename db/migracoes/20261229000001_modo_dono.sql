@@ -651,7 +651,10 @@ CREATE TRIGGER acoes_dono_auditoria AFTER INSERT OR UPDATE OR DELETE ON public.a
 -- Vale para o painel e para o Modo Dono (os dois aprovam com aprovado_por). O desconto pela regra
 -- (sem aprovado_por) continua podendo dar R$ 0 com desconto de 100 % (pergunta 11, rever na 2.1c).
 -- Comparacao de coluna anulavel com IS NOT NULL explicito (docs/banco.md).
-ALTER TABLE public.orcamentos ADD CONSTRAINT orcamentos_aprovado_maior_que_zero
+-- O nome comeca por orcamentos_valor_valido para ordenar depois de orcamentos_valor_valido: o
+-- PostgreSQL confere os CHECKs em ordem alfabetica, e um valor negativo continua sendo recusado
+-- pelo CHECK antigo (teste OA5 de orcamentos-banco.test.ts sem alteracao).
+ALTER TABLE public.orcamentos ADD CONSTRAINT orcamentos_valor_valido_aprovado_positivo
   CHECK (aprovado_por IS NULL OR (valor_centavos IS NOT NULL AND valor_centavos > 0));
 
 -- migrate:down

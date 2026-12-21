@@ -583,7 +583,7 @@ export function criarOrcamentosPainel({
       const orcamentoId = lerUuid(orcamentoIdBruto);
       const valor = lerValorCentavos(dados?.valorCentavos);
       const dias = lerValidadeDias(dados?.validadeDias);
-      // Aprovar com R$ 0 não existe (fatia 2.1b): o banco também recusa (`orcamentos_aprovado_maior_que_zero`).
+      // Aprovar com R$ 0 não existe (fatia 2.1b): o banco também recusa (`orcamentos_valor_valido_aprovado_positivo`).
       if (orcamentoId === null || valor === null || valor < 1 || dias === null) {
         return { ok: false, motivo: "dado_invalido" };
       }

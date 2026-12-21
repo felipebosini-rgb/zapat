@@ -15,7 +15,7 @@ import {
 /**
  * DA23. Aprovar um orçamento com R$ 0 deixa de existir (decisão D7 do Felipe, 21/12): o módulo do
  * painel recusa antes da transação, a rota responde 400 com a mensagem e o banco tem a segunda trava
- * (CHECK `orcamentos_aprovado_maior_que_zero`, provado em `modo-dono-banco.test.ts`, DA9).
+ * (CHECK `orcamentos_valor_valido_aprovado_positivo`, provado em `modo-dono-banco.test.ts`, DA9).
  */
 
 let a: AmbienteOrcWeb;
