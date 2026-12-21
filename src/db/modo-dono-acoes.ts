@@ -685,7 +685,9 @@ export function criarModoDonoAcoes({ comEmpresa, cofre }: OpcoesModoDonoAcoes): 
     comAtor: boolean,
   ): Promise<T> {
     try {
-      return await comEmpresa(ctx.empresaId, fn, comAtor ? { atorId: ctx.contaId } : {});
+      const rodar = () => comEmpresa(ctx.empresaId, fn, comAtor ? { atorId: ctx.contaId } : {});
+      // Toda gravação do Modo Dono (inclusive a da própria ação) leva o canal na auditoria.
+      return await (comAtor ? comCanalDeAuditoria("modo_dono", rodar) : rodar());
     } catch (erro) {
       if (erro instanceof ErroModoDono) {
         throw erro;
@@ -793,11 +795,12 @@ export function criarModoDonoAcoes({ comEmpresa, cofre }: OpcoesModoDonoAcoes): 
       [ctx.empresaId, ctx.conversaDonoId, tipo],
     );
     let n = rows[0]?.n ?? 0;
+    // Tudo ou nada: se não cabem todos, nenhum código novo é dado.
+    if (n + faltam.length > CODIGO_NUMERO_MAX) {
+      return null;
+    }
     for (const id of faltam) {
       n += 1;
-      if (n > CODIGO_NUMERO_MAX) {
-        return null;
-      }
       const codigo = codigoDe(tipo, n);
       await tx.query(
         `INSERT INTO public.referencias_dono (empresa_id, conversa_dono_id, codigo, tipo, alvo_id)
@@ -2077,7 +2080,16 @@ export function criarModoDonoAcoes({ comEmpresa, cofre }: OpcoesModoDonoAcoes): 
       return consumida;
     }
     // 2. Chama a função do painel (conta como ator, canal `modo_dono` na auditoria).
-    const dados = lerDados(consumida.tipo, decifrar(cifrador, "acoes_dono.dados", consumida.dados));
+    // Dados que não decifram valem como dados inválidos: nada foi chamado, então nada foi gravado.
+    let json: string | null = null;
+    try {
+      json = decifrar(cifrador, "acoes_dono.dados", consumida.dados);
+    } catch (erro) {
+      if (!(erro instanceof ErroModoDono) || erro.codigo !== "dado_ilegivel") {
+        throw erro;
+      }
+    }
+    const dados = json === null ? null : lerDados(consumida.tipo, json);
     const interrompida = async (): Promise<ResultadoExecucao> => {
       await mudarEstado(ctx, acaoId, "executando", "interrompida");
       return {

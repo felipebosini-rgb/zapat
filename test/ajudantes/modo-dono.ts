@@ -24,7 +24,14 @@ import { normalizarTelefone } from "../../src/dominio/telefone.ts";
 import { type Ambiente, comoDonoAtor, prepararCifra } from "./agenda.ts";
 import { criarConta } from "./banco.ts";
 import { fone, type MundoLink, mundoLink } from "./link-marcacao.ts";
-import { CONTEXTO_TESTE, MODELO_HAIKU, VERSAO_PROMPT_TESTE } from "./secretaria.ts";
+import { type CenaOrc, cenaOrcamentos } from "./orcamentos.ts";
+import {
+  CONTEXTO_TESTE,
+  MODELO_HAIKU,
+  type Secretaria,
+  secretariaDe,
+  VERSAO_PROMPT_TESTE,
+} from "./secretaria.ts";
 
 /** Ferramentas dos testes do Modo Dono (fatia 2.1b, PR A: banco e regras). */
 
@@ -289,4 +296,21 @@ export async function auditoriaComCanal(
        FROM public.auditoria WHERE tabela = $1 ORDER BY criado_em, id`,
     [tabela],
   );
+}
+
+/**
+ * A cena dos testes que mexem em agenda e orçamentos: a `cenaOrcamentos` (Corte, Mechas e
+ * Progressiva, regras de 10 % e limite de R$ 300,00, uma conversa de cliente do simulador) com a
+ * chave de cifra pronta e os módulos do Modo Dono. `conta` é a conta do dono.
+ */
+export interface CenaDono extends CenaOrc {
+  readonly m: ModoDono;
+  readonly s: Secretaria;
+}
+
+export async function cenaDono(a: Ambiente): Promise<CenaDono> {
+  const s = secretariaDe(a);
+  const cena = await cenaOrcamentos(a, s);
+  await prepararCifra(cena.empresa);
+  return { ...cena, m: modoDonoDe(a), s };
 }
