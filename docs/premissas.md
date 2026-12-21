@@ -4,7 +4,7 @@ Dec 16, 2026 @Felipe Baptista
 
 Este documento é a fonte das premissas do sistema. Todo contrato de tarefa o cita como leitura obrigatória; o que não estiver aqui é decidido pelo Felipe, não pelo agente. Base: [plano de arquitetura](https://claude.ai/artifact/SbYKCUQAYVkbAaffmtpGwF) e decisões de 15 e 16/12/2026.
 
-As decisões de cada fatia, com motivo, estão em [decisoes.md](decisoes.md) (seções 9 a 16 e 18 a 22, mesma numeração de antes). Como trabalhar neste repositório: [CLAUDE.md](../CLAUDE.md). Armadilhas já medidas: [fatos-da-base.md](fatos-da-base.md).
+As decisões de cada fatia, com motivo, estão em [decisoes.md](decisoes.md) (seções 9 a 16 e 18 a 24, mesma numeração de antes). Como trabalhar neste repositório: [CLAUDE.md](../CLAUDE.md). Armadilhas já medidas: [fatos-da-base.md](fatos-da-base.md).
 
 ## 1. Escopo
 
@@ -42,7 +42,7 @@ As decisões de cada fatia, com motivo, estão em [decisoes.md](decisoes.md) (se
 | Offline | Não se aplica: tudo depende de internet (WhatsApp e LLM) | Decidido |
 | Dispositivos | Cliente e dono: WhatsApp. Painel web responsivo (computador e celular) | Proposta |
 | Fuso horário | America/Sao\_Paulo por padrão, configurável por empresa | Decidido |
-| Custo | Custo variável (LLM + transcrição + templates) cabe em R$ 1,50 por conversa no Essencial, com folga; medir no piloto | Decidido: teto de R$ 0,50 por conversa |
+| Custo | Custo variável (LLM + transcrição + templates) cabe em R$ 1,50 por conversa no Essencial, com folga; medir no piloto. As mensagens cobradas pela Meta também entram nesta conta: são embutidas no preço do plano (21/12/2026, `decisoes.md`, seção 24) | Decidido: teto de R$ 0,50 por conversa, só para as chamadas ao Claude (M8) |
 
 ## 3. Modelo de dados e regras invioláveis
 
@@ -82,7 +82,7 @@ O desenho completo está no [plano de arquitetura](https://claude.ai/artifact/Sb
 | --- | --- | --- |
 | Linguagem | TypeScript (Node) | Um idioma só no backend e no painel |
 | Canal | WhatsApp Cloud API oficial | O plano promete WhatsApp oficial; a API não oficial arrisca banimento |
-| Acesso à Meta | Direto, com a Axiordos como Tech Provider; parceiro oficial só se o cadastro atrasar o piloto | Necessário para conectar números no painel; sem taxa de parceiro em 500 empresas |
+| Acesso à Meta | Direto, com a Axiordos como Tech Provider; parceiro oficial só se o cadastro atrasar o piloto | Necessário para conectar números no painel; sem taxa de parceiro em 500 empresas. **Em revisão desde 21/12/2026:** pagar a Meta pelas empresas exige linha de crédito, que Tech Provider não tem (`decisoes.md`, seção 24) |
 | LLM | API da Anthropic, chave da Axiordos; modelo maior para conversa, menor para resumos | Nuance onde importa, custo baixo no resto |
 | Banco | Um PostgreSQL compartilhado, separado por `empresa_id` com row-level security | Mais simples que um banco por cliente para 500 empresas |
 | Agenda | Própria primeiro, Google Agenda depois | Regras sob nosso controle |
@@ -150,7 +150,7 @@ A etapa 1 do MVP (atende e agenda) foi quebrada em fatias de uma sessão cada. A
 | 1.5 Secretária | Claude com ferramentas, persona, confirmação antes de gravar, chamar o dono, dono assume conversa | Conversas simuladas marcam certo; testes de R4, R5, R7, R8 passam |
 | 1.6 Lembretes e piloto | Lembretes 24 h e 2 h por template, contagem de conversas, implantação no OCI | Piloto real por uma semana sem o dono corrigir a agenda |
 
-Dependência externa: a fatia 1.4 precisa do Meta Business da Axiordos verificado.
+Dependência externa: a fatia 1.4 precisa do Meta Business da Axiordos verificado e do caminho de cobrança da Meta definido (`decisoes.md`, seção 24).
 
 Nota (17/12/2026): a 1.5 foi dividida, e a 1.5a (secretária testada pelo simulador do painel) veio antes da 1.4. Ver `decisoes.md`, seção 18.
 
