@@ -1,6 +1,6 @@
 # Atendente 2 em 1 · guia para quem edita o código (humano ou IA)
 
-Secretária virtual no WhatsApp da Axiordos. TypeScript (Node), PostgreSQL com row-level security por empresa, em português (nomes, comentários e textos). Papéis, aprovação, contrato de tarefa e formato de entrega seguem a FABLE (skill `fable-coding`); aqui fica o que vale neste projeto.
+Secretária virtual no WhatsApp da Axiordos. TypeScript (Node), PostgreSQL com row-level security por empresa, em português (nomes, comentários e textos). Aprovação, contrato de tarefa e formato de entrega seguem a FABLE (skill `fable-coding`); os papéis e o que mais vale neste projeto ficam aqui e prevalecem sobre a skill.
 
 ## Leitura obrigatória
 - [`docs/premissas.md`](docs/premissas.md): escopo, regras invioláveis R1 a R19, roteamento M1 a M12, negativas, segurança. O que não estiver lá é decidido pelo Felipe.
@@ -16,8 +16,11 @@ Os de verificação estão em `package.json` e `.github/workflows/ci.yml` (`pnpm
 - **Agenda:** sem sobreposição (R1), dentro das regras (R3), só com confirmação (R5), nada apagado (R10).
 
 ## Papéis neste projeto
-- Projeto existente: desenvolvedor Sonnet em esforço médio (alto quando o plano deixar decisão em aberto), conforme a tabela da FABLE; não usar o padrão Haiku de projeto novo.
-- Toda PR que toca dinheiro (lista acima) passa pelo revisor Fable em esforço médio.
+Definidos pelo Felipe em 21/12/2026; valem para toda thread e toda PR, no lugar da tabela da FABLE.
+- **Diretrizes (briefing):** Fable em esforço médio monta as diretrizes com o Felipe.
+- **Premissas para programar:** Opus em esforço médio passa as premissas ao programador (contrato de tarefa).
+- **Programador:** Haiku em esforço alto.
+- **Revisor:** Opus em esforço alto revisa todas as threads e todas as PRs, inclusive as que tocam dinheiro (lista acima).
 
 ## Exceção à aprovação (Felipe, 16/12/2026)
 PR deste repositório pode ser mesclada sem pedir, depois da CI verde e da revisão; só informar o Felipe. Implantação em produção, mudança de escopo e de decisão aprovada continuam exigindo o ok dele.
