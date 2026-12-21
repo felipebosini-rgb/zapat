@@ -1,5 +1,11 @@
 import type { FastifyInstance } from "fastify";
-import { type AtendimentoDoDia, atendimentosDoDia, balancoDoMes } from "../../db/financeiro.ts";
+import {
+  type AtendimentoDoDia,
+  atendimentosDoDia,
+  type BalancoDoMes,
+  balancoDoMes,
+} from "../../db/financeiro.ts";
+import { type ContaFixaLida, listarContasFixas } from "../../db/financeiro-cadastros.ts";
 import { hojeDoFinanceiro } from "../../db/financeiro-dia.ts";
 import {
   anoDe,
@@ -101,6 +107,27 @@ function itemParaPagar(c: ItemParaPagar): HtmlSeguro {
 }
 
 /**
+ * Nota das contas fixas no início, quando nenhuma vale neste mês (nem paga nem por pagar):
+ * "cadastre" se não há nenhuma conta fixa ativa (nunca cadastrou ou parou todas); "comeca" se há
+ * ativas, mas todas começam num mês depois deste. Com alguma conta neste mês, nenhuma nota.
+ */
+export function notaDasContasFixas(
+  balanco: Pick<BalancoDoMes, "fixas">,
+  fixas: readonly Pick<ContaFixaLida, "ativa" | "inicioMes">[],
+  hoje: string,
+): "cadastre" | "comeca" | null {
+  if (balanco.fixas.pagas.length > 0 || balanco.fixas.porPagar.length > 0) {
+    return null;
+  }
+  const ativas = fixas.filter((c) => c.ativa);
+  if (ativas.length === 0) {
+    return "cadastre";
+  }
+  const mes = hoje.slice(0, 7);
+  return ativas.every((c) => c.inicioMes.slice(0, 7) > mes) ? "comeca" : null;
+}
+
+/**
  * R1: GET /painel/financeiro, o início (etapa 3a). Parâmetros: `dia?` (AAAA-MM-DD, de hoje-7 a
  * hoje; fora disso ou inválido, 303 para /painel/financeiro) e `ok?` (chave de `SUCESSOS`).
  * Frase do mês, botões Entrou e Saiu, atendimentos do dia com "Recebido", "ver outro dia",
@@ -124,16 +151,16 @@ export function registrarFinanceiroInicio(app: FastifyInstance): void {
       dia = lido;
     }
     const ontem = somarDias(hoje, -1);
-    const [balanco, doDia, deOntem] = await Promise.all([
+    const [balanco, doDia, deOntem, fixas] = await Promise.all([
       balancoDoMes(quem, hoje.slice(0, 7)),
       atendimentosDoDia(quem, dia),
       dia === hoje ? atendimentosDoDia(quem, ontem) : Promise.resolve<AtendimentoDoDia[]>([]),
+      listarContasFixas(quem),
     ]);
 
     const semRecebido = deOntem.filter((a) => !a.teste && a.recebido === null).length;
     const paraPagar = itensParaPagar(balanco, hoje);
-    // Nem paga nem por pagar: nenhuma conta fixa vale neste mês (ainda não cadastrou, ou parou todas).
-    const semContasFixas = balanco.fixas.pagas.length === 0 && balanco.fixas.porPagar.length === 0;
+    const notaFixas = notaDasContasFixas(balanco, fixas, hoje);
 
     return entregarPaginaFinanceiro(req, reply, {
       titulo: "Financeiro",
@@ -155,7 +182,8 @@ ${botao("Ver", "linha")}
 <section class="ax-cartao pn-bloco">
 <h2>Para pagar este mês</h2>
 ${paraPagar.length === 0 ? html`<p class="ax-nota">Nada para pagar este mês.</p>` : html`<ul class="pn-fin-lista">${paraPagar.map(itemParaPagar)}</ul>`}
-${semContasFixas ? html`<p class="ax-nota">Cadastre o aluguel, a luz e as outras contas do mês em <a href="${CAMINHO.ajustes}">Ajustes</a>.</p>` : ""}
+${notaFixas === "cadastre" ? html`<p class="ax-nota">Cadastre o aluguel, a luz e as outras contas do mês em <a href="${CAMINHO.ajustes}">Ajustes</a>.</p>` : ""}
+${notaFixas === "comeca" ? html`<p class="ax-nota">${fixas.filter((c) => c.ativa).length === 1 ? "Sua conta fixa começa no mês que vem." : "Suas contas fixas começam no mês que vem."}</p>` : ""}
 <p class="pn-links"><a href="${CAMINHO.ajustesContaNova}">Cadastrar uma conta</a></p>
 </section>`,
     });

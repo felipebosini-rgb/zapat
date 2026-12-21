@@ -698,5 +698,8 @@ describe("início do financeiro e Paguei", () => {
       "Aluguel futuro",
     );
     expect(textoVisivel((await obter(s, A)).body)).toContain("começa em");
+    const inicio = textoVisivel((await obter(s, "/painel/financeiro")).body);
+    expect(inicio).toContain("Sua conta fixa começa no mês que vem.");
+    expect(inicio).not.toContain("Cadastre o aluguel");
   });
 });
