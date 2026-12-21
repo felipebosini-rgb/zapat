@@ -583,7 +583,8 @@ export function criarOrcamentosPainel({
       const orcamentoId = lerUuid(orcamentoIdBruto);
       const valor = lerValorCentavos(dados?.valorCentavos);
       const dias = lerValidadeDias(dados?.validadeDias);
-      if (orcamentoId === null || valor === null || dias === null) {
+      // Aprovar com R$ 0 não existe (fatia 2.1b): o banco também recusa (`orcamentos_aprovado_maior_que_zero`).
+      if (orcamentoId === null || valor === null || valor < 1 || dias === null) {
         return { ok: false, motivo: "dado_invalido" };
       }
       // Cofre ANTES de comEmpresa, nunca dentro.

@@ -414,11 +414,19 @@ describe("aprovar e enviar", () => {
     expect((await orcamentoDoBanco(a.w.db, c.emp, id)).estado).toBe("esperando_dono");
   });
 
-  it("os limites valem: 1 e 90 dias passam; R$ 0,00 e R$ 1.000.000,00 passam", async () => {
+  it("os limites valem: 1 e 90 dias passam; R$ 0,01 e R$ 1.000.000,00 passam; R$ 0,00 não", async () => {
     const dono = await comoDonoDaA(a);
+    const zero = await pedidoDeMechas(a, c, "zero");
+    const recusado = await postarLogado(dono, `${BASE}/${zero}/aprovar`, {
+      valor: "0",
+      validade: "1",
+    });
+    expect(recusado.statusCode).toBe(400);
+    expect(textoVisivel(recusado.body)).toContain("O valor precisa ser maior que zero");
     const a1 = await pedidoDeMechas(a, c, "um");
     expect(
-      (await postarLogado(dono, `${BASE}/${a1}/aprovar`, { valor: "0", validade: "1" })).statusCode,
+      (await postarLogado(dono, `${BASE}/${a1}/aprovar`, { valor: "0,01", validade: "1" }))
+        .statusCode,
     ).toBe(303);
     const a2 = await pedidoDeMechas(a, c, "dois");
     expect(

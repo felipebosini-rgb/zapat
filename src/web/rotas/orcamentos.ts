@@ -130,6 +130,8 @@ const ERRO_DO_PRECO: Readonly<Record<"vazio" | "formato" | "negativo" | "grande"
 };
 
 const ERRO_DA_VALIDADE = `Escreva um número inteiro de dias, de ${VALIDADE_DIAS_MIN} a ${VALIDADE_DIAS_MAX}.`;
+const ERRO_VALOR_ZERO =
+  "O valor precisa ser maior que zero. Se for de graça, combine com o cliente sem aprovar um valor.";
 const ERRO_DO_DESCONTO = "Escreva um número inteiro de 0 a 100.";
 const ERRO_DAS_PERGUNTAS = `Use até ${PERGUNTAS_POR_SERVICO_MAX} perguntas, uma por linha, cada uma com até ${PERGUNTA_ORCAMENTO_MAX} letras e sem caracteres estranhos.`;
 const ERRO_DO_TIPO = "Escolha como o serviço é cobrado.";
@@ -445,12 +447,16 @@ ${o.estado === "enviado" || o.estado === "aceito" ? formularioCancelar(o, csrf, 
     const validadeTexto = textoDoCorpo(req.body, "validade").trim();
     const preco = lerPreco(valorTexto);
     const dias = /^\d{1,3}$/.test(validadeTexto) ? lerValidadeDias(Number(validadeTexto)) : null;
-    if (!preco.ok || dias === null) {
+    if (!preco.ok || preco.centavos === 0 || dias === null) {
       return desenharDetalhe(req, reply, o, {
         status: 400,
         valor: valorTexto,
         validade: validadeTexto,
-        ...(preco.ok ? {} : { erroValor: ERRO_DO_PRECO[preco.motivo] }),
+        ...(preco.ok
+          ? preco.centavos === 0
+            ? { erroValor: ERRO_VALOR_ZERO }
+            : {}
+          : { erroValor: ERRO_DO_PRECO[preco.motivo] }),
         ...(dias === null ? { erroValidade: ERRO_DA_VALIDADE } : {}),
       });
     }
