@@ -291,6 +291,22 @@ describe("A11 parar de usar e voltar a usar", () => {
     );
   });
 
+  it("'tipo_parado' com tipo ativo ou de outra empresa não mostra 'Voltar a usar'", async () => {
+    const ativo = await semearCategoria(f.w.db, f.empresaA(), { tipo: "saiu", nome: "Café" });
+    const deOutra = await semearCategoria(f.w.db, f.empresaB(), {
+      tipo: "saiu",
+      nome: "Peça",
+      ativa: false,
+    });
+    const s = await f.entrarComoDono();
+    for (const id of [ativo, deOutra]) {
+      const r = await obter(s, `${TIPOS}?tipo=${id}&ok=tipo_parado`);
+      const avisos = avisosDe(r.body);
+      expect(avisos).toHaveLength(1);
+      expect(avisos[0]?.texto).toBe("Pronto. Esse tipo não aparece mais nas escolhas.");
+    }
+  });
+
   it("parar duas vezes é igual a uma; valor inválido só volta à lista", async () => {
     const id = await semearCategoria(f.w.db, f.empresaA(), {
       tipo: "entrou",
@@ -374,6 +390,34 @@ describe("A12 taxa da maquininha", () => {
     expect(r.statusCode).toBe(200);
     expect(textoVisivel(r.body)).toContain("A maquininha fica com R$ 5,50.");
     expect(textoVisivel(r.body)).toContain("Para você, entra R$ 94,50.");
+  });
+
+  it("taxa '20,00' é aceita e vira 2000", async () => {
+    const s = await f.entrarComoDono();
+    const r = await postarLogado(s, TAXA, campos("20,00", "20,00"));
+    expect(r.statusCode).toBe(303);
+    expect(local(r)).toBe(`${A}?ok=taxa_salva`);
+    expect(await f.cad.lerTaxas(f.quem())).toEqual({ debitoBp: 2000, creditoBp: 2000 });
+  });
+
+  it("depois de trocar a taxa, a venda real no cartão grava a taxa nova e o valor certo", async () => {
+    const s = await f.entrarComoDono();
+    await postarLogado(s, TAXA, campos("2,00", "5,50"));
+    const pedido = valorDoCampo((await obter(s, "/painel/financeiro/entrou")).body, "pedido") ?? "";
+    const base = { valor: "100,00", forma: "cartao_credito", categoria: "p:atendimentos", pedido };
+    const conferir = await postarLogado(s, "/painel/financeiro/entrou", base);
+    await postarLogado(s, "/painel/financeiro/entrou", {
+      ...base,
+      data: valorDoCampo(conferir.body, "data") ?? "",
+      anotacao: valorDoCampo(conferir.body, "anotacao") ?? "",
+      acao: "confirmar",
+    });
+    const taxas = (await lancamentosDe(f.w.db, f.empresaA())).filter(
+      (l) => l.origem === "taxa_cartao",
+    );
+    expect(taxas).toHaveLength(1);
+    expect(Number(taxas[0]?.taxa_bp)).toBe(550);
+    expect(Number(taxas[0]?.valor_centavos)).toBe(550);
   });
 
   it("a taxa nova não muda o lançamento antigo", async () => {

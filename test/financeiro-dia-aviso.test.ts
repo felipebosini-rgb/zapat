@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, type TestContext } from "vitest";
 import { ErroFinanceiro } from "../src/db/financeiro.ts";
 import { criarFinanceiroDia, type FinanceiroDia } from "../src/db/financeiro-dia.ts";
 import {
@@ -8,7 +8,6 @@ import {
   comoDonoAtor,
   fecharAmbiente,
   semearEmpresa,
-  sp,
 } from "./ajudantes/agenda.ts";
 import {
   cenarioFinanceiro,
@@ -47,8 +46,45 @@ beforeEach(async () => {
   });
 });
 
-/** Já começou hoje: das 00:xx em diante (o relógio de São Paulo de hoje já passou da meia-noite). */
-const jaComecou = (ini: string, fim: string) => semearAtendimento(a, c, { ini, fim });
+/**
+ * Semeia, em relação ao relógio do BANCO, um atendimento que começou `minAtras` minutos atrás
+ * (negativo: começa daqui a tantos minutos). Se o instante não couber dentro do dia de hoje no
+ * fuso da empresa (perto da meia-noite), o teste é pulado em vez de passar vazio.
+ */
+async function semearRelativo(ctx: TestContext, minAtras: number): Promise<string> {
+  const { rows } = await a.dono.query<{
+    ini: Date;
+    fim: Date;
+    dia: string;
+    dia_fim: string;
+    hoje: string;
+  }>(
+    `SELECT t AS ini, t + interval '10 minutes' AS fim,
+            to_char(t AT TIME ZONE 'America/Sao_Paulo', 'YYYY-MM-DD') AS dia,
+            to_char((t + interval '10 minutes') AT TIME ZONE 'America/Sao_Paulo', 'YYYY-MM-DD') AS dia_fim,
+            to_char(now() AT TIME ZONE 'America/Sao_Paulo', 'YYYY-MM-DD') AS hoje
+       FROM (SELECT date_trunc('minute', now() - make_interval(mins => $1::int)) AS t) x`,
+    [minAtras],
+  );
+  const r = rows[0];
+  if (r === undefined || r.dia !== r.hoje || r.dia_fim !== r.hoje) {
+    ctx.skip();
+    return "";
+  }
+  const { inserirAgendamento } = await import("./ajudantes/agenda.ts");
+  return inserirAgendamento(a, {
+    empresa: c.empresa,
+    profissional: c.profissional,
+    servico: c.servico,
+    inicio: r.ini,
+    fim: r.fim,
+    cliente: "Maria da Silva",
+    preco: 5000,
+  });
+}
+
+/** Já começou hoje: 30 e 15 minutos atrás (relógio do banco). */
+const jaComecou = (ctx: TestContext, i: 0 | 1 = 0) => semearRelativo(ctx, i === 0 ? 30 : 15);
 
 async function marcarStatus(id: string, status: string) {
   await comoDonoAtor(a.dono, c.empresa, a.ator, (cx) =>
@@ -57,26 +93,15 @@ async function marcarStatus(id: string, status: string) {
 }
 
 describe("AV1 contarEsperandoRecebido", () => {
-  it("conta os confirmados de hoje que já começaram e não foram recebidos", async () => {
-    await jaComecou("00:00", "00:10");
-    await jaComecou("00:10", "00:20");
+  it("conta os confirmados de hoje que já começaram e não foram recebidos", async (ctx) => {
+    await jaComecou(ctx);
+    await jaComecou(ctx, 1);
     expect(await dia.contarEsperandoRecebido(quem)).toBe(2);
   });
 
-  it("ignora os que ainda vão começar hoje", async () => {
-    await jaComecou("00:00", "00:10");
-    const daqui10min = new Date(Math.ceil((Date.now() + 10 * 60_000) / 60_000) * 60_000);
-    const hojeAindaPorVir = daqui10min.getTime() < sp(diaDeHoje(1), "00:00").getTime();
-    if (hojeAindaPorVir) {
-      const { inserirAgendamento } = await import("./ajudantes/agenda.ts");
-      await inserirAgendamento(a, {
-        empresa: c.empresa,
-        profissional: c.profissional,
-        servico: c.servico,
-        inicio: daqui10min,
-        fim: new Date(daqui10min.getTime() + 15 * 60_000),
-      });
-    }
+  it("ignora os que ainda vão começar hoje", async (ctx) => {
+    await jaComecou(ctx);
+    await semearRelativo(ctx, -30);
     expect(await dia.contarEsperandoRecebido(quem)).toBe(1);
   });
 
@@ -86,9 +111,9 @@ describe("AV1 contarEsperandoRecebido", () => {
     expect(await dia.contarEsperandoRecebido(quem)).toBe(0);
   });
 
-  it("ignora os já recebidos; desfazer o recebimento volta a contar", async () => {
-    const ag = await jaComecou("00:00", "00:10");
-    await jaComecou("00:10", "00:20");
+  it("ignora os já recebidos; desfazer o recebimento volta a contar", async (ctx) => {
+    const ag = await jaComecou(ctx);
+    await jaComecou(ctx, 1);
     const r = await fin.receberAtendimento(quem, { agendamentoId: ag, forma: "pix" });
     expect(r.ok).toBe(true);
     expect(await dia.contarEsperandoRecebido(quem)).toBe(1);
@@ -98,21 +123,21 @@ describe("AV1 contarEsperandoRecebido", () => {
     expect(await dia.contarEsperandoRecebido(quem)).toBe(2);
   });
 
-  it("ignora os cancelados", async () => {
-    const ag = await jaComecou("00:00", "00:10");
+  it("ignora os cancelados", async (ctx) => {
+    const ag = await jaComecou(ctx);
     await marcarStatus(ag, "cancelado");
     expect(await dia.contarEsperandoRecebido(quem)).toBe(0);
   });
 
-  it("ignora os de teste (simulador)", async () => {
-    const ag = await jaComecou("00:00", "00:10");
-    await jaComecou("00:10", "00:20");
+  it("ignora os de teste (simulador)", async (ctx) => {
+    const ag = await jaComecou(ctx);
+    await jaComecou(ctx, 1);
     teste.add(ag);
     expect(await dia.contarEsperandoRecebido(quem)).toBe(1);
   });
 
-  it("não conta os de outra empresa", async () => {
-    await jaComecou("00:00", "00:10");
+  it("não conta os de outra empresa", async (ctx) => {
+    await jaComecou(ctx);
     const outra = await semearEmpresa(a, { nome: "Outra" });
     expect(await dia.contarEsperandoRecebido(donoDe(a, outra))).toBe(0);
   });

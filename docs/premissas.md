@@ -586,5 +586,5 @@ As três decisões do Felipe:
 | Aviso no painel | "N atendimentos de hoje já aconteceram e esperam Recebido." para dono e administrador atuando; some com 0; funcionário nunca vê e o serviço nem é chamado; falha do serviço vira silêncio (log só com o tipo do erro) | Informação de apoio não derruba o início |
 | Palavras proibidas | Mesmas da seção 20; "tipo de gasto" e "tipo de entrada" no lugar de "categoria"; as telas de Ajustes entram na varredura de `financeiro-textos.test.ts` | Texto em português claro |
 | Teste antigo que o link novo contradiz | `test/financeiro-painel-inicio.test.ts` (linha 130) conferia que o início NÃO tinha o texto "Ajustes do financeiro"; com o link novo ele falha. Não foi alterado; a decisão é do Felipe | Lista fechada de testes alterados |
-| Testes existentes alterados | Só o G1 (números e lista de rotas) | Lista fechada |
+| Testes existentes alterados | Só o G1 (números e lista de rotas); `financeiro-textos.test.ts` recebeu só acréscimos | Lista fechada |
 | Fica para depois | Taxa por parcelamento ou antecipação; exportar cadastros; cadastrar contas por voz (Modo Dono); agrupar o menu de configuração; botão para pagar conta fixa adiantada | Plano |

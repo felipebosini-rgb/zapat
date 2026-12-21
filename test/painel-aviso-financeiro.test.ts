@@ -1,4 +1,13 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterAll,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  type TestContext,
+  vi,
+} from "vitest";
 import { ErroFinanceiro } from "../src/db/financeiro.ts";
 
 /**
@@ -22,7 +31,7 @@ vi.mock("../src/db/financeiro-dia.ts", async (original) => {
   };
 });
 
-import { comoDonoAtor } from "./ajudantes/agenda.ts";
+import { comoDonoAtor, inserirAgendamento } from "./ajudantes/agenda.ts";
 import {
   type AmbienteFinanceiroWeb,
   abrirAmbienteFinanceiroWeb,
@@ -30,7 +39,6 @@ import {
   obter,
   palavraProibidaEm,
   recomecarFinanceiroWeb,
-  semearAtendimento,
   textoVisivel,
 } from "./ajudantes/financeiro-web.ts";
 
@@ -60,12 +68,39 @@ beforeEach(async () => {
   });
 });
 
-const comecou = (ini: string, fim: string) => semearAtendimento(f.w.db, f.cenario(), { ini, fim });
+/**
+ * Atendimento que começou 30 (`0`) ou 15 (`1`) minutos atrás, pelo relógio do BANCO. Se não couber
+ * dentro do dia de hoje no fuso da empresa (perto da meia-noite), o teste é pulado.
+ */
+async function comecou(ctx: TestContext, i: 0 | 1 = 0): Promise<string> {
+  const db = f.w.db;
+  const { rows } = await db.dono.query<{ ini: Date; fim: Date; ok: boolean }>(
+    `SELECT t AS ini, t + interval '10 minutes' AS fim,
+            (t AT TIME ZONE 'America/Sao_Paulo')::date = (now() AT TIME ZONE 'America/Sao_Paulo')::date AS ok
+       FROM (SELECT date_trunc('minute', now() - make_interval(mins => $1::int)) AS t) x`,
+    [i === 0 ? 30 : 15],
+  );
+  const r = rows[0];
+  if (r === undefined || !r.ok) {
+    ctx.skip();
+    return "";
+  }
+  const c = f.cenario();
+  return inserirAgendamento(db, {
+    empresa: c.empresa,
+    profissional: c.profissional,
+    servico: c.servico,
+    inicio: r.ini,
+    fim: r.fim,
+    cliente: "Maria da Silva",
+    preco: 5000,
+  });
+}
 
 describe("aviso do financeiro no /painel", () => {
-  it("dono vê o aviso com 2, e o link leva ao financeiro", async () => {
-    await comecou("00:00", "00:10");
-    await comecou("00:10", "00:20");
+  it("dono vê o aviso com 2, e o link leva ao financeiro", async (ctx) => {
+    await comecou(ctx);
+    await comecou(ctx, 1);
     const s = await f.entrarComoDono();
     const r = await obter(s, "/painel");
     expect(r.statusCode).toBe(200);
@@ -78,25 +113,25 @@ describe("aviso do financeiro no /painel", () => {
     expect(r.body).not.toContain('style="');
   });
 
-  it("com 1 usa o singular", async () => {
-    await comecou("00:00", "00:10");
+  it("com 1 usa o singular", async (ctx) => {
+    await comecou(ctx);
     const s = await f.entrarComoDono();
     expect(textoVisivel((await obter(s, "/painel")).body)).toContain(
       "1 atendimento de hoje já aconteceu e espera Recebido.",
     );
   });
 
-  it("some com 0 e depois que o atendimento é recebido", async () => {
+  it("some com 0 e depois que o atendimento é recebido", async (ctx) => {
     const s = await f.entrarComoDono();
     expect(textoVisivel((await obter(s, "/painel")).body)).not.toContain("esperam Recebido");
-    const ag = await comecou("00:00", "00:10");
+    const ag = await comecou(ctx);
     expect(textoVisivel((await obter(s, "/painel")).body)).toContain("espera Recebido");
     await f.fin.receberAtendimento(f.quem(), { agendamentoId: ag, forma: "pix" });
     expect(textoVisivel((await obter(s, "/painel")).body)).not.toContain("Recebido.");
   });
 
-  it("funcionário nunca vê o aviso, e o serviço nem é chamado", async () => {
-    await comecou("00:00", "00:10");
+  it("funcionário nunca vê o aviso, e o serviço nem é chamado", async (ctx) => {
+    await comecou(ctx);
     const s = await f.entrarComoFuncionario();
     controle.chamadas = 0;
     const r = await obter(s, "/painel");
@@ -105,16 +140,16 @@ describe("aviso do financeiro no /painel", () => {
     expect(controle.chamadas).toBe(0);
   });
 
-  it("administrador atuando vê o aviso da empresa em que atua", async () => {
-    await comecou("00:00", "00:10");
+  it("administrador atuando vê o aviso da empresa em que atua", async (ctx) => {
+    await comecou(ctx);
     const { s } = await f.entrarComoAdmin();
     expect(textoVisivel((await obter(s, "/painel")).body)).toContain(
       "1 atendimento de hoje já aconteceu e espera Recebido.",
     );
   });
 
-  it("falha do serviço: o painel responde 200 sem o aviso e o log leva só o tipo", async () => {
-    await comecou("00:00", "00:10");
+  it("falha do serviço: o painel responde 200 sem o aviso e o log leva só o tipo", async (ctx) => {
+    await comecou(ctx);
     controle.falhar = true;
     const s = await f.entrarComoDono();
     const r = await obter(s, "/painel");

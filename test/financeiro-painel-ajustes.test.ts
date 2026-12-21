@@ -360,6 +360,21 @@ describe("A3 mudar conta fixa e A4 parar/voltar", () => {
     expect(textoVisivel((await obter(s, "/painel/financeiro")).body)).toContain("Aluguel da sala");
   });
 
+  it("'fixa_parada' com conta ativa ou de outra empresa não mostra 'Voltar a cobrar'", async () => {
+    const ativa = await semearContaFixa(f.w.db, f.empresaA(), { nome: "Aluguel da sala" });
+    const deOutra = await semearContaFixa(f.w.db, f.empresaB(), {
+      nome: "Fixa da oficina",
+      ativa: false,
+    });
+    const s = await f.entrarComoDono();
+    for (const id of [ativa, deOutra]) {
+      const r = await obter(s, `${A}?conta=${id}&ok=fixa_parada`);
+      const avisos = avisosDe(r.body);
+      expect(avisos).toHaveLength(1);
+      expect(avisos[0]?.texto).toBe("Pronto. Essa conta não aparece mais em Para pagar.");
+    }
+  });
+
   it("parar duas vezes dá o mesmo resultado; valor inválido só volta ao painel", async () => {
     const id = await semearContaFixa(f.w.db, f.empresaA());
     const s = await f.entrarComoDono();

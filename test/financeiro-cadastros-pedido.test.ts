@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { sqlInicioMes } from "../src/db/financeiro-cadastros.ts";
 import {
   type Ambiente,
   abrirAmbiente,
@@ -129,6 +130,26 @@ describe("PD1 chave do pedido em contas para pagar", () => {
     expect(r.ok && r.repetida).toBeUndefined();
   });
 
+  it("reenvio do mesmo pedido depois de parar o tipo do dono: repetida, mesmo id", async () => {
+    const tipo = await cad.criarCategoria(quem, { tipo: "saiu", nome: "Manutenção" });
+    expect(tipo.ok).toBe(true);
+    const tipoId = tipo.ok ? tipo.id : "";
+    const d = conta({ pedido: PEDIDO, categoria: { id: tipoId } });
+    const r1 = await cad.criarContaAvulsa(quem, d);
+    expect(r1.ok).toBe(true);
+    const id = r1.ok ? r1.id : "";
+    expect((await cad.ativarCategoria(quem, tipoId, false)).ok).toBe(true);
+    expect(await cad.criarContaAvulsa(quem, d)).toEqual({ ok: true, id, repetida: true });
+    // Outro pedido com o tipo parado segue recusado.
+    expect(
+      await cad.criarContaAvulsa(
+        quem,
+        conta({ pedido: "0198f3a0-0000-7000-8000-0000000000a3", categoria: { id: tipoId } }),
+      ),
+    ).toEqual({ ok: false, motivo: "categoria" });
+    expect(await contarContas()).toBe(1);
+  });
+
   it("editar ignora o pedido", async () => {
     const r = await cad.criarContaAvulsa(quem, conta({ pedido: PEDIDO }));
     const id = r.ok ? r.id : "";
@@ -171,6 +192,22 @@ describe("PD2 começo da conta fixa", () => {
         [fuso],
       );
       expect((await cad.listarContasFixas(q))[0]?.inicioMes).toBe(rows[0]?.mes);
+    }
+  });
+
+  it("virada de mês e de ano com instantes fixos (sqlInicioMes)", async () => {
+    const casos: [string, string, string, string, string][] = [
+      ["2027-01-01 00:30:00+00", "America/Sao_Paulo", "2026-12-01", "2027-01-01", "ano"],
+      ["2026-12-31 22:00:00-03", "America/Sao_Paulo", "2026-12-01", "2027-01-01", "dezembro"],
+      ["2026-07-01 02:00:00+00", "America/Sao_Paulo", "2026-06-01", "2026-07-01", "mês comum"],
+    ];
+    for (const [instante, fuso, este, queVem, rotulo] of casos) {
+      const { rows } = await a.dono.query<{ este: string; que_vem: string }>(
+        `SELECT to_char(${sqlInicioMes("$1::timestamptz", "false", "$2")}, 'YYYY-MM-DD') AS este,
+                to_char(${sqlInicioMes("$1::timestamptz", "true", "$2")}, 'YYYY-MM-DD') AS que_vem`,
+        [instante, fuso],
+      );
+      expect(rows[0], rotulo).toEqual({ este, que_vem: queVem });
     }
   });
 

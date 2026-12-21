@@ -264,6 +264,16 @@ const nao = <M extends string>(motivo: M) => ({ ok: false, motivo }) as const;
 // Fábrica
 // ---------------------------------------------------------------------------------------------
 
+/**
+ * Trecho SQL do primeiro dia do mês de início de uma conta fixa: o mês do `instante` no `fuso`,
+ * mais um mês quando `mesQueVem` é verdadeiro. No INSERT o instante é `clock_timestamp()`; o teste
+ * da virada de mês/ano passa instantes fixos.
+ */
+export function sqlInicioMes(instante: string, mesQueVem: string, fuso: string): string {
+  return `(date_trunc('month', ${instante} AT TIME ZONE ${fuso})
+             + CASE WHEN ${mesQueVem} THEN interval '1 month' ELSE interval '0' END)::date`;
+}
+
 export function criarFinanceiroCadastros(opcoes: OpcoesFinanceiroCadastros): FinanceiroCadastros {
   const { cifradorDaEmpresa, cifrar, decifrar, naEmpresa } = criarBaseFinanceiro(opcoes);
 
@@ -426,8 +436,7 @@ export function criarFinanceiroCadastros(opcoes: OpcoesFinanceiroCadastros): Fin
                (empresa_id, nome, categoria_padrao, categoria_id, dia_vencimento,
                 valor_aproximado_centavos, inicio_mes)
              SELECT $1, $2, $3, $4, $5, $6,
-                    (date_trunc('month', clock_timestamp() AT TIME ZONE e.fuso_horario)
-                       + CASE WHEN $7::boolean THEN interval '1 month' ELSE interval '0' END)::date
+                    ${sqlInicioMes("clock_timestamp()", "$7::boolean", "e.fuso_horario")}
                FROM public.empresas e WHERE e.id = $1
              RETURNING id`,
             [empresa, nome, categoria.padrao ?? null, categoria.id ?? null, dia, valor, mesQueVem],
@@ -577,6 +586,16 @@ export function criarFinanceiroCadastros(opcoes: OpcoesFinanceiroCadastros): Fin
         empresa,
         quem,
         async (tx): Promise<ResultadoContaAvulsa> => {
+          // Reenvio do mesmo pedido: a conta que já existe vale, mesmo que o tipo tenha sido parado.
+          if (pedido !== null) {
+            const { rows: ja } = await tx.query<{ id: string }>(
+              "SELECT id FROM public.contas_avulsas WHERE empresa_id = $1 AND pedido = $2",
+              [empresa, pedido],
+            );
+            if (ja[0] !== undefined) {
+              return { ok: true, id: ja[0].id, repetida: true };
+            }
+          }
           if (categoria.id !== undefined && !(await saidaDoDonoValida(tx, empresa, categoria.id))) {
             return nao("categoria");
           }
