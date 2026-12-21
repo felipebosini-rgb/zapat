@@ -191,6 +191,40 @@
       }
     },
     {
+      "includes": ["src/modo-dono/**", "src/db/modo-dono-*.ts"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "paths": {
+                  "pg": "Importar 'pg' so dentro de src/db, e o Modo Dono usa so comEmpresa."
+                },
+                "patterns": [
+                  {
+                    "group": [
+                      "**/db/pool",
+                      "**/db/pool.ts",
+                      "**/db/pool.js",
+                      "./pool",
+                      "./pool.ts",
+                      "./pool.js"
+                    ],
+                    "message": "O Modo Dono usa so comEmpresa; o pool e interno a src/db."
+                  },
+                  {
+                    "group": ["**/db/financeiro*", "./financeiro*", "**/dominio/financeiro*"],
+                    "message": "O Modo Dono nunca importa o financeiro (R19)."
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    {
       "includes": ["src/db/link-publico.ts"],
       "linter": {
         "rules": {
