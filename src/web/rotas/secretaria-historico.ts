@@ -136,7 +136,7 @@ export function registrarSecretariaHistorico(app: FastifyInstance): void {
         titulo: "Histórico de mudanças",
         largura: "larga",
         conteudo: () => html`${aviso}
-${textoLigada === null ? "" : html`<p class="ax-nota">E-mail da primeira ligação: ${textoLigada}</p>`}
+${textoLigada === null ? "" : html`<p class="ax-nota">Primeira ligação: ${textoLigada}</p>`}
 <section class="ax-cartao pn-bloco">
 <p class="ax-intro">${TEXTO_INTRO_HISTORICO}</p>
 ${

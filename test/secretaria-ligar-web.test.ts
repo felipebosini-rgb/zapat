@@ -313,7 +313,7 @@ describe("e-mail da primeira ligação", () => {
     const h = await obter(s, "/painel/secretaria/historico");
     expect(h.statusCode).toBe(200);
     expect(h.body).toContain(
-      "E-mail da primeira ligação: Não conseguimos confirmar o envio do e-mail de aviso",
+      "Primeira ligação: Não conseguimos confirmar o envio do e-mail de aviso",
     );
   });
 

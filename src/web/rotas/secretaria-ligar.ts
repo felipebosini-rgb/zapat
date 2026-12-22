@@ -79,7 +79,7 @@ ${ITENS_DO_MINIMO.map(
     html`<li><a href="${item.href}">${item.rotulo}</a>: ${situacao.minimo[item.chave] ? "pronto" : "falta"}</li>`,
 )}
 </ul>
-${email === null ? "" : html`<p class="ax-nota">E-mail da primeira ligação: ${email}</p>`}
+${email === null ? "" : html`<p class="ax-nota">Primeira ligação: ${email}</p>`}
 ${acao}
 </div>`;
 }
