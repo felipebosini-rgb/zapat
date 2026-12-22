@@ -51,6 +51,13 @@ beforeEach(async () => {
 /** "AAAA-MM" + dia -> "AAAA-MM-DD". */
 const dia = (mes: string, d: number): string => `${mes}-${String(d).padStart(2, "0")}`;
 
+/**
+ * Último dia do mês ("AAAA-MM" -> "AAAA-MM-DD"): sempre dentro do mês e nunca antes de hoje, em
+ * qualquer dia em que o teste rode (diaDeHoje + N cai no mês seguinte nos últimos dias).
+ */
+const fimDoMes = (mes: string): string =>
+  dia(mes, new Date(Date.UTC(Number(mes.slice(0, 4)), Number(mes.slice(5, 7)), 0)).getUTCDate());
+
 const entrada = (valorCentavos: number, extra: Record<string, unknown> = {}) => ({
   tipo: "entrou" as const,
   valorCentavos,
@@ -256,7 +263,7 @@ describe("contas a pagar (avulsas) no balanço", () => {
     });
     const aberta = await semearContaAvulsa(a, c.empresa, {
       descricao: "Do mês",
-      vencimento: dia(mesDe(), 28),
+      vencimento: fimDoMes(mesDe()),
     });
     const paga = await semearContaAvulsa(a, c.empresa, { descricao: "Paga" });
     await semearContaAvulsa(a, c.empresa, { descricao: "Cancelada", cancelada: true });
@@ -270,7 +277,7 @@ describe("contas a pagar (avulsas) no balanço", () => {
   });
 
   it("pagamento desfeito reabre a conta", async () => {
-    const id = await semearContaAvulsa(a, c.empresa, { vencimento: diaDeHoje(1) });
+    const id = await semearContaAvulsa(a, c.empresa, { vencimento: fimDoMes(mesDe()) });
     const r = await ok(fin.pagarContaAvulsa(quem, { contaId: id, forma: "pix" }));
     expect((await fin.balancoDoMes(quem)).contasParaPagar).toEqual([]);
     await fin.desfazer(quem, r.lancamentoId);
@@ -322,10 +329,12 @@ describe("FS13 mês padrão e fronteiras", () => {
   });
 
   it("os lançamentos vêm dos mais novos para os mais antigos", async () => {
-    await ok(fin.lancar(quem, entrada(100, { data: diaDeHoje(-2) })));
-    await ok(fin.lancar(quem, entrada(200, { data: diaDeHoje(0) })));
-    await ok(fin.lancar(quem, entrada(300, { data: diaDeHoje(-1) })));
-    const lista = await fin.lancamentosDoMes(quem);
+    // Mês anterior, com três datas distintas já passadas: o lançamento não pode cair em data futura (o
+    // banco recusa) e, no dia 1 ou 2, o corrente não tem três datas. Quem ordena é o `ORDER BY data DESC`.
+    await ok(fin.lancar(quem, entrada(100, { data: dia(mesDe(-1), 5) })));
+    await ok(fin.lancar(quem, entrada(200, { data: dia(mesDe(-1), 25) })));
+    await ok(fin.lancar(quem, entrada(300, { data: dia(mesDe(-1), 15) })));
+    const lista = await fin.lancamentosDoMes(quem, mesDe(-1));
     const doMes = lista.map((l) => l.valorCentavos);
     expect(doMes[0]).toBe(200);
     expect(doMes).toContain(100);
@@ -488,7 +497,8 @@ describe("cifra da descrição e dado ilegível", () => {
   });
 
   it("descrição ilegível numa conta avulsa vira dado_ilegivel no balanço e na lista", async () => {
-    const id = await semearContaAvulsa(a, c.empresa);
+    // Vencimento hoje: com o padrão (hoje + 10 dias), a partir de 22/12 a conta cai no mês seguinte e o balanço do mês não a lê.
+    const id = await semearContaAvulsa(a, c.empresa, { vencimento: diaDeHoje() });
     await comoDonoAtor(a.dono, c.empresa, a.ator, (cx) =>
       cx.query("UPDATE public.contas_avulsas SET descricao = $2 WHERE id = $1", [
         id,

@@ -366,6 +366,8 @@ Migração `20261222000001_marcar_pelo_link.sql`. Código: `src/db/link-marcacao
 
 O trigger roda antes das CHECK (gatilhos BEFORE vêm primeiro), por isso uma origem inválida gravada pelo ator do link dá 42501, não 23514.
 
+`ATOR_AVISOS = 00000000-0000-4000-8000-000000000003` (`src/dominio/atores.ts`, D21). É o ator de quem atualiza a fila `avisos_email` (reserva do envio e resultado). O banco não o conhece: nenhuma migração cita esse valor, e `app.exigir_ator()` só exige que exista um ator. A fronteira é o teste estático `test/avisos-fronteira.test.ts` (AV-F): o literal e `ATOR_AVISOS` só aparecem em `src/dominio/atores.ts` e `src/db/avisos-email.ts`. Uma migração futura pode fechar isso.
+
 ### Colunas e tabelas novas
 
 | Objeto | O que é |
@@ -813,7 +815,9 @@ Migração `db/migracoes/20261230000001_mudancas_por_mensagem.sql` (depois de `2
 | `mudancas_config` | `SELECT`, `INSERT` | uma linha por mudança (`origem` `modo_dono` ou `desfazer`); `itens` em JSON (até 20 itens, 90.000 bytes); `criado_em` é a hora do relógio do banco, em milissegundos (D18); sem `UPDATE` nem `DELETE` (nada se apaga); auditada com canal |
 | `avisos_email` | `SELECT`, `INSERT`, `UPDATE (estado, tentativas, proxima_em, enviado_em, erro)` | fila do e-mail de dinheiro: uma linha por dono ativo e mudança de dinheiro; `tentativas` de 0 a 7; `erro` é código fechado (`^[a-z_]{1,40}$`); sem auditoria (fila não é decisão) |
 
-`mudancas_config` recusa ator de sistema (`app.modo_dono_ator_pessoa`, como as tabelas do Modo Dono). `avisos_email` só tem `app.exigir_ator()`: quem atualiza a fila (o laço da PR B) define o ator, e isso fica para a PR B.
+`mudancas_config` recusa ator de sistema (`app.modo_dono_ator_pessoa`, como as tabelas do Modo Dono). `avisos_email` só tem `app.exigir_ator()`: quem atualiza a fila (o envio da PR B) grava com `ATOR_AVISOS`, que só existe no código (D21).
+
+Migração `db/migracoes/20261231000001_empresas_para_avisos.sql` (PR B, D34): `CREATE OR REPLACE` de `app.empresas_para_avisos()` sem o filtro de conta ativa. A `20261230000001` não muda.
 
 ### Gatilhos de `mudancas_config`
 
@@ -824,7 +828,7 @@ Migração `db/migracoes/20261230000001_mudancas_por_mensagem.sql` (depois de `2
 ### Funções `SECURITY DEFINER` (schema `app`)
 
 - `app.donos_da_empresa()`: contas ativas de papel `dono` da empresa atual (id, nome e e-mail), em ordem de id. Lê `plataforma.contas`, por isso é função de definidor.
-- `app.empresas_para_avisos()`: empresas com pelo menos um dono ativo. **Não filtra `public.empresas.ativo`**: `plataforma.empresas` não tem essa coluna e o RLS de `public.empresas` não deixa ler sem contexto. O laço da PR B visita uma empresa desativada e gasta uma consulta para descobrir.
+- `app.empresas_para_avisos()`: empresas que têm algum dono de papel `dono`, ativo ou não (D34; antes o filtro era de conta ativa). Uma empresa só com funcionário fica de fora. **Não filtra `public.empresas.ativo`**: `plataforma.empresas` não tem essa coluna e o RLS de `public.empresas` não deixa ler sem contexto. O envio visita uma empresa desativada e gasta uma consulta para descobrir; a conferência é de `reservarProximo`.
 
 As duas: `REVOKE ALL FROM PUBLIC`, `EXECUTE` só para `zapat_app`, `search_path = pg_catalog`.
 
@@ -876,16 +880,36 @@ Limite conhecido: duas trocas de nome cruzadas na mesma mudança (A vira B e B v
 ### Limites conhecidos
 
 - Trocas de nome cruzadas: ver acima.
-- `empresas_para_avisos` não filtra `ativo` (D3): uma empresa desativada custa uma consulta ao laço.
-- O ator de quem atualiza `avisos_email` (o laço e o e-mail) é da PR B (D9).
+- Pode chegar repetido o e-mail de um aviso cujo registro de envio se perdeu, ou cujo envio saiu depois de 60 s (D24, D35; caso raro). Quem limita o total é o prazo de 60 s do aviso; o transporte SMTP só corta conexão morta, em 90 s (D35): servidor que confirma depois de 60 s ainda gera cópia. Se gravar o resultado der erro, o sistema tenta de novo na hora; se as duas gravações falham, o aviso fica `pendente` e volta depois da espera.
+- Empresa cujo único dono está desativado: o aviso termina `falhou` com `destinatario_inativo` (D34), e a tela diz "Não conseguimos confirmar…".
+- Aviso de empresa desativada não é enviado (D22): termina `falhou` com `empresa_inativa`, mesmo que a empresa volte a ser ativa.
+- O banco não distingue `ATOR_AVISOS` de uma pessoa (D21): a fronteira é o teste AV-F.
 - Número de tempo que ainda vira preço: "de 30 a 40 min" (30), "das 9 às 14" (9), "1 hora e 30" (30), "10 a 15 por cento" (10), "30 minutinhos" e "30 m" continuam valendo como preço (o leitor não sabe a faixa nem o horário; quem protege é o resumo). Efeito contrário: "aprova por 350 dia 20" deixou de valer (falha fechada, de propósito).
 - Profissional desativado entre o resumo e o "sim" entra na equipe do serviço novo: serviço sem horário livre (PR C).
 
-### Para a PR B
+### Envio dos avisos e histórico (PR B)
 
-- O envio de e-mail lê o endereço só por `app.donos_da_empresa()`, nunca por `avisos_email.conta_id` direto (`avisos_email.conta_id` não tem conferência no banco de que a conta é da empresa).
-- A tela do desfazer explica `preco_zerado` e manda ajustar o preço no painel: o desfazer não cria R$ 0,00 fora de sob orçamento (D20). A tela não promete "ajuste e desfaça de novo": se a mudança mexeu no preço, depois do ajuste a resposta é `ja_alterado`.
-- O desfazer não confere papel: a rota usa `exigirConfigurador`, com teste. Quem desfaz por funcionário ou por conta de outra empresa é recusado pela rota, não pelo módulo.
+- **Um aviso por vez (D25).** Cada passo é uma transação curta: a reserva (`FOR UPDATE OF avisos_email SKIP LOCKED`, que pula aviso travado por outra sessão), o envio fora de transação e o registro do resultado. Teto de 50 envios por chamada.
+- **Vencido (D26).** `estado = 'pendente' AND (tentativas = 0 OR proxima_em <= agora)`, pela ordem `proxima_em, id`. A 1ª tentativa não depende do relógio do processo: a linha nasce com o relógio do banco.
+- **Registro só vale para a tentativa atual (D24).** O resultado grava com `WHERE id = … AND estado = 'pendente' AND tentativas = n`. Um resultado atrasado não sobrescreve o mais novo; quando não bate, a linha fica como está e o log registra `registro_descartado`.
+- **Prazo de 60 s por envio.** Passou disso, conta como falha `prazo`; o resultado que chegar depois é descartado. A chamada da empresa termina ali (D37): os outros avisos dela ficam para a próxima passada, e a rodada segue para a empresa seguinte.
+- **Transporte SMTP (D35).** `src/email/smtp.ts` põe `connectionTimeout` 20 s, `greetingTimeout` 15 s e `socketTimeout` 90 s, com a URL na mesma opção (o padrão do nodemailer é 2 min e 10 min). Conectar e receber a saudação acontecem antes de a mensagem sair, então desistir ali não gera cópia. O `socketTimeout` corre também depois da entrega, à espera do "aceito": por isso fica acima dos 60 s do aviso e só fecha conexão morta. Vale também para os e-mails de senha.
+- **Esperas.** Depois da falha das tentativas 1 a 6, a linha volta a `pendente` com `proxima_em` pela espera (5, 15, 60, 180, 360 e 720 min). A 7ª falha termina em `falhou`.
+- **Códigos de `erro`** (`CodigoDeFalhaDeEnvio` e `CodigoDeEncerramento` em `src/dominio/avisos.ts`):
+
+| `erro` | Quando | Estado final |
+| --- | --- | --- |
+| `falha_envio` | o envio falhou | `pendente` com espera; `falhou` na 7ª |
+| `prazo` | o envio passou de 60 s | igual ao anterior |
+| `empresa_inativa` | a empresa está desativada (D22) | `falhou`, sem tentativa |
+| `sem_resposta` | a 7ª tentativa foi reservada e o resultado nunca chegou (D23); vale na visita seguinte | `falhou` |
+| `destinatario_inativo` | o dono não é mais dono ativo da empresa, ou não tem e-mail | `falhou`, sem tentativa |
+| `mudanca_invalida` | a mudança não existe mais ou os itens não leem | `falhou`, sem tentativa |
+
+- **Empresa desativada.** Nenhum e-mail sai. `app.empresas_para_avisos()` não filtra `ativo`; a conferência é de `reservarProximo`, dentro de `comEmpresa` (termina `falhou`, `empresa_inativa`, D22).
+- **Endereço.** Sai só de `app.donos_da_empresa()`, nunca de `avisos_email.conta_id` direto (o banco não confere que a conta é da empresa).
+- **Log.** Só ids, códigos e contagens (`empresaId`, `avisoId`, `mudancaId`, `tentativa`, `codigo`). Nunca endereço, nome, assunto, linha da mudança nem mensagem de erro do servidor de e-mail.
+- **Desfazer.** A tela explica `preco_zerado` e manda ajustar o preço no painel: o desfazer não cria R$ 0,00 fora de sob orçamento (D20). A tela não promete "ajuste e desfaça de novo": se a mudança mexeu no preço, depois do ajuste a resposta é `ja_alterado`. A rota usa `exigirConfigurador`, com teste: funcionário e conta de outra empresa são recusados pela rota, não pelo módulo.
 
 ### Para a PR C
 
@@ -893,7 +917,7 @@ Limite conhecido: duas trocas de nome cruzadas na mesma mudança (A vira B e B v
 
 ### Para testes
 
-Arquivos novos: `test/mudancas-banco.test.ts` (MP-B: catálogo, privilégios, gatilhos, CHECKs), `test/mudancas-dominio.test.ts` (MP-D, puro), `test/mudancas-config.test.ts` (MP-A, MP-U, MP-L), `test/mudancas-acao.test.ts` (MP-E, MP-K), `test/mudancas-fronteira.test.ts` (MP-F, estático e pelas listas do banco), `test/modo-dono-porcentagem.test.ts` (MP-P) e `test/modo-dono-valor.test.ts` (MP-V, acréscimos). A ação de origem nos testes de dados é gravada direto em `acoes_dono`, no formato que `prepararMudanca` grava.
+Arquivos novos: `test/mudancas-banco.test.ts` (MP-B: catálogo, privilégios, gatilhos, CHECKs), `test/mudancas-dominio.test.ts` (MP-D, puro), `test/mudancas-config.test.ts` (MP-A, MP-U, MP-L), `test/mudancas-acao.test.ts` (MP-E, MP-K), `test/mudancas-fronteira.test.ts` (MP-F, estático e pelas listas do banco), `test/modo-dono-porcentagem.test.ts` (MP-P) e `test/modo-dono-valor.test.ts` (MP-V, acréscimos). A ação de origem nos testes de dados é gravada direto em `acoes_dono`, no formato que `prepararMudanca` grava. Da PR B: `test/avisos-email.test.ts` (AV, fila e envio no banco real, com enviador de teste; AV-22a, AV-22c, AV-22d e AV-25 a AV-30 na rodada 2), `test/avisos-fronteira.test.ts` (AV-F, estático), `test/mudancas-web.test.ts` (AV-W e HW, rotas e cursor; AV-W4 e HW-25/HW-26 na rodada 2), `test/email.test.ts` (EM, acréscimos; EM-6 o transporte e EM-7 U+2028/U+2029) e o auxiliar `test/ajudantes/mudancas.ts`.
 
 ### Reversão
 

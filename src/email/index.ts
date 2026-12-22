@@ -6,7 +6,7 @@ import { EnviadorSmtp } from "./smtp.ts";
 
 export type { EnviadorEmail, MensagemEmail } from "./enviador.ts";
 export { EnviadorFalso } from "./falso.ts";
-export { modeloConvite, modeloRedefinicao } from "./modelos.ts";
+export { modeloConvite, modeloMudancaDeDinheiro, modeloRedefinicao } from "./modelos.ts";
 
 /** Escolhe o enviador conforme MODO_EMAIL. */
 export function criarEnviador(config: ConfigPainel): EnviadorEmail {

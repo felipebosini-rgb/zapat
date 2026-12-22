@@ -46,10 +46,16 @@ const app = await criarServidor({
 logDoServidor = app.log;
 
 async function encerrar(): Promise<void> {
+  // O laço dos avisos para já (nenhuma reserva nova), o servidor deixa de aceitar pedidos
+  // e só então se espera o envio em curso (um envio termina ou expira no prazo de 60 s).
+  const parada = app.painel.avisos.parar();
   await app.close();
+  await parada;
   process.exit(0);
 }
 process.on("SIGINT", () => void encerrar());
 process.on("SIGTERM", () => void encerrar());
 
 await app.listen({ host: config.host, port: config.porta });
+// O laço dos avisos de e-mail só sobe aqui: o servidor de teste (criarServidor) não inicia (D28).
+app.painel.avisos.iniciar();

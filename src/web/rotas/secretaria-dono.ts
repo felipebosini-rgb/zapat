@@ -12,6 +12,7 @@ import { lerConfigSecretaria } from "../../db/secretaria-config.ts";
 import { MENSAGEM_DONO_TEXTO_MAX } from "../../dominio/modo-dono.ts";
 import type { MotivoSubida } from "../../dominio/secretaria.ts";
 import { textoDoCorpo } from "../corpo.ts";
+import { depoisDeResponder } from "../depois-da-resposta.ts";
 import { avisoErro, avisoOk, botao, campoAreaTexto, formulario } from "../formularios.ts";
 import { empresaDaConfiguracao, exigirConfigurador, sessaoDaRequisicao } from "../guardas.ts";
 import { type HtmlSeguro, html } from "../html.ts";
@@ -116,7 +117,7 @@ ${botao("Enviar")}`,
 })}
 </section>
 ${custo === null || conversa === null ? "" : blocoDeCusto(conversa, custo, fuso)}
-<p class="pn-links"><a href="/painel/secretaria">Configurar a secretária</a><a href="/painel/secretaria/testar">Testar a secretária</a></p>`,
+<p class="pn-links"><a href="/painel/secretaria">Configurar a secretária</a><a href="/painel/secretaria/testar">Testar a secretária</a><a href="/painel/secretaria/historico">Histórico de mudanças</a></p>`,
     });
   }
 
@@ -201,6 +202,10 @@ ${custo === null || conversa === null ? "" : blocoDeCusto(conversa, custo, fuso)
 
     switch (r.situacao) {
       case "respondida":
+        // D27: a rota não sabe se o turno gravou mudança; sem aviso vencido, a tarefa custa uma consulta.
+        depoisDeResponder(req, reply, async () => {
+          await req.server.painel.avisos.enviarDaEmpresa(empresaId);
+        });
         return reply.redirect(URL_DONO, 303);
       case "na_fila":
         return reply.redirect(`${URL_DONO}?msg=respondendo`, 303);

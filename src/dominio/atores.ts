@@ -24,3 +24,12 @@ export const ATOR_LINK_PUBLICO: ContaId = parseContaId("00000000-0000-4000-8000-
  * não o canal). Nunca configura a si mesma (trigger `secretaria_config_ator`).
  */
 export const ATOR_SECRETARIA: ContaId = parseContaId("00000000-0000-4000-8000-000000000002");
+
+/**
+ * "O aviso de mudança": quem atualiza a fila `avisos_email` (reserva do envio e resultado). Não é
+ * conta e o banco não o conhece: nenhuma migração cita o literal, e `app.exigir_ator` só exige que
+ * exista um ator. Por isso a fronteira é o teste estático `test/avisos-fronteira.test.ts` (AV-F):
+ * o literal e `ATOR_AVISOS` só aparecem aqui e em `src/db/avisos-email.ts`. Veja docs/banco.md,
+ * "Atores de sistema". (Fatia 2.1c-1, PR B, D21.)
+ */
+export const ATOR_AVISOS: ContaId = parseContaId("00000000-0000-4000-8000-000000000003");
