@@ -856,7 +856,7 @@ Efeito no painel: uma mudança de horário aberta segura `FOR SHARE` da empresa 
 
 Só os campos do item: cada chave de `antes` é comparada com o valor lido da linha travada (valores, nunca texto de JSON). Se qualquer item diverge: `ROLLBACK TO SAVEPOINT` e `ja_alterado`, sem gravar nada (nem as linhas padrão de regras e de secretária).
 
-Preço zero (D15 em `aplicar` e D20 no desfazer, uma função só, `deixaPrecoZero`): depois da conferência, se o item mexe em `precoCentavos` ou `tipoPreco` e o resultado (o item sobre a linha do banco) seria preço 0 com forma diferente de `sob_orcamento`, a recusa é `dado_invalido` em `aplicar` e `preco_zerado` no desfazer; nada é gravado. Divergência tem precedência (`ja_alterado`). Um item que não mexe em preço nem em forma passa, mesmo com preço 0 no banco. O desfazer volta a 0 só quando a forma que volta é `sob_orcamento`. Serviço criado: não pode existir o `id` (`ja_alterado`) nem outro serviço com o mesmo `lower(nome)`, ativo ou não (`nome_repetido`). Corrida de nome: `23505` em `servicos_empresa_nome_idx` vira `nome_repetido`; `23503` no vínculo da equipe vira `nao_encontrado`. Só `code` e `constraint` do erro são lidos; nunca `.message`.
+Preço zero (D15 em `aplicar` e D20 no desfazer, uma função só, `deixaPrecoZero`): depois da conferência, se o item mexe em `precoCentavos` ou `tipoPreco` e o resultado (o item sobre a linha do banco) seria preço 0 com forma diferente de `sob_orcamento`, a recusa é `dado_invalido` em `aplicar` e `preco_zerado` no desfazer; nada é gravado. Divergência tem precedência (`ja_alterado`). Um item que não mexe em preço nem em forma passa, mesmo com preço 0 no banco. O desfazer volta a 0 só quando a forma final é `sob_orcamento`. Serviço criado: não pode existir o `id` (`ja_alterado`) nem outro serviço com o mesmo `lower(nome)`, ativo ou não (`nome_repetido`). Corrida de nome: `23505` em `servicos_empresa_nome_idx` vira `nome_repetido`; `23503` no vínculo da equipe vira `nao_encontrado`. Só `code` e `constraint` do erro são lidos; nunca `.message`.
 
 Limite conhecido: duas trocas de nome cruzadas na mesma mudança (A vira B e B vira A) batem no índice único e voltam `nome_repetido`.
 
@@ -867,7 +867,7 @@ Limite conhecido: duas trocas de nome cruzadas na mesma mudança (A vira B e B v
 - Serviço criado é desativado (`ativo = false`), nunca apagado, e o vínculo com a equipe fica; a equipe não é comparada nem desfeita. Se o serviço foi editado no painel, as edições ficam (ruling D4).
 - Desfazer não grava aviso de e-mail. Todos os itens voltam ou nenhum.
 - O desfazer nunca deixa serviço a R$ 0,00 fora de sob orçamento (D20, substitui o P1 da rodada 3, que só olhava o item com `tipoPreco`). Depois da conferência, para cada serviço cujo item mexe em `precoCentavos` ou `tipoPreco`, o preço e a forma finais são calculados sobre a linha do banco. Preço 0 com forma diferente de `sob_orcamento` (fixa ou a partir de) recusa com `preco_zerado`; nada é gravado, nem os outros itens da lista. `lerItens` não muda: o histórico lê o zero. Caso que o painel causa: a mudança põe R$ 60,00 numa forma sob orçamento, o painel troca a forma para fixo, e o desfazer, que voltaria o preço a 0, é recusado (MP-U14).
-- Custo aceito (D20): um serviço que era a R$ 0,00 numa forma fixa ou a partir de não volta pelo desfazer, mesmo quando o item só mexe na forma. O desfazer não sabe se o zero já existia antes da mudança (o item guarda só o que a mudança alterou). Quem desfaz vê `preco_zerado`, ajusta o preço no painel, e o desfazer passa depois disso (MP-U14).
+- Custo aceito (D20): um serviço que era a R$ 0,00 numa forma fixa ou a partir de não volta pelo desfazer, mesmo quando o item só mexe na forma. O desfazer não sabe se o zero já existia antes da mudança (o item guarda só o que a mudança alterou). Quem desfaz vê `preco_zerado` e acerta no painel. Se o item só mexe na forma, o desfazer passa depois desse ajuste (MP-U14); se o item traz preço, o ajuste vira divergência e a resposta passa a ser `ja_alterado`.
 
 ### "Sim" e estado final na mesma transação
 
@@ -884,7 +884,7 @@ Limite conhecido: duas trocas de nome cruzadas na mesma mudança (A vira B e B v
 ### Para a PR B
 
 - O envio de e-mail lê o endereço só por `app.donos_da_empresa()`, nunca por `avisos_email.conta_id` direto (`avisos_email.conta_id` não tem conferência no banco de que a conta é da empresa).
-- A tela do desfazer explica `preco_zerado` e manda ajustar o preço no painel: o desfazer não cria R$ 0,00 fora de sob orçamento (D20).
+- A tela do desfazer explica `preco_zerado` e manda ajustar o preço no painel: o desfazer não cria R$ 0,00 fora de sob orçamento (D20). A tela não promete "ajuste e desfaça de novo": se a mudança mexeu no preço, depois do ajuste a resposta é `ja_alterado`.
 - O desfazer não confere papel: a rota usa `exigirConfigurador`, com teste. Quem desfaz por funcionário ou por conta de outra empresa é recusado pela rota, não pelo módulo.
 
 ### Para a PR C
