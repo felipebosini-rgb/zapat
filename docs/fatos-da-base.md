@@ -16,7 +16,7 @@ Armadilhas já medidas neste repositório, com origem e data. Só entra o que fo
 - **Na 2.1c-1, `pnpm test` levou de 13 a 17 minutos neste ambiente** (784 e 1.004 s, 154 arquivos, 4.479 testes). Um comando em primeiro plano para em 10 minutos: rode em segundo plano com a saída num arquivo. Origem: fatia 2.1c-1 PR A, 21/12/2026.
 - **Na CI, a suíte leva de 8 a 15 minutos conforme a máquina do GitHub.** Com o limite de 15 minutos, uma rodada foi cortada sem nenhum teste falhar; o limite passou a 25 (`timeout-minutes` em `.github/workflows/ci.yml`, ok do Felipe em 22/12/2026). Origem: PR 31, 22/12/2026.
 - **`vitest` 5.1.2 não aceita `--reporter=basic`, e `console.log` dentro do teste não aparece na saída.** Para medir algo, grave num arquivo em `/tmp`. Origem: fatia 2.1c-1 PR A, 21/12/2026.
-- **A suíte inteira cabe em 5 a 7 minutos em três partes**, com `vitest run --shard=n/3` e um PostgreSQL próprio para cada parte (três containers, portas diferentes, `DATABASE_URL_*_TESTE` de cada um). No mesmo banco, duas execuções juntas se apagam. Origem: fatia 2.1c-1 PR B, 22/12/2026.
+- **A suíte inteira leva de 5 a 11 minutos em três partes**, com `vitest run --shard=n/3` e um PostgreSQL próprio para cada parte (três containers, portas diferentes, `DATABASE_URL_*_TESTE` de cada um). No mesmo banco, duas execuções juntas se apagam. Origem: fatia 2.1c-1 PR B, 22/12/2026.
 - **Teste com "hoje + N dias" quebra na virada do mês:** `semearContaAvulsa` vence em hoje + 10 por padrão, e no fim do mês a conta sai do balanço do mês. Prenda a data ao mês. Lançamento com data futura é recusado, então nos dias 1 e 2 não há três datas passadas no mês corrente. Origem: fatia 2.1c-1 PR B, 22/12/2026.
 - **`pnpm lint` termina com código 0 mesmo com avisos do Biome:** leia a saída, não só o código. Origem: fatia 2.1c-1 PR B, 22/12/2026.
 - **O índice pode esconder a falta de `ORDER BY`:** em `avisos_email` o índice parcial já entrega a ordem. Para testar a ordem, desligue `enable_indexscan` e `enable_bitmapscan` na transação. Origem: fatia 2.1c-1 PR B, 22/12/2026.
@@ -40,6 +40,7 @@ Armadilhas já medidas neste repositório, com origem e data. Só entra o que fo
 - **`zapat_owner` não cria banco.** Teste de migração sobre base com linhas roda numa transação no `zapat_teste`: desfaz o que a migração criou, semeia, executa o `migrate:up` do arquivo, confere e termina em `ROLLBACK`. Origem: fatia 2.1c-2 PR A, 22/12/2026.
 - **`a.ator` dos testes não é dono de empresa nenhuma:** nome de autor sai "Axiordos". Origem: fatia 2.1c-2 PR A, 22/12/2026.
 - **Empresa de teste nova nasce desligada** (`ligada = false`): teste no canal `whatsapp` precisa de `ligarSecretaria` (`test/ajudantes/ligar.ts`). `montarMundoDoLaco` não liga. Origem: fatia 2.1c-2 PR A, 22/12/2026.
+- **Erro dentro de ferramenta de agenda não derruba o turno:** `executarFerramenta` o devolve ao modelo como resultado de erro. Para simular queda com ferramenta em aberto, falhe em `anexarHistorico` com papel `user`. Origem: fatia 2.1c-2 PR A, 22/12/2026.
 
 ## Modelo e ferramentas
 

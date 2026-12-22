@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import type { SecretariaConversas } from "../src/db/secretaria-conversas.ts";
 import { TEXTO_NAO_RESPONDIDA_DESLIGADA } from "../src/secretaria/laco.ts";
 import {
   type Ambiente,
@@ -456,6 +457,223 @@ describe("R20: desligada ou sem o mínimo no WhatsApp", () => {
     const ultimo = JSON.stringify(w.modelo.pedidos[1]?.mensagens.at(-1)?.blocos ?? []);
     expect(ultimo).toContain("nova");
     expect(ultimo).not.toContain("primeira");
+  });
+
+  it("erro antes da chamada ao modelo, desligar, ligar, mensagem nova: o pedido inteiro leva a antiga, o texto neutro e a nova", async () => {
+    let consultas = 0;
+    const w = await montar(() => [texto("Resposta nova")], {
+      // Consultas numa mensagem: (1) na entrada, (2) no começo do turno, (3) antes do pedido ao modelo.
+      situacao: async (empresa) => {
+        consultas += 1;
+        if (consultas === 3) {
+          throw new Error("banco indisponível");
+        }
+        return ligacaoDe(a).lerSituacao(empresa);
+      },
+    });
+    await expect(dizerNoWa(w, "antiga")).rejects.toThrow("banco indisponível");
+    expect(w.modelo.pedidos).toHaveLength(0);
+    expect(await pendentesDoCliente(w)).toBe(1);
+    await desligar(w);
+    await ligarSecretaria(a, w.m.empresa);
+    expect(await dizerNoWa(w, "nova")).toMatchObject({
+      situacao: "respondida",
+      respostas: ["Resposta nova"],
+    });
+    const pedido = w.modelo.pedidos[0];
+    expect(pedido?.mensagens.map((x) => x.papel)).toEqual(["user", "assistant", "user"]);
+    expect(pedido?.mensagens[1]?.blocos).toEqual([
+      { type: "text", text: TEXTO_NAO_RESPONDIDA_DESLIGADA },
+    ]);
+    expect(JSON.stringify(pedido?.mensagens[0])).toContain("antiga");
+    expect(JSON.stringify(pedido?.mensagens[2])).toContain("nova");
+    expect(JSON.stringify(pedido?.mensagens[2])).not.toContain("antiga");
+  });
+
+  it("erro com ferramenta em aberto, desligar, ligar, mensagem nova: tool_use, tool_result interrompido, texto neutro e a nova", async () => {
+    let falhar = false;
+    const w = await montar(
+      (m) => [
+        () => {
+          falhar = true;
+          return ferramenta("propor_agendamento", proporEm(m, AMANHA(), "10:00"));
+        },
+        texto("Resposta nova"),
+      ],
+      {
+        situacao: async (empresa) => {
+          if (falhar) {
+            throw new Error("banco indisponível");
+          }
+          return ligacaoDe(a).lerSituacao(empresa);
+        },
+      },
+    );
+    await expect(dizerNoWa(w, "antiga")).rejects.toThrow("banco indisponível");
+    falhar = false;
+    await desligar(w);
+    await ligarSecretaria(a, w.m.empresa);
+    await dizerNoWa(w, "nova");
+    const pedido = w.modelo.pedidos[1];
+    expect(pedido?.mensagens.map((x) => x.papel)).toEqual([
+      "user",
+      "assistant",
+      "user",
+      "assistant",
+      "user",
+    ]);
+    expect(JSON.stringify(pedido?.mensagens[1])).toContain('"tool_use"');
+    expect(pedido?.mensagens[2]?.blocos).toEqual([
+      {
+        type: "tool_result",
+        tool_use_id: expect.any(String),
+        content: '{"erro":"interrompido"}',
+        is_error: true,
+      },
+    ]);
+    expect(pedido?.mensagens[3]?.blocos).toEqual([
+      { type: "text", text: TEXTO_NAO_RESPONDIDA_DESLIGADA },
+    ]);
+    expect(JSON.stringify(pedido?.mensagens[4])).toContain("nova");
+    expect(JSON.stringify(pedido?.mensagens[4])).not.toContain("tool_result");
+  });
+
+  it("erro no turno sem desligar, e mensagem nova: nenhum texto neutro no pedido seguinte; as pendentes seguem juntas", async () => {
+    let falhar = false;
+    const w = await montar(
+      (m) => [
+        () => {
+          falhar = true;
+          return ferramenta("propor_agendamento", proporEm(m, AMANHA(), "10:00"));
+        },
+        texto("Resposta nova"),
+      ],
+      {
+        situacao: async (empresa) => {
+          if (falhar) {
+            throw new Error("banco indisponível");
+          }
+          return ligacaoDe(a).lerSituacao(empresa);
+        },
+      },
+    );
+    const conversa = await conversaWa(w);
+    await expect(dizerNoWa(w, "primeira")).rejects.toThrow("banco indisponível");
+    falhar = false;
+    await s.conversas.gravarMensagemCliente(w.m.empresa, conversa, "segunda");
+    expect(await pendentesDoCliente(w)).toBe(2);
+    expect(await dizerNoWa(w, "terceira")).toMatchObject({ situacao: "respondida" });
+    expect(JSON.stringify(w.modelo.pedidos.map((p) => p.mensagens))).not.toContain(
+      TEXTO_NAO_RESPONDIDA_DESLIGADA,
+    );
+    const ultimo = JSON.stringify(w.modelo.pedidos[1]?.mensagens.at(-1));
+    expect(ultimo).toContain("primeira");
+    expect(ultimo).toContain("segunda");
+    expect(ultimo).toContain("terceira");
+    expect(await pendentesDoCliente(w)).toBe(0);
+  });
+
+  it("erro no turno com resposta anterior da secretária, sem desligar: nenhum texto neutro no pedido seguinte", async () => {
+    let falhar = false;
+    const w = await montar(
+      (m) => [
+        texto("Resposta 1"),
+        () => {
+          falhar = true;
+          return ferramenta("propor_agendamento", proporEm(m, AMANHA(), "10:00"));
+        },
+        texto("Resposta 3"),
+      ],
+      {
+        situacao: async (empresa) => {
+          if (falhar) {
+            throw new Error("banco indisponível");
+          }
+          return ligacaoDe(a).lerSituacao(empresa);
+        },
+      },
+    );
+    expect(await dizerNoWa(w, "primeira")).toMatchObject({ situacao: "respondida" });
+    await expect(dizerNoWa(w, "segunda")).rejects.toThrow("banco indisponível");
+    falhar = false;
+    expect(await dizerNoWa(w, "terceira")).toMatchObject({
+      situacao: "respondida",
+      respostas: ["Resposta 3"],
+    });
+    expect(JSON.stringify(w.modelo.pedidos.map((p) => p.mensagens))).not.toContain(
+      TEXTO_NAO_RESPONDIDA_DESLIGADA,
+    );
+  });
+
+  it("o mesmo erro com ferramenta em aberto no simulador: nenhum texto neutro no pedido seguinte", async () => {
+    let falhar = false;
+    const m = await mundoSecretaria(a);
+    // A ferramenta roda e o resultado não chega a ser gravado: o turno cai com a ferramenta em aberto.
+    const conversasComFalha: SecretariaConversas = {
+      ...s.conversas,
+      anexarHistorico: (vez, papel, blocos) => {
+        if (falhar && papel === "user") {
+          throw new Error("banco indisponível");
+        }
+        return s.conversas.anexarHistorico(vez, papel, blocos);
+      },
+    };
+    const w = await montarMundoDoLaco(
+      a,
+      { ...s, conversas: conversasComFalha },
+      [
+        () => {
+          falhar = true;
+          return ferramenta("propor_agendamento", proporEm(m, AMANHA(), "10:00"));
+        },
+        texto("Resposta nova"),
+      ],
+      { mundo: m },
+    );
+    await expect(w.enviar("antiga")).rejects.toThrow("banco indisponível");
+    falhar = false;
+    await w.enviar("nova");
+    expect(w.modelo.pedidos).toHaveLength(2);
+    expect(JSON.stringify(w.modelo.pedidos.map((p) => p.mensagens))).not.toContain(
+      TEXTO_NAO_RESPONDIDA_DESLIGADA,
+    );
+  });
+
+  it("simulador: mensagem anterior tirada da fila sem resposta não ganha texto neutro (a regra é só do WhatsApp)", async () => {
+    let falhar = false;
+    const m = await mundoSecretaria(a);
+    const conversasComFalha: SecretariaConversas = {
+      ...s.conversas,
+      anexarHistorico: (vez, papel, blocos) => {
+        if (falhar && papel === "user") {
+          throw new Error("banco indisponível");
+        }
+        return s.conversas.anexarHistorico(vez, papel, blocos);
+      },
+    };
+    const w = await montarMundoDoLaco(
+      a,
+      { ...s, conversas: conversasComFalha },
+      [
+        () => {
+          falhar = true;
+          return ferramenta("propor_agendamento", proporEm(m, AMANHA(), "10:00"));
+        },
+        texto("Resposta nova"),
+      ],
+      { mundo: m },
+    );
+    await expect(w.enviar("antiga")).rejects.toThrow("banco indisponível");
+    falhar = false;
+    // Simula o que `ligar` faz no WhatsApp: a mensagem sai da fila sem resposta.
+    await comoDonoAtor(a.dono, m.empresa, a.ator, (c) =>
+      c.query("UPDATE public.mensagens SET processada_em = now() WHERE autor = 'cliente'"),
+    );
+    await w.enviar("nova");
+    expect(w.modelo.pedidos).toHaveLength(2);
+    expect(JSON.stringify(w.modelo.pedidos[1]?.mensagens)).not.toContain(
+      TEXTO_NAO_RESPONDIDA_DESLIGADA,
+    );
   });
 
   it("leitura com erro em receber: lança e não abre conversa", async () => {

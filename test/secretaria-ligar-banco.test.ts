@@ -18,11 +18,13 @@ import {
 import { abrirApp, criarConta } from "./ajudantes/banco.ts";
 import { comEmpresaComGancho, forcarLigadaComoDono, ligacaoDe } from "./ajudantes/ligar.ts";
 import {
+  abrirConversa,
   contar,
   inserirConversaDireta,
   secretariaDe,
   telefoneReal,
   telefoneTeste,
+  vezDe,
 } from "./ajudantes/secretaria.ts";
 
 /**
@@ -487,6 +489,36 @@ describe("ligar, desligar e a situação (módulo de banco)", () => {
     await s.conversas.gravarMensagemCliente(empresa, ativa, "pendente");
     expect(await ligacaoDe(a).ligar(empresa, a.ator)).toEqual({ ok: true, primeira: false });
     expect(await pendentesPorConversa(empresa)).toEqual([ativa]);
+  });
+
+  it("responder uma mensagem, desligar e ligar de novo: ligar devolve ok e a resposta da secretária segue sem processada_em", async () => {
+    const empresa = await empresaCom();
+    const s = secretariaDe(a);
+    expect(await ligacaoDe(a).ligar(empresa, a.ator)).toEqual({ ok: true, primeira: true });
+    const conversa = await abrirConversa(s, empresa, {
+      canal: "whatsapp",
+      telefone: telefoneReal(1),
+    });
+    await s.conversas.gravarMensagemCliente(empresa, conversa.id, "oi");
+    await comoDonoAtor(a.dono, empresa, a.ator, (c) =>
+      c.query("UPDATE public.mensagens SET processada_em = now() WHERE autor = 'cliente'"),
+    );
+    await s.conversas.gravarMensagemSecretaria(
+      await vezDe(s, conversa),
+      "Olá, em que posso ajudar?",
+    );
+    await ligacaoDe(a).desligar(empresa, a.ator);
+    expect(await ligacaoDe(a).ligar(empresa, a.ator)).toEqual({ ok: true, primeira: false });
+    const linhas = await comoDonoAtor(a.dono, empresa, a.ator, async (c) => {
+      const { rows } = await c.query<{ autor: string; processada_em: Date | null }>(
+        "SELECT autor, processada_em FROM public.mensagens ORDER BY seq",
+      );
+      return rows;
+    });
+    expect(linhas.map((l) => [l.autor, l.processada_em !== null])).toEqual([
+      ["cliente", true],
+      ["secretaria", false],
+    ]);
   });
 
   it("corrida: o único serviço sai entre a leitura do mínimo e o UPDATE: minimo_incompleto com o mínimo certo, nada gravado", async () => {

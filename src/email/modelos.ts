@@ -172,7 +172,7 @@ export function modeloSecretariaLigada(d: DadosSecretariaLigada): MensagemEmail 
   const texto = [
     `Olá, ${nome}.`,
     "",
-    `${autorNome} ligou a sua secretária em ${d.quando}. Ela já pode responder os clientes.`,
+    `${autorNome} ligou a sua secretária em ${d.quando}. Ela responde os clientes no WhatsApp da empresa assim que ele estiver conectado.`,
     "",
     "Estes são os preços cadastrados:",
     ...linhas,
@@ -185,7 +185,7 @@ export function modeloSecretariaLigada(d: DadosSecretariaLigada): MensagemEmail 
     "Não foi você? Entre no painel e toque em Desligar.",
   ].join("\n");
   const corpo = html`<p>Olá, ${nome}.</p>
-<p>${autorNome} ligou a sua secretária em ${d.quando}. Ela já pode responder os clientes.</p>
+<p>${autorNome} ligou a sua secretária em ${d.quando}. Ela responde os clientes no WhatsApp da empresa assim que ele estiver conectado.</p>
 <p>Estes são os preços cadastrados:</p>
 <ul>
 ${linhas.map((l) => html`<li>${l}</li>`)}

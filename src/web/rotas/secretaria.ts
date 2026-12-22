@@ -207,8 +207,13 @@ ${botao("Salvar")}`,
       const ligacao = await lerDadosDoCartao(empresaId);
       const aviso = req.query.aviso;
       // "Ligada" só aparece como sucesso se a secretária de fato atende (ligada e com o mínimo).
+      // "Desligada" só aparece se ela de fato está desligada (recarregar depois de outra pessoa ligar).
       const ok = ehChaveSucesso(req.query.ok) ? req.query.ok : undefined;
-      const sucesso = ok === "ligada" && !ligacao.situacao.atende ? undefined : ok;
+      const sucesso =
+        (ok === "ligada" && !ligacao.situacao.atende) ||
+        (ok === "desligada" && ligacao.situacao.ligada)
+          ? undefined
+          : ok;
       return paginaConfiguracao(req, reply, {
         ...(sucesso === undefined ? {} : { sucesso }),
         ...(typeof aviso === "string" && Object.hasOwn(MENSAGENS_DA_URL, aviso)

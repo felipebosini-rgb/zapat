@@ -498,6 +498,28 @@ describe("cartão da configuração: o conteúdo de cada situação", () => {
     expect((await obter(s, "/painel/secretaria?ok=ligada")).body).not.toContain(TEXTO_OK_DESLIGADA);
   });
 
+  it("?ok=ligada com a secretária ligada mas parada (serviço desativado) não mostra 'Secretária ligada.'", async () => {
+    const s = await darNomePeloPainel();
+    await postarLogado(s, "/painel/secretaria/ligar", {});
+    expect((await situacaoDe(empA)).atende).toBe(true);
+    await comoDonoAtor(w.db.dono, empA, w.db.ator, (c) =>
+      c.query("UPDATE public.servicos SET ativo = false WHERE empresa_id = $1", [empA]),
+    );
+    const parada = await situacaoDe(empA);
+    expect(parada.ligada).toBe(true);
+    expect(parada.atende).toBe(false);
+    const r = await obter(s, "/painel/secretaria?ok=ligada");
+    expect(r.body).not.toContain(TEXTO_OK_LIGADA);
+  });
+
+  it("?ok=desligada com a secretária ligada não mostra 'Secretária desligada.'", async () => {
+    const s = await darNomePeloPainel();
+    await postarLogado(s, "/painel/secretaria/ligar", {});
+    expect((await situacaoDe(empA)).ligada).toBe(true);
+    const r = await obter(s, "/painel/secretaria?ok=desligada");
+    expect(r.body).not.toContain(TEXTO_OK_DESLIGADA);
+  });
+
   it("a volta de ligar com a secretária ainda incompleta mostra o aviso de incompleta", async () => {
     const s = await entrarComo(w, EMAIL_DONO_A);
     const r = await obter(s, "/painel/secretaria?aviso=incompleta");

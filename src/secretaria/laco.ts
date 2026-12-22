@@ -471,7 +471,7 @@ export function criarLaco(o: OpcoesLaco): Secretaria {
     await fecharAvisoPendente(TEXTO_RESPOSTA_NAO_ENVIADA);
 
     const ultima = mensagens.at(-1);
-    const reparos: BlocoOpaco[] =
+    let reparos: BlocoOpaco[] =
       ultima?.papel === "assistant"
         ? usosDeFerramenta(ultima.blocos)
             .filter((b) => typeof b.id === "string")
@@ -482,6 +482,23 @@ export function criarLaco(o: OpcoesLaco): Secretaria {
               is_error: true,
             }))
         : [];
+    // R20 (só canal whatsapp): se o turno anterior caiu por erro e a secretária foi desligada e ligada
+    // antes desta vez, `ligar` tirou da fila a mensagem do cliente que ficou no histórico sem resposta.
+    // Ela não pode parecer pendente ao lado da nova: fecha com o texto neutro, como o caminho do turno
+    // parado. Se a anterior à pendente não é do cliente, nada muda.
+    if (conversa.canal === "whatsapp" && (ultima?.papel === "user" || reparos.length > 0)) {
+      const primeira = Math.min(...seqsPendentes);
+      const anterior = (await conversas.transcricao(empresaId, conversaId))
+        .filter((m) => m.seq < primeira)
+        .at(-1);
+      if (anterior?.autor === "cliente") {
+        if (reparos.length > 0) {
+          await anexar("user", reparos);
+        }
+        await anexar("assistant", [{ type: "text", text: TEXTO_NAO_RESPONDIDA_DESLIGADA }]);
+        reparos = [];
+      }
+    }
 
     // Orçamentos ligados: o vencimento é gravado de forma preguiçosa (melhor esforço; só tipo no log)
     // e o modelo fica sabendo, em blocos próprios do sistema, das fotos e do que o dono decidiu.

@@ -416,6 +416,17 @@ describe("e-mail no banco e no envio", () => {
     expect(texto).not.toContain("preços que ela usa");
   });
 
+  it("o texto e o HTML dizem que ela responde no WhatsApp quando estiver conectado, e não que já pode responder", () => {
+    const m = modeloSecretariaLigada(dadosDoModelo());
+    const frase =
+      "Ela responde os clientes no WhatsApp da empresa assim que ele estiver conectado.";
+    for (const corpo of [m.texto, m.html ?? ""]) {
+      expect(corpo).toContain(frase);
+      expect(corpo).toContain("Estes são os preços cadastrados");
+      expect(corpo).not.toContain("já pode responder");
+    }
+  });
+
   it("o estado do e-mail da ligação não lê os avisos de mudança de preço", async () => {
     const w = await mundoDono(a);
     await darNome(w.empresa);
