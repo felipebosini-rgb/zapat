@@ -1100,15 +1100,15 @@ describe("OA5. dinheiro em centavos inteiros (R13)", () => {
     expect((await orcamentoDoBanco(a, c.empresa, id)).valor_centavos).toBe(100_000_000);
   });
 
-  it("R$ 1.000.000,00 com 100 % de desconto: inteiro de 64 bits, valor 0, sem estouro", async () => {
+  it("R$ 1.000.000,00 com 99 % de desconto: inteiro de 64 bits, valor 1.000.000, sem estouro", async () => {
     const c = await cena();
     await definirRegras(a, c.empresa, { desconto: 100, limite: null });
     const gigante = await semearServicoOrc(a, c.empresa, {
       nome: "Gigante",
       precoCentavos: 100_000_000,
     });
-    const id = await descontoDireto(c, { servico: gigante, preco: 100_000_000, pct: 100 });
-    expect((await orcamentoDoBanco(a, c.empresa, id)).valor_centavos).toBe(0);
+    const id = await descontoDireto(c, { servico: gigante, preco: 100_000_000, pct: 99 });
+    expect((await orcamentoDoBanco(a, c.empresa, id)).valor_centavos).toBe(1_000_000);
     const id2 = await descontoDireto(c, {
       servico: gigante,
       preco: 100_000_000,
@@ -1117,6 +1117,41 @@ describe("OA5. dinheiro em centavos inteiros (R13)", () => {
     }).catch(() => "");
     // Um segundo desconto valendo para o mesmo cliente e serviço bate no índice único.
     expect(id2).toBe("");
+  });
+
+  // Fatia 2.1c-1 (MP-Z3): o desconto de 100 % pela regra que zera o preço não é gravado pelo banco.
+  it("MP-Z3 o INSERT direto com valor 0 pela regra é recusado (orcamentos_valor_valido_regra_positivo)", async () => {
+    const c = await cena();
+    await definirRegras(a, c.empresa, { desconto: 100, limite: null });
+    const gigante = await semearServicoOrc(a, c.empresa, {
+      nome: "Gigante",
+      precoCentavos: 100_000_000,
+    });
+    const erro = await erroDe(
+      descontoDireto(c, { servico: gigante, preco: 100_000_000, pct: 100 }),
+    );
+    expect(erro).toMatchObject({
+      code: "23514",
+      constraint: "orcamentos_valor_valido_regra_positivo",
+    });
+  });
+
+  it("MP-Z3 valor 1 pela regra (preço 1, 99 %) passa", async () => {
+    const c = await cena();
+    await definirRegras(a, c.empresa, { desconto: 100, limite: null });
+    const um = await semearServicoOrc(a, c.empresa, { nome: "Um centavo", precoCentavos: 1 });
+    const id = await descontoDireto(c, { servico: um, preco: 1, pct: 99 });
+    expect((await orcamentoDoBanco(a, c.empresa, id)).valor_centavos).toBe(1);
+  });
+
+  it("MP-Z3 aprovar com valor 0 (aprovado_por preenchido) é recusado pelo CHECK antigo", async () => {
+    const c = await cena();
+    const zero = await semearPedido(a, c.empresa, c.conv, { servicoId: c.mechas });
+    const erro = await erroDe(aprovarComoDono(a, c.empresa, zero, c.conta, { valor: 0 }));
+    expect(erro).toMatchObject({
+      code: "23514",
+      constraint: "orcamentos_valor_valido_aprovado_positivo",
+    });
   });
 
   it("49,99 com 7 %: o piso dá 4650, e valor 4649 ou 4651 é recusado", async () => {

@@ -274,3 +274,34 @@ describe("OA24: textos fixos ao cliente", () => {
     expect(rotuloDoPreco("sob_orcamento", 123_400)).toBeNull();
   });
 });
+
+/** Fatia 2.1c-1 (MP-Z1): desconto que zera o preço vai sempre ao dono (decisão 7, R18). */
+describe("MP-Z1 desconto que zera o preço precisa do dono (fatia 2.1c-1)", () => {
+  it.each([
+    // [preço, percentual, máximo, limite, valor esperado, precisa do dono]
+    [5000, 100, 100, null, 0, true],
+    [0, 10, 100, null, 0, true],
+    [100_000_000, 100, 100, null, 0, true],
+    [100, 100, 100, null, 0, true],
+    [199, 100, 100, null, 0, true],
+    [5000, 100, 10, null, 0, true],
+    [5000, 10, 100, null, 4500, false],
+    [1, 99, 100, null, 1, false],
+    [50, 99, 100, null, 1, false],
+    [4999, 7, 100, null, 4650, false],
+    [100_000_000, 99, 100, null, 1_000_000, false],
+    [5000, 10, 10, 4000, 4500, true],
+  ])(
+    "preço %s, desconto %s, máximo %s, limite %s: dono (valor esperado na linha)",
+    (preco, pct, maximo, limite, valor, dono) => {
+      const conta = contaDoDesconto(preco, pct);
+      expect(conta.valorCentavos).toBe(valor);
+      expect(descontoPrecisaDoDono(pct, conta.valorCentavos, maximo, limite)).toBe(dono);
+    },
+  );
+
+  it("direto: 10 % com valor 0 precisa do dono; com valor 1 não (mesmo sem limite)", () => {
+    expect(descontoPrecisaDoDono(10, 0, 100, null)).toBe(true);
+    expect(descontoPrecisaDoDono(10, 1, 100, null)).toBe(false);
+  });
+});

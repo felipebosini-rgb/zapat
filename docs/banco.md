@@ -688,7 +688,7 @@ Não reaproveita `precisa_do_dono` porque esse tipo tem o índice "um aberto por
 
 ### Travas (ordem e por quê)
 
-`7301` cliente, `7302` conversa (`mensagens:<conversa>`, `historico_modelo:<conversa>`: o `seq`), `7303` cota, **`7304` orçamentos do telefone** (`orc:<empresa>:<índice hex>`: o limite de 3 pedidos esperando o dono e a troca de desconto). Ordem do turno da secretária: linha da conversa (a vez, `FOR NO KEY UPDATE`), depois `7304`, depois as linhas de `orcamentos`. Aprovar, não orçar e cancelar pelo painel: linha do orçamento (`FOR UPDATE`) e só então `7302` (para o `seq` da mensagem ao cliente); nunca a linha da conversa nem a `7304`, e por isso não há ciclo. `proximoSeqNaTransacao` (em `secretaria-conversas.ts`) é a mesma conta e a mesma trava de sempre, exportada para o painel e para a mensagem com foto.
+`7301` cliente, `7302` conversa (`mensagens:<conversa>`, `historico_modelo:<conversa>`: o `seq`), `7303` cota, **`7304` orçamentos do telefone** (`orc:<empresa>:<índice hex>`: o limite de 3 pedidos esperando o dono e a troca de desconto) e **`7306` mudanças da empresa** (`mudancas:<empresa>`: só põe em fila as mudanças e os desfazer, sem travar linha; D14). Ordem do turno da secretária: linha da conversa (a vez, `FOR NO KEY UPDATE`), depois `7304`, depois as linhas de `orcamentos`. Aprovar, não orçar e cancelar pelo painel: linha do orçamento (`FOR UPDATE`) e só então `7302` (para o `seq` da mensagem ao cliente); nunca a linha da conversa nem a `7304`, e por isso não há ciclo. `proximoSeqNaTransacao` (em `secretaria-conversas.ts`) é a mesma conta e a mesma trava de sempre, exportada para o painel e para a mensagem com foto.
 
 ### Cifra
 
@@ -742,13 +742,15 @@ A conversa do dono mora em tabelas PRÓPRIAS (`conversas_dono`, `mensagens_dono`
 | `historico_dono` | `SELECT`, `INSERT` | blocos cifrados (até 256 KB); só cresce |
 | `chamadas_dono` | `SELECT`, `INSERT` | mesmas CHECK de `chamadas_modelo`, inclusive `custo_coerente` (R13) |
 | `referencias_dono` | `SELECT`, `INSERT` | códigos curtos (`P`, `S`, `A`, `B`, `O`, `C` e 1 a 999); a letra vem do tipo (CHECK); único por conversa e por alvo; sem chave estrangeira para o alvo (aponta para tabelas diferentes): a execução sempre RELÊ o alvo pela RLS |
-| `acoes_dono` | `SELECT`, `INSERT`, `UPDATE (estado, resultado, alvo_id, resolvida_em)` | o pedido esperando o "sim" (R17); `dados` e `resumo` cifrados e imutáveis até para o dono do banco; auditada |
+| `acoes_dono` | `SELECT`, `INSERT`, `UPDATE (estado, resultado, alvo_id, resolvida_em)` | o pedido esperando o "sim" (R17); `dados` e `resumo` cifrados e imutáveis até para o dono do banco; auditada; desde a 2.1c-1, aceita também os 7 tipos de mudança por mensagem |
 
 Nenhuma tem `DELETE` nem `TRUNCATE` para o app (R10). As sete recusam os atores de sistema (`...0001` link e `...0002` secretária) com `42501 ator_de_sistema_no_modo_dono` (`app.modo_dono_ator_pessoa`, mesmo molde de `financeiro_ator_pessoa`): o ator é sempre a conta da pessoa (o administrador atuando aparece como ele mesmo).
 
 ### Ações (`acoes_dono`, `app.acoes_dono_transicao`)
 
 `aberta` vai para `executando`, `descartada` ou `vencida`; `executando` vai para `confirmada`, `falhou` ou `interrompida`; estado final não muda (`acao_ja_resolvida`). `expira_em = criada_em + 15 minutos` (CHECK). `executando` depois do prazo, pelo relógio do banco, é `acao_vencida`; `vencida` antes do prazo é `acao_ainda_valida`. Uma ativa (`aberta` ou `executando`) por conversa (índice único parcial): preparar de novo descarta a aberta anterior na mesma transação; uma `executando` não se troca. `resultado` é código fechado (`ok` ou o motivo da recusa), só no fim; `alvo_id` só na `confirmada`. `seq_resumo` é o `seq` REAL da mensagem do resumo: `preparar*` grava, na mesma transação da ação e sob a trava `mensagens_dono:<conversa>`, a mensagem da secretária com o texto do resumo, então uma mensagem do dono gravada em paralelo nunca o ocupa (o laço do PR B não grava o resumo de novo). Como a mensagem é da secretária, `preparar*` recebe a vez do turno (`VezDono`) e confere o `turno_id` e os 3 minutos na própria transação (`vez_perdida` sem a vez; nada é gravado). Uma ação nasce `aberta`: o gatilho `acoes_dono_2_nova` recusa INSERT já com outro estado, resultado, alvo ou `resolvida_em` (`acao_nova_invalida`, 23514) e força `criada_em` e `expira_em` para `now()` e `now() + 15 minutos`, ignorando o que o app mandou (o CHECK fica como segunda barreira). Preparar junto com o "sim" (a ação vira `executando` depois da conferência) esbarra no índice de uma ativa e volta como `acao_em_execucao`, sem gravar nada.
+
+Tipos (CHECK `acoes_dono_tipo_valido`): os 8 de antes e os 7 de mudança por mensagem (`mudar_preco`, `criar_servico`, `mudar_servico`, `mudar_horario`, `mudar_desconto`, `mudar_informacao`, `mudar_atendimento`). Limites: `dados` até 20.000 caracteres de JSON (CHECK de 80.033 bytes cifrados) e `resumo` até 4.000 caracteres e 12.000 bytes (CHECK de 12.033 bytes), para todos os tipos. Para os 7 de mudança, `executarAcao` leva a mudança e o estado final na mesma transação (ver a seção Mudar por mensagem).
 
 O módulo (`src/db/modo-dono-acoes.ts`) tem três partes: consultas (agenda, horários livres, serviços e equipe, pendências, resumo do dia; nunca devolvem telefone de cliente); `preparar*` (resolvem os códigos da conversa, releem os alvos, conferem as regras sem gravar e escrevem o resumo com dados do BANCO, nunca do modelo; a aprovação leva o texto exato de `textoValorAprovado`); e `executarAcao` (consome o "sim" uma vez, chama a função do painel com a conta como ator e grava `confirmada` ou `falhou`); o texto de sucesso de aprovar e recusar orçamento só diz "enviado" ou "avisado" quando o painel entregou a mensagem (`entregue`); com a conversa do cliente já encerrada a ação fica `confirmada` e o texto manda avisar o cliente por outro caminho, e o resumo diz "se a conversa do cliente ainda estiver aberta, ele vai receber". `acaoDaConversa` devolve `resumo` nulo quando o resumo não decifra, para o laço poder descartar ou vencer a ação. A fronteira R19: só ele importa a agenda interna, a configuração e os orçamentos do painel; nenhum módulo do Modo Dono importa `financeiro*` (Biome e teste DA22). Erro inesperado no meio da execução deixa a ação `interrompida` ("confira no painel").
 
@@ -770,7 +772,7 @@ Classe de trava `7305` ("conversa do dono"): `dono:<empresa>:<conta>:<canal>` (a
 
 ### R$ 0 (D7)
 
-`orcamentos_valor_valido_aprovado_positivo`: `aprovado_por IS NULL OR (valor_centavos IS NOT NULL AND valor_centavos > 0)`. Aprovar com R$ 0 deixa de existir para o painel e para o Modo Dono; o desconto de 100 % pela regra (sem `aprovado_por`) continua podendo dar R$ 0 (rever na 2.1c). `aprovarOrcamento` devolve `dado_invalido` para valor menor que 1 centavo antes da transação e a rota responde 400 com a mensagem; `lerValorCentavos` continua aceitando 0 (a leitura do valor é outra coisa). Em desenvolvimento, se a migração falhar por orçamento já aprovado com R$ 0, recriar o banco.
+`orcamentos_valor_valido_aprovado_positivo`: `aprovado_por IS NULL OR (valor_centavos IS NOT NULL AND valor_centavos > 0)`. Aprovar com R$ 0 deixa de existir para o painel e para o Modo Dono; desde a 2.1c-1 o desconto que zera o preço pela regra (sem `aprovado_por`) vai sempre ao dono (`descontoPrecisaDoDono` devolve `true` com valor `<= 0`) e o CHECK `orcamentos_valor_valido_regra_positivo` recusa a linha de R$ 0 nesse caso; a secretária nunca oferece de graça. `aprovarOrcamento` devolve `dado_invalido` para valor menor que 1 centavo antes da transação e a rota responde 400 com a mensagem; `lerValorCentavos` continua aceitando 0 (a leitura do valor é outra coisa). Em desenvolvimento, se a migração falhar por orçamento já aprovado com R$ 0, recriar o banco.
 
 ### Limites conhecidos
 
@@ -799,6 +801,103 @@ Sem migração: o cérebro só usa as tabelas e os módulos do PR A. Peças: `en
 ### Reversão
 
 A migração só acrescenta (e troca o corpo de `app.auditar()`, que continua gravando `NULL` em `canal` sem contexto); o bloco `down` é vazio. Reverter é recriar o banco de desenvolvimento.
+
+## Mudar por mensagem (fatia 2.1c-1, PR A: banco e regras)
+
+Migração `db/migracoes/20261230000001_mudancas_por_mensagem.sql` (depois de `20261229000001_modo_dono.sql`). Só acrescenta: duas tabelas (`mudancas_config`, `avisos_email`), duas funções `SECURITY DEFINER` no schema `app` (`donos_da_empresa()` e `empresas_para_avisos()`), a função de gatilho `app.mudancas_config_valida` e os gatilhos das tabelas novas; troca os CHECKs de tipo, `dados` e `resumo` de `acoes_dono` (ficam mais largos) e acrescenta `orcamentos_valor_valido_regra_positivo`.
+
+### Tabelas e privilégios (RLS + FORCE, `app.exigir_ator()`, chave estrangeira composta)
+
+| Tabela | O app tem | Observação |
+|---|---|---|
+| `mudancas_config` | `SELECT`, `INSERT` | uma linha por mudança (`origem` `modo_dono` ou `desfazer`); `itens` em JSON (até 20 itens, 90.000 bytes); `criado_em` é a hora do relógio do banco, em milissegundos (D18); sem `UPDATE` nem `DELETE` (nada se apaga); auditada com canal |
+| `avisos_email` | `SELECT`, `INSERT`, `UPDATE (estado, tentativas, proxima_em, enviado_em, erro)` | fila do e-mail de dinheiro: uma linha por dono ativo e mudança de dinheiro; `tentativas` de 0 a 7; `erro` é código fechado (`^[a-z_]{1,40}$`); sem auditoria (fila não é decisão) |
+
+`mudancas_config` recusa ator de sistema (`app.modo_dono_ator_pessoa`, como as tabelas do Modo Dono). `avisos_email` só tem `app.exigir_ator()`: quem atualiza a fila (o laço da PR B) define o ator, e isso fica para a PR B.
+
+### Gatilhos de `mudancas_config`
+
+- `_0_exigir_ator` e `_1_ator_pessoa`, como no Modo Dono.
+- `_2_valida` (`app.mudancas_config_valida`, SECURITY INVOKER, `search_path = pg_catalog`): a conta gravada é a do ator (`42501 mudanca_conta_diferente_do_ator`); a origem combina com o canal (`modo_dono` só com o canal `modo_dono`, `desfazer` sem canal: `23514 mudanca_canal_invalido`); um desfazer aponta para uma mudança do Modo Dono da mesma empresa (`23514 desfazer_invalido`); uma mudança do `modo_dono` só existe com o "sim" da ação (D17): a ação tem de ser desta empresa, estar `executando`, ser da mesma conta e do mesmo tipo, senão `23514 mudanca_sem_acao`; `criado_em` é `date_trunc('milliseconds', clock_timestamp())` (D18): a hora da gravação, não a do começo da transação, e truncada para a ordem da lista (`(criado_em, id)`) ser a da coluna que o índice tem.
+- `_auditoria`: como as outras tabelas do Modo Dono.
+
+### Funções `SECURITY DEFINER` (schema `app`)
+
+- `app.donos_da_empresa()`: contas ativas de papel `dono` da empresa atual (id, nome e e-mail), em ordem de id. Lê `plataforma.contas`, por isso é função de definidor.
+- `app.empresas_para_avisos()`: empresas com pelo menos um dono ativo. **Não filtra `public.empresas.ativo`**: `plataforma.empresas` não tem essa coluna e o RLS de `public.empresas` não deixa ler sem contexto. O laço da PR B visita uma empresa desativada e gasta uma consulta para descobrir.
+
+As duas: `REVOKE ALL FROM PUBLIC`, `EXECUTE` só para `zapat_app`, `search_path = pg_catalog`.
+
+### CHECKs trocados e novos
+
+- `acoes_dono_tipo_valido`: os 8 tipos de antes e os 7 de mudança.
+- `acoes_dono_dados_cifrados` (até 80.033 bytes) e `acoes_dono_resumo_cifrado` (até 12.033 bytes): acompanham os limites de 20.000 caracteres de JSON e de 4.000 caracteres e 12.000 bytes do resumo.
+- `orcamentos_valor_valido_regra_positivo`: `NOT (origem = 'desconto' AND aprovado_por IS NULL AND valor_centavos IS NOT NULL) OR valor_centavos > 0` (ver "R$ 0 (D7)").
+
+### Ordem das travas (D14)
+
+Classe de trava consultiva **`7306`** (mudanças e desfazer da empresa, `mudancas:<empresa>`): só põe em fila as mudanças e os desfazer da mesma empresa entre si. Não trava linha nenhuma. Nenhuma outra classe usa `7306`; a lista das classes está em "Travas (ordem e por quê)".
+
+`aplicar` e `desfazer` (módulo `src/db/mudancas-config.ts`) seguem sempre esta ordem, e o desfazer toma a trava 1 **antes** de ler a mudança:
+
+1. empresa existe (leitura simples, sem trava): senão `nao_encontrado`;
+2. trava 1 (`pg_advisory_xact_lock(7306, hashtext('mudancas:<empresa>'))`);
+3. `SAVEPOINT`;
+4. as linhas de `servicos` com `antes`, numa consulta só, `ORDER BY id`, `FOR NO KEY UPDATE`;
+5. `regras_orcamento` (`INSERT ... ON CONFLICT DO NOTHING` e depois `FOR NO KEY UPDATE`) e `secretaria_config`, do mesmo jeito, se o item as usa;
+6. a linha de `empresas`, `FOR NO KEY UPDATE`, **só quando há item `horario` ou `empresa`**: por último, e só então horário e endereço são lidos;
+7. conferência, gravação, histórico e avisos.
+
+Por que a linha da empresa fica por último e com `FOR NO KEY UPDATE` (ruling D1, revisto na revisão 1 com carga medida): quem salva um serviço no painel segura a linha do serviço e, na auditoria, ainda toca a linha da empresa (a conferência de chave estrangeira). Se nós segurássemos a empresa enquanto esperamos o serviço, cada um espera o outro (`40P01`, 19 casos em 250 rodadas com o esquema anterior). Segurando a empresa só no fim, o círculo não fecha. `FOR NO KEY UPDATE` não barra a conferência de FK do painel e continua excluindo quem deve esperar: `substituirHorarios` e `salvarEmpresa` (`FOR UPDATE`), a agenda e a secretária (`FOR SHARE`) e outra mudança ou desfazer (a trava 1). Uma mudança de tom com endereço segura a secretária e espera a empresa: é a ordem certa (serviços, regras, secretária, empresa), e é ela que deixa a conta fechar sem ciclo.
+
+Efeito no painel: uma mudança de horário aberta segura `FOR SHARE` da empresa (a agenda espera); uma mudança de preço aberta não segura a empresa; a inserção em `public.auditoria` nunca espera nenhuma das duas (MP-K6a e MP-K6b). Carga (MP-K8, 16 conexões, 20 s): cada rodada lê o preço e o sábado do banco antes de preparar; o painel (salvar empresa duas vezes, horários, serviço com descrição nova a cada rodada, regras do serviço com desconto máximo novo a cada rodada e regras do painel) muda valor, enquanto aplicar e desfazer rodam junto. Gravar o mesmo valor não gera linha de auditoria e não toca a empresa; por isso a carga tem de mudar valor para formar o impasse. Medido no esquema atual, três execuções: nenhum `40P01` em 400 rodadas (130, 129 e 141), com 65/65, 65/64 e 71/70 preços gravados e desfeitos. Medido no esquema antigo (empresa `FOR UPDATE` primeiro, sem a trava 7306), quatro execuções: `40P01` em todas, de 14 a 21 por execução (19 em 22 rodadas, 21 em 25, 17 em 32 e 14 em 26), mais erros sem código (5 numa execução). O MP-K8 é prova: falha com o esquema antigo e passa com o atual. Também falham com o esquema antigo (medido): MP-K6a, MP-K6b, MP-K9 e MP-T1. Não há outra trava (nem consultiva, nem `FOR UPDATE` em profissional).
+
+### Comparar antes de gravar
+
+Só os campos do item: cada chave de `antes` é comparada com o valor lido da linha travada (valores, nunca texto de JSON). Se qualquer item diverge: `ROLLBACK TO SAVEPOINT` e `ja_alterado`, sem gravar nada (nem as linhas padrão de regras e de secretária).
+
+Preço zero (D15 em `aplicar` e D20 no desfazer, uma função só, `deixaPrecoZero`): depois da conferência, se o item mexe em `precoCentavos` ou `tipoPreco` e o resultado (o item sobre a linha do banco) seria preço 0 com forma diferente de `sob_orcamento`, a recusa é `dado_invalido` em `aplicar` e `preco_zerado` no desfazer; nada é gravado. Divergência tem precedência (`ja_alterado`). Um item que não mexe em preço nem em forma passa, mesmo com preço 0 no banco. O desfazer volta a 0 só quando a forma final é `sob_orcamento`. Serviço criado: não pode existir o `id` (`ja_alterado`) nem outro serviço com o mesmo `lower(nome)`, ativo ou não (`nome_repetido`). Corrida de nome: `23505` em `servicos_empresa_nome_idx` vira `nome_repetido`; `23503` no vínculo da equipe vira `nao_encontrado`. Só `code` e `constraint` do erro são lidos; nunca `.message`.
+
+Limite conhecido: duas trocas de nome cruzadas na mesma mudança (A vira B e B vira A) batem no índice único e voltam `nome_repetido`.
+
+### Desfazer (uma vez, sem apagar)
+
+- Uma vez só: a segunda tentativa é `ja_desfeita` (`UNIQUE` em `desfaz_id`). Desfazer um desfazer é `nao_e_mudanca`.
+- Compara só o que vai gravar. Divergência: `ja_alterado` com a lista do que mudou depois (antes = o que a mudança deixou, depois = o que está no banco).
+- Serviço criado é desativado (`ativo = false`), nunca apagado, e o vínculo com a equipe fica; a equipe não é comparada nem desfeita. Se o serviço foi editado no painel, as edições ficam (ruling D4).
+- Desfazer não grava aviso de e-mail. Todos os itens voltam ou nenhum.
+- O desfazer nunca deixa serviço a R$ 0,00 fora de sob orçamento (D20, substitui o P1 da rodada 3, que só olhava o item com `tipoPreco`). Depois da conferência, para cada serviço cujo item mexe em `precoCentavos` ou `tipoPreco`, o preço e a forma finais são calculados sobre a linha do banco. Preço 0 com forma diferente de `sob_orcamento` (fixa ou a partir de) recusa com `preco_zerado`; nada é gravado, nem os outros itens da lista. `lerItens` não muda: o histórico lê o zero. Caso que o painel causa: a mudança põe R$ 60,00 numa forma sob orçamento, o painel troca a forma para fixo, e o desfazer, que voltaria o preço a 0, é recusado (MP-U14).
+- Custo aceito (D20): um serviço que era a R$ 0,00 numa forma fixa ou a partir de não volta pelo desfazer, mesmo quando o item só mexe na forma. O desfazer não sabe se o zero já existia antes da mudança (o item guarda só o que a mudança alterou). Quem desfaz vê `preco_zerado` e acerta no painel. Se o item só mexe na forma, o desfazer passa depois desse ajuste (MP-U14); se o item traz preço, o ajuste vira divergência e a resposta passa a ser `ja_alterado`.
+
+### "Sim" e estado final na mesma transação
+
+`executarAcao` consome o "sim" (`aberta` para `executando`) e, numa transação só, chama `aplicar` e leva a ação ao estado final (`confirmada` com `alvo_id`, ou `falhou` com o motivo). Se a transação cai, a ação é relida: `confirmada` ou `falhou` valem como gravados (o COMMIT pode ter ido e só a resposta se perdeu); ainda `executando` tenta virar `interrompida`. Se essa troca não vale (o COMMIT chegou antes dela), a ação é relida uma vez e vale o que está no banco (D16). Assim `executando` quer dizer que nada foi gravado. O laço e `interromperAcao` não mudaram (ruling D2). A mudança do `modo_dono` só existe com a ação `executando` (D17, `mudanca_sem_acao`): o banco não aceita mudança sem o "sim".
+
+### Limites conhecidos
+
+- Trocas de nome cruzadas: ver acima.
+- `empresas_para_avisos` não filtra `ativo` (D3): uma empresa desativada custa uma consulta ao laço.
+- O ator de quem atualiza `avisos_email` (o laço e o e-mail) é da PR B (D9).
+- Número de tempo que ainda vira preço: "de 30 a 40 min" (30), "das 9 às 14" (9), "1 hora e 30" (30), "10 a 15 por cento" (10), "30 minutinhos" e "30 m" continuam valendo como preço (o leitor não sabe a faixa nem o horário; quem protege é o resumo). Efeito contrário: "aprova por 350 dia 20" deixou de valer (falha fechada, de propósito).
+- Profissional desativado entre o resumo e o "sim" entra na equipe do serviço novo: serviço sem horário livre (PR C).
+
+### Para a PR B
+
+- O envio de e-mail lê o endereço só por `app.donos_da_empresa()`, nunca por `avisos_email.conta_id` direto (`avisos_email.conta_id` não tem conferência no banco de que a conta é da empresa).
+- A tela do desfazer explica `preco_zerado` e manda ajustar o preço no painel: o desfazer não cria R$ 0,00 fora de sob orçamento (D20). A tela não promete "ajuste e desfaça de novo": se a mudança mexeu no preço, depois do ajuste a resposta é `ja_alterado`.
+- O desfazer não confere papel: a rota usa `exigirConfigurador`, com teste. Quem desfaz por funcionário ou por conta de outra empresa é recusado pela rota, não pelo módulo.
+
+### Para a PR C
+
+- `prepararMudanca` aceita uma troca que o D15 sempre recusa (um serviço a R$ 0,00 com forma fixa ou a partir de): o dono lê o resumo, diz "sim" e recebe "os dados não valem mais". A ferramenta deve conferir antes e pedir o preço (sugestão 1 da revisão 2).
+
+### Para testes
+
+Arquivos novos: `test/mudancas-banco.test.ts` (MP-B: catálogo, privilégios, gatilhos, CHECKs), `test/mudancas-dominio.test.ts` (MP-D, puro), `test/mudancas-config.test.ts` (MP-A, MP-U, MP-L), `test/mudancas-acao.test.ts` (MP-E, MP-K), `test/mudancas-fronteira.test.ts` (MP-F, estático e pelas listas do banco), `test/modo-dono-porcentagem.test.ts` (MP-P) e `test/modo-dono-valor.test.ts` (MP-V, acréscimos). A ação de origem nos testes de dados é gravada direto em `acoes_dono`, no formato que `prepararMudanca` grava.
+
+### Reversão
+
+Só acrescenta. Os três CHECKs de `acoes_dono` ficam mais largos (voltar exige apagar as ações novas). Em desenvolvimento, recriar o banco.
 
 ## Migrações
 

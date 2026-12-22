@@ -7,7 +7,9 @@
  * dígitos, pontos e vírgulas), e vale o mesmo dinheiro que o do modelo. "350" não aceita "3500"
  * nem "35" (pedaço de outro número); "350" aceita "350,00" e "R$ 350" (o mesmo valor). Números que
  * não são dinheiro por onde aparecem não contam: letra colada antes ("O1", "A3"), data e hora
- * ("26/12", "10:30", "14h"), porcentagem ("15%") e "mil"/"k" ("1,5 mil" não é R$ 1,50).
+ * ("26/12", "10:30", "14h"), porcentagem ("15%", "15 por cento") e "mil"/"k" ("1,5 mil" não é
+ * R$ 1,50). Número seguido de unidade de tempo ("30 min", "2 horas", "7 dias", "1 mês") também não
+ * é preço (fatia 2.1c-1): a unidade tem de terminar ali, então "55 hoje" e "55 minha irmã" valem.
  *
  * Recusas fechadas, em ordem: ilegível, zero (D7), alto, e por fim "não está no texto".
  */
@@ -36,6 +38,13 @@ function numeroDoModelo(escrito: string): string {
   return escrito.replace(/\s*\b(?:reais|real)\s*$/iu, "").trim();
 }
 
+/**
+ * Unidade de tempo ou "por cento" logo depois do número. A unidade tem de terminar ali: `(?!\p{L})`
+ * (com `iu`, porque o `\b` do JavaScript não casa depois de letra acentuada, fatos-da-base).
+ */
+const UNIDADE_DEPOIS_DO_NUMERO =
+  /^\s*(?:min|mins|minuto|minutos|h|hs|hr|hrs|hora|horas|dia|dias|semana|semanas|ano|anos|mês|mes|meses|por\s+cento|porcento|pct)(?!\p{L})/iu;
+
 /** O número encontrado na posição `inicio..fim` do texto pode ser um preço? */
 function podeSerPreco(texto: string, inicio: number, fim: number): boolean {
   const anterior = texto[inicio - 1] ?? "";
@@ -51,6 +60,10 @@ function podeSerPreco(texto: string, inicio: number, fim: number): boolean {
   const depois = texto.slice(fim);
   // Porcentagem, "mil" e "k" depois: o valor não é o que está escrito.
   if (/^\s*(?:%|\u2030)/u.test(depois) || /^\s*(?:mil|k)\b/iu.test(depois)) {
+    return false;
+  }
+  // Tempo ou "por cento" depois ("30 min", "2 horas", "15 por cento"): não é dinheiro.
+  if (UNIDADE_DEPOIS_DO_NUMERO.test(depois)) {
     return false;
   }
   // Data, hora e faixa: "26/12", "10:30", "2026-12-26", "10-12".

@@ -406,3 +406,39 @@ O que a escolha exige, ainda **sem decisão**, antes da 1.4:
 | Intenso (R$ 1.400, 2.000) | R$ 175 | R$ 315 | R$ 525 |
 
 - **Conversas acima do plano (R11).** A secretária continua atendendo, então o excedente também gera custo da Meta para a Axiordos; o preço do excedente precisa cobri-lo.
+
+## 25. Decisões da fatia 2.1c-1 (mudar por mensagem, 21/12/2026)
+
+Decisões do briefing da fatia 2.1c que valem para a 2.1c-1 (Felipe, 21/12/2026):
+
+| Tema | Decisão | Motivo |
+| --- | --- | --- |
+| Divisão da 2.1c | Três fatias, nesta ordem: 2.1c-1 mudar por mensagem; 2.1c-2 entrevista e ligar/desligar; 2.1c-3 "responda assim sempre". Descartado: começar pela entrevista | A entrevista gravaria preços antes de existir o desfazer |
+| O que muda por mensagem | Preço, serviço, horário de funcionamento, desconto e textos, pelo "Falar como dono"; telefones autorizados, clientes e financeiro continuam só no painel (R19) | R19, revista em 17/12 |
+| Histórico e desfazer | Um registro único de mudanças: cada "sim" vira uma mudança, com o antes e o depois de tudo o que tocou. Desfazer não apaga: cria outra mudança que devolve os valores, como o estorno do financeiro; se o item já mudou de novo, recusa e mostra o valor atual; serviço criado por engano é desativado. Descartado: usar o campo `versao` de `secretaria_config` | `versao` só cobre nome, tom, preços visíveis e informações; preço, horário e desconto ficam em outras tabelas |
+| E-mail de dinheiro | Preço, tipo de preço, desconto máximo e valor que exige o dono avisam por e-mail todas as contas de dono ativas, com antes, depois e link para o histórico, com login. Descartado: desfazer direto pelo link | Programas de e-mail abrem links sozinhos e desfariam a mudança sem ninguém clicar |
+| Só para mudança por mensagem | E-mail e desfazer valem só para mudança feita por mensagem; edição no painel continua só na auditoria | No painel a pessoa já entrou com senha |
+| Desconto que zera o preço | Vai sempre ao dono; a secretária nunca oferece de graça. Revê a linha "Desconto de 100 %" da seção 23 | Pendência da 2.1b |
+
+Decisões do plano da 2.1c-1 (as 8 recomendações, aprovadas pelo Felipe em 21/12/2026, sem ajustes):
+
+| Tema | Decisão | Motivo |
+| --- | --- | --- |
+| Entregas | Três PRs, nesta ordem: A, banco e regras; B, painel e e-mail; C, conversa e suíte | Quando a primeira mensagem puder mudar um preço, o histórico, o desfazer e o e-mail já existem |
+| Vários preços | Até 10 preços num "sim" só; ou todos gravam, ou nenhum; no desfazer voltam juntos | Um resumo, uma decisão |
+| "Sábado" ambíguo | O sistema pergunta "só neste sábado ou em todos?" antes de mudar o horário semanal | Custa uma mensagem e evita fechar todos os sábados por engano |
+| Serviço novo | Exige dizer quem atende; com um só profissional ativo, usa esse e mostra no resumo | Sem profissional não há horário livre |
+| Textos | Recusam preço e porcentagem | Preço escrito em dois lugares fica velho em um deles |
+| E-mail | Um e-mail por mudança para cada dono ativo, com 7 tentativas em cerca de 22 horas; depois a falha aparece no histórico; desfazer não manda e-mail; pode chegar repetido em caso raro | Entre repetir e perder um aviso de dinheiro, repetir é o erro barato |
+| Testes antigos | Mudam os da lista fechada do plano; fora dela, o programador para e pergunta | Eles fixam o comportamento de antes ("preços só no painel", "14 ferramentas", R$ 0 pela regra) |
+| Pronto quando | "O corte agora é 55" grava só depois do "sim", gera e-mail e volta a 50 no painel; testes de R17 e R19 passam | Como no briefing |
+
+Como funciona (do plano aprovado), para quem lê o código:
+
+| Tema | Decisão | Motivo |
+| --- | --- | --- |
+| Número vem do dono | O preço e a porcentagem são copiados do que o dono escreveu no turno; "aumenta 10%", "cinquenta" e "1,5 mil" não valem; número seguido de minutos, horas, dias, semanas, meses ou "por cento" não é preço | Um modelo de linguagem escreve o que parece provável; um preço provável não é necessariamente o do dono (R18) |
+| Conferir antes de gravar | No "sim", o sistema confere que o valor atual ainda é o do resumo; se mudou no painel, avisa e não grava | Entre o resumo e o "sim" podem passar 15 minutos |
+| Só os campos mudados | A mudança guarda e grava só os campos que mudou | Mudar o preço por mensagem não desfaz uma descrição editada no painel |
+| Quem já marcou | Mantém o preço e o horário da época; preço novo vale na hora para as próximas conversas | R13: o agendamento copia o preço |
+| Desfazer não cria preço zero (D20, substitui o D19 da rodada 3) | O desfazer recusa com `preco_zerado` quando o resultado é serviço a R$ 0,00 numa forma que não é sob orçamento (fixa ou a partir de), inclusive quando o painel pôs o zero depois da mudança; `aplicar` usa a mesma condição e recusa com `dado_invalido`; divergência tem precedência. Descartados: recusar só quando o item traz a forma sem preço (D19, que não pegava a troca de forma pelo painel) e aceitar o zero e corrigir o texto (o serviço ficaria a R$ 0,00 sem aviso). Custo se estivermos errados: um serviço que era fixo a R$ 0,00 não volta pelo desfazer, e o dono ajusta o preço no painel | Ruling da coordenação, decidido em 21/12/2026 (rodada 4 da PR A): o desfazer não cria um preço que nunca existiu (achado 1 da revisão 3). A informar ao Felipe |

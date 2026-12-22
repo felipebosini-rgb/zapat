@@ -429,19 +429,41 @@ describe("OA11. aplicarDesconto", () => {
     expect(r).toMatchObject({ ok: true, situacao: "enviado", valorCentavos: 4650 });
   });
 
-  it("R$ 1.000.000,00 com 100 % (máximo 100 %, sem limite): valor 0, sem estouro", async () => {
+  it("R$ 1.000.000,00 com 100 % (máximo 100 %, sem limite): vai ao dono, sem valor, sem estouro", async () => {
     const c = await cena({ desconto: 100, limite: null });
     const gigante = await semearServicoOrc(a, c.empresa, {
       nome: "Gigante",
       precoCentavos: 100_000_000,
     });
     const r = await o.sec.aplicarDesconto(ctxDe(c.conv), await vezDe(s, c.conv), gigante, 100);
-    expect(r).toMatchObject({
-      ok: true,
-      situacao: "enviado",
-      valorCentavos: 0,
-      precoCentavos: 100_000_000,
-    });
+    expect(r).toMatchObject({ ok: true, situacao: "esperando_dono" });
+    expect(r).not.toHaveProperty("valorCentavos");
+  });
+
+  // Fatia 2.1c-1 (MP-Z2): desconto que zera o preço vai ao dono (decisão 7).
+  it("MP-Z2 R$ 50,00 com 100 %: esperando_dono, valor nulo, percentual 100, com aviso 'desconto'", async () => {
+    const c = await cena({ desconto: 100, limite: null });
+    const r = await o.sec.aplicarDesconto(ctxDe(c.conv), await vezDe(s, c.conv), c.corte, 100);
+    expect(r).toMatchObject({ ok: true, situacao: "esperando_dono" });
+    const pedido = await orcamentoDoBanco(a, c.empresa, (r as { orcamentoId: string }).orcamentoId);
+    expect(pedido).toMatchObject({ estado: "esperando_dono", percentual_pedido: 100 });
+    expect(pedido.valor_centavos).toBeNull();
+    const avisos = (await avisosDe(a, c.empresa)).filter((x) => x.tipo === "orcamento");
+    expect(avisos).toHaveLength(1);
+    expect(avisos[0]).toMatchObject({ motivo: "desconto", conversa_id: c.conv.id });
+  });
+
+  it("MP-Z2 R$ 50,00 com 99 % (mesmo máximo): enviado com valor 50", async () => {
+    const c = await cena({ desconto: 100, limite: null });
+    const r = await o.sec.aplicarDesconto(ctxDe(c.conv), await vezDe(s, c.conv), c.corte, 99);
+    expect(r).toMatchObject({ ok: true, situacao: "enviado", valorCentavos: 50 });
+  });
+
+  it("MP-Z2 serviço de preço 0 com 10 %: esperando_dono (o valor não sobra)", async () => {
+    const c = await cena({ desconto: 10, limite: null });
+    const gratis = await semearServicoOrc(a, c.empresa, { nome: "Gratis", precoCentavos: 0 });
+    const r = await o.sec.aplicarDesconto(ctxDe(c.conv), await vezDe(s, c.conv), gratis, 10);
+    expect(r).toMatchObject({ ok: true, situacao: "esperando_dono" });
   });
 
   it("acima do máximo: vai ao dono, sem valor, com aviso 'desconto' (R4)", async () => {
