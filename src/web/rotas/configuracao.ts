@@ -44,6 +44,7 @@ import {
 import {
   empresaDaConfiguracao,
   exigirConfigurador,
+  negocioDaRequisicao,
   sessaoDaRequisicao,
   temaDaRequisicao,
 } from "../guardas.ts";
@@ -202,6 +203,7 @@ export function registrarConfiguracao(app: FastifyInstance): void {
       .send(
         renderizarPagina({
           tema: temaDaRequisicao(req),
+          negocio: negocioDaRequisicao(req),
           titulo: p.titulo,
           sobretitulo: p.sobretitulo ?? "Configuração",
           area: sessao.papel === "admin_axiordos" ? "Administração" : "Painel",

@@ -5,6 +5,7 @@ import { avisoOk, botao, caixaSimples, formulario } from "../formularios.ts";
 import {
   empresaDaConfiguracao,
   exigirConfigurador,
+  negocioDaRequisicao,
   sessaoDaRequisicao,
   temaDaRequisicao,
 } from "../guardas.ts";
@@ -71,6 +72,7 @@ export function registrarLinkPainel(app: FastifyInstance): void {
     return reply.type("text/html; charset=utf-8").send(
       renderizarPagina({
         tema: temaDaRequisicao(req),
+        negocio: negocioDaRequisicao(req),
         titulo: p.titulo,
         sobretitulo: "Configuração",
         area: sessao.papel === "admin_axiordos" ? "Administração" : "Painel",

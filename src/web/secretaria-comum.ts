@@ -1,7 +1,7 @@
 import type { FastifyReply, FastifyRequest } from "fastify";
 import type { MotivoDono, Tom } from "../dominio/secretaria.ts";
 import { MENSAGEM_FIXA } from "../secretaria/prompt.ts";
-import { sessaoDaRequisicao, temaDaRequisicao } from "./guardas.ts";
+import { negocioDaRequisicao, sessaoDaRequisicao, temaDaRequisicao } from "./guardas.ts";
 import type { HtmlSeguro } from "./html.ts";
 import { paginaErro, renderizarPagina } from "./layout.ts";
 import { navegacaoDoPainel } from "./navegacao.ts";
@@ -160,6 +160,7 @@ export function entregarPagina(
     .send(
       renderizarPagina({
         tema: temaDaRequisicao(req),
+        negocio: negocioDaRequisicao(req),
         titulo: p.titulo,
         sobretitulo: p.sobretitulo ?? "Secretária",
         area: sessao.papel === "admin_axiordos" ? "Administração" : "Painel",

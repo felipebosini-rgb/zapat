@@ -28,6 +28,7 @@ import { registrarProtecao } from "./protecao.ts";
 import { registrarAcesso } from "./rotas/acesso.ts";
 import { registrarAdmin } from "./rotas/admin.ts";
 import { registrarAgenda } from "./rotas/agenda.ts";
+import { registrarAparencia } from "./rotas/aparencia.ts";
 import { registrarBloqueios } from "./rotas/bloqueios.ts";
 import { registrarConfiguracao } from "./rotas/configuracao.ts";
 import { registrarFinanceiro } from "./rotas/financeiro.ts";
@@ -307,6 +308,7 @@ export async function criarServidor(opcoes: OpcoesServidor): Promise<FastifyInst
   registrarTema(app);
   registrarPainel(app);
   registrarConfiguracao(app);
+  registrarAparencia(app);
   registrarAgenda(app);
   registrarProfissionais(app);
   registrarBloqueios(app);

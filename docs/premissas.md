@@ -71,6 +71,7 @@ As decisões de cada fatia, com motivo, estão em [decisoes.md](decisoes.md) (se
 | R17 | Ação do Modo Dono que grava exige resumo e "sim" explícito do dono, em mensagem seguinte | Mesmo mecanismo da R5 + teste com transcrição errada |
 | R18 | Valor dito ao cliente vem da tabela, de desconto dentro do máximo calculado pelo backend, ou de orçamento aprovado pelo dono; a secretária nunca estima | Ferramenta recusa + guarda de saída + teste (teste: `orcamentos-*`) |
 | R19 | Só números autorizados, lista de clientes e financeiro são exclusivos do painel com login. Preços e descontos podem mudar pelo WhatsApp, com "sim" do dono; cada mudança de configuração gera uma versão, a de dinheiro avisa o dono por e-mail, e tudo se desfaz no painel (revista pelo Felipe em 17/12/2026, com a configuração guiada) | Ferramentas do Modo Dono sem as ações exclusivas do painel; versão, e-mail e desfazer + teste |
+| R21 | A aparência é escolhida pelo dono: um estilo (Firme ou Delicado) e uma cor principal. O sistema deriva a paleta e garante contraste de 4,5 entre letra e fundo; a cor nunca vira CSS livre (só a folha `/tema/v1/<rrggbb>.css`, montada a partir da paleta); e a empresa nunca recebe a aparência de outra (revista em 22/12/2026, fatia A1) | Derivação com teste de tabela e de propriedade em amostra; folha só com valores da paleta; leitura do tema pela sessão ou pelo código do link; testes `aparencia-*` |
 
 R1 a R11 confirmadas pelo Felipe. **R18 está em vigor desde a 2.1a** (`decisoes.md`, seção 21). **R16 e R17 em vigor desde a 2.1b** (no simulador; a separação pelo número é testada com números falsos e liga de verdade na 1.4). **R19 em vigor na parte das ferramentas do Modo Dono** (sem financeiro, lista de clientes nem telefones); versão, e-mail e desfazer chegam com a 2.1c. Ver `decisoes.md`, seção 23.
 
@@ -100,7 +101,9 @@ Com o modo [coexistência](https://developers.facebook.com/documentation/busines
 
 Embedded Signup e coexistência exigem que a Axiordos seja Tech Provider na Meta, ou que use um parceiro oficial (BSP).
 
-**Visual do painel web (decidido em 16/12/2026).** O painel segue o [design system da Axiordos](https://claude.ai/artifact/HG6CmcEQ7jxBysdBgPiXzC): tokens de `tokens.json` e `tokens.css`, classes `ax-` de `components/moldura.css` e logos de `assets/marca`. Em resumo: petróleo #15434d sobre creme #f7f2e9; Archivo e IBM Plex, com Plex Mono em todo número; fios de 1 px em vez de caixas; cartões sem sombra; sem emoji; sempre tema claro. O latão #82601c é exclusivo do SGPC e não entra aqui.
+**Visual do painel web e da página do cliente (decidido em 16/12/2026; alterado em 22/12/2026, fatia A1).** O visual parte do [design system da Axiordos](https://claude.ai/artifact/HG6CmcEQ7jxBysdBgPiXzC): tokens de `tokens.css`, classes `ax-` de `moldura.css`. Em resumo: Archivo e IBM Plex, com Plex Mono em todo número; fios de 1 px em vez de caixas; cartões sem sombra; sem emoji; sempre tema claro. O latão #82601c é exclusivo do SGPC e não entra aqui.
+
+**O que mudou em 22/12/2026.** A cor deixou de ser fixa. A empresa escolhe um de **dois estilos**: **Firme** (o visual de 16/12: cantos retos, petróleo #15434d sobre creme #f7f2e9 quando a cor é a padrão) e **Delicado** (cantos redondos, letra com serifa Cormorant Garamond, cor padrão terracota #8a6f5a). Dentro do estilo, o dono escolhe **uma cor principal** (do seletor ou de oito atalhos) e o sistema deriva o resto (regra R21). A tela é `/painel/aparencia`, com prévia antes de publicar. O nome do negócio entra no cabeçalho no lugar do logo da Axiordos; a Axiordos segue no rodapé. Logo, capa e fotos ficam para a A2. Decisões e alternativas em `decisoes.md`, seção 26.
 
 ## 5. Negativas
 

@@ -11,9 +11,19 @@ import { comEmpresa } from "./com-empresa.ts";
  * banco já recusa esses valores; a volta ao padrão é só a rede de segurança para nunca gerar CSS torto.
  */
 export async function lerTema(empresaId: EmpresaId): Promise<Tema | null> {
+  return (await lerAparencia(empresaId))?.tema ?? null;
+}
+
+/**
+ * Aparência e nome do negócio numa só leitura (o painel usa o nome no cabeçalho, A1 PR B). Null = a
+ * empresa não existe.
+ */
+export async function lerAparencia(
+  empresaId: EmpresaId,
+): Promise<{ readonly tema: Tema; readonly nome: string } | null> {
   return comEmpresa(empresaId, async (tx) => {
-    const { rows } = await tx.query<{ estilo: string; cor: string | null }>(
-      "SELECT estilo, cor_principal AS cor FROM public.empresas WHERE id = $1",
+    const { rows } = await tx.query<{ estilo: string; cor: string | null; nome: string }>(
+      "SELECT estilo, cor_principal AS cor, nome FROM public.empresas WHERE id = $1",
       [empresaId],
     );
     const linha = rows[0];
@@ -23,9 +33,9 @@ export async function lerTema(empresaId: EmpresaId): Promise<Tema | null> {
     const estilo = lerEstilo(linha.estilo);
     const cor = linha.cor === null ? null : lerCor(linha.cor);
     if (estilo === null || (linha.cor !== null && cor === null)) {
-      return TEMA_PADRAO;
+      return { tema: TEMA_PADRAO, nome: linha.nome };
     }
-    return { estilo, cor };
+    return { tema: { estilo, cor }, nome: linha.nome };
   });
 }
 

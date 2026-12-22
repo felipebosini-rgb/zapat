@@ -355,14 +355,14 @@ describe("G7 menu", () => {
   it("dono: Início, Financeiro, depois o resto", () => {
     const t = textos("dono");
     expect(t.slice(0, 2)).toEqual(["Início", "Financeiro"]);
-    expect(t).toHaveLength(9);
+    expect(t).toHaveLength(10);
     expect(navegacaoDoPainel(sessao("dono"))[1]?.href).toBe("/painel/financeiro");
   });
 
   it("administrador atuando: Empresas, Início, Financeiro, depois o resto", () => {
     const t = textos("admin_atuando");
     expect(t.slice(0, 3)).toEqual(["Empresas", "Início", "Financeiro"]);
-    expect(t).toHaveLength(10);
+    expect(t).toHaveLength(11);
   });
 
   it("funcionário: nenhum link", () => {
