@@ -6,6 +6,7 @@
  */
 import type { ContaId } from "./conta-id.ts";
 import type { EmpresaId } from "./empresa-id.ts";
+import { TIPOS_MUDANCA } from "./mudancas.ts";
 import { MENSAGEM_TEXTO_MAX } from "./secretaria.ts";
 
 // ---------------------------------------------------------------------------------------------
@@ -27,11 +28,17 @@ export const PENDENCIAS_ITENS_MAX = 20;
 /** O trecho da descrição de um orçamento que o dono vê, em letras. */
 export const DESCRICAO_TRECHO_MAX = 200;
 
-/** O resumo escrito pelo sistema, em caracteres (o `CHECK` do banco aceita 3 bytes por caractere). */
-export const RESUMO_ACAO_MAX = 1500;
+/** O resumo escrito pelo sistema, em caracteres (fatia 2.1c-1: 4.000, com o fecho contado). */
+export const RESUMO_ACAO_MAX = 4000;
 
-/** O JSON dos dados da ação, em caracteres (o `CHECK` do banco aceita 3 bytes por caractere). */
-export const DADOS_ACAO_MAX = 2000;
+/**
+ * O mesmo resumo, em bytes UTF-8 (fatia 2.1c-1). O resumo também vai para `mensagens_dono.texto`,
+ * cujo `CHECK` conta bytes (12.033 com a cifra); um emoji tem 4 bytes e 1 caractere.
+ */
+export const RESUMO_ACAO_MAX_BYTES = 12_000;
+
+/** O JSON dos dados da ação, em caracteres (fatia 2.1c-1: 20.000; o `CHECK` aceita 4 bytes por caractere). */
+export const DADOS_ACAO_MAX = 20_000;
 
 /** Maior número de um código curto ("A999"): o formato aceita 1 a 3 dígitos. */
 export const CODIGO_NUMERO_MAX = 999;
@@ -86,6 +93,7 @@ export const TIPOS_ACAO = [
   "aprovar_orcamento",
   "recusar_orcamento",
   "liberar_conversa",
+  ...TIPOS_MUDANCA,
 ] as const;
 export type TipoAcao = (typeof TIPOS_ACAO)[number];
 
@@ -186,6 +194,7 @@ export const RESULTADOS_DE_FALHA = [
   "profissional_nao_faz_servico",
   "dado_invalido",
   "recusado",
+  "nome_repetido",
 ] as const;
 export type ResultadoDeFalha = (typeof RESULTADOS_DE_FALHA)[number];
 export type ResultadoDaAcao = "ok" | ResultadoDeFalha;
@@ -230,6 +239,7 @@ const TEXTO_DA_FALHA: Readonly<Record<ResultadoDeFalha, string>> = {
   profissional_nao_faz_servico: "o profissional não faz esse serviço",
   dado_invalido: "os dados não valem mais",
   recusado: "a agenda recusou o pedido",
+  nome_repetido: "já existe um serviço com esse nome",
 };
 
 /** "Não deu: ... Nada foi gravado." */
@@ -252,6 +262,14 @@ const TEXTO_DO_SUCESSO: Readonly<Record<TipoAcao, string>> = {
   aprovar_orcamento: "Pronto, orçamento aprovado e enviado",
   recusar_orcamento: "Pronto, o cliente foi avisado de que não vamos orçar",
   liberar_conversa: "Pronto, conversa liberada",
+  // Fatia 2.1c-1 (decisão D10): um texto só para as mudanças; a PR C pode refinar.
+  mudar_preco: "Pronto, mudança gravada",
+  criar_servico: "Pronto, mudança gravada",
+  mudar_servico: "Pronto, mudança gravada",
+  mudar_horario: "Pronto, mudança gravada",
+  mudar_desconto: "Pronto, mudança gravada",
+  mudar_informacao: "Pronto, mudança gravada",
+  mudar_atendimento: "Pronto, mudança gravada",
 };
 
 /**
@@ -297,6 +315,14 @@ export const PALAVRAS_EXTRAS_DO_SIM: Readonly<Record<TipoAcao, readonly string[]
   aprovar_orcamento: ["aprova", "aprovar", "pode aprovar", "manda", "mandar", "pode mandar"],
   recusar_orcamento: ["recusa", "recusar", "pode recusar"],
   liberar_conversa: ["libera", "liberar", "pode liberar"],
+  // Fatia 2.1c-1 (D10): as mudanças não ganham palavras extras de "sim"; só "sim" e "ok" confirmam.
+  mudar_preco: [],
+  criar_servico: [],
+  mudar_servico: [],
+  mudar_horario: [],
+  mudar_desconto: [],
+  mudar_informacao: [],
+  mudar_atendimento: [],
 };
 
 /** O `tipo` que `ehSimClaro` entende (só marcar, remarcar e cancelar têm tratamento próprio). */

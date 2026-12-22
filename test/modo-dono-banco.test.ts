@@ -1288,13 +1288,13 @@ describe("DA9. orçamento aprovado com R$ 0 (D7)", () => {
     expect((await orcamentoDoBanco(a, c.empresa, zero)).valor_centavos).toBe(1);
   });
 
-  it("o desconto de 100 % pela regra (sem aprovado_por) continua dando R$ 0", async () => {
+  it("o desconto de 100 % pela regra (sem aprovado_por) vai ao dono e não dá R$ 0 (decisão 7)", async () => {
     const s = secretariaDe(a);
     const o = await orcamentosDe(a);
     try {
       const c = await cenaOrcamentos(a, s, { desconto: 100, limite: null });
       const r = await o.sec.aplicarDesconto(ctxDe(c.conv), await vezDe(s, c.conv), c.corte, 100);
-      expect(r).toMatchObject({ ok: true, situacao: "enviado", valorCentavos: 0 });
+      expect(r).toMatchObject({ ok: true, situacao: "esperando_dono" });
     } finally {
       await apagarPasta(o);
     }

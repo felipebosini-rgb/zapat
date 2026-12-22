@@ -26,6 +26,7 @@ import {
   lerCodigo,
   PENDENCIAS_ITENS_MAX,
   RESUMO_ACAO_MAX,
+  RESUMO_ACAO_MAX_BYTES,
   type ResultadoDaAcao,
   type ResultadoDeFalha,
   TEXTO_ACAO_INTERROMPIDA,
@@ -37,6 +38,13 @@ import {
   textoDoSucesso,
   tipoDoCodigo,
 } from "../dominio/modo-dono.ts";
+import {
+  type ItemMudanca,
+  lerItens,
+  TIPOS_MUDANCA,
+  type TipoMudanca,
+  tipoAceitaItens,
+} from "../dominio/mudancas.ts";
 import {
   lerValidadeDias,
   lerValorCentavos,
@@ -63,6 +71,7 @@ import { type ComEmpresa, comEmpresa as comEmpresaPadrao, type Transacao } from 
 import { diaDeHoje, horariosLivres, instanteLocal } from "./disponibilidade.ts";
 import { ErroEmpresaInexistente } from "./erros-plataforma.ts";
 import { CLASSE_TRAVA_DONO, proximoSeqNaTransacao, type VezDono } from "./modo-dono-conversas.ts";
+import { criarMudancasConfig } from "./mudancas-config.ts";
 import { criarOrcamentosPainel, type OrcamentosPainel } from "./orcamentos-painel.ts";
 import { criarSecretariaConfig } from "./secretaria-config.ts";
 import { criarSecretariaConversas } from "./secretaria-conversas.ts";
@@ -336,6 +345,16 @@ export interface EntradaLiberacao {
   readonly conversa: string;
 }
 
+/** Uma mudança pedida pelo dono (as ferramentas da PR C montam os itens com o `antes` de verdade). */
+export interface EntradaMudanca {
+  readonly tipo: TipoMudanca;
+  readonly itens: readonly ItemMudanca[];
+  /** O texto que o dono vai ver, sem o fecho ("Responda sim..."). */
+  readonly resumo: string;
+  /** O resumo curto do resultado, para o texto de sucesso. */
+  readonly rotulo: string;
+}
+
 export interface ModoDonoAcoes {
   // Códigos curtos
   /** O código de cada id (o mesmo item mostrado de novo recebe o mesmo código). */
@@ -370,6 +389,7 @@ export interface ModoDonoAcoes {
   prepararAprovacao(vez: VezDono, e: EntradaAprovacao): Promise<ResultadoPreparo>;
   prepararRecusa(vez: VezDono, e: EntradaRecusa): Promise<ResultadoPreparo>;
   prepararLiberacao(vez: VezDono, e: EntradaLiberacao): Promise<ResultadoPreparo>;
+  prepararMudanca(vez: VezDono, e: EntradaMudanca): Promise<ResultadoPreparo>;
   // A ação da conversa (o laço do dono, PR B, decide o "sim" com isto)
   /** A ação `aberta` ou `executando` da conversa, ou `null`. */
   acaoDaConversa(ctx: ContextoDono): Promise<AcaoDaConversa | null>;
@@ -508,9 +528,16 @@ type DadosDaAcao =
       readonly motivo: string | null;
       readonly rotulo: string;
     }
-  | { readonly tipo: "liberar_conversa"; readonly conversaId: string; readonly rotulo: string };
+  | { readonly tipo: "liberar_conversa"; readonly conversaId: string; readonly rotulo: string }
+  | {
+      readonly tipo: TipoMudanca;
+      readonly itens: readonly ItemMudanca[];
+      readonly rotulo: string;
+    };
 
 const ehTexto = (v: unknown): v is string => typeof v === "string" && v.length > 0;
+const ehTipoMudanca = (t: TipoAcao): t is TipoMudanca =>
+  (TIPOS_MUDANCA as readonly string[]).includes(t);
 const ehInstante = (v: unknown): v is string =>
   typeof v === "string" && Number.isFinite(new Date(v).getTime());
 
@@ -531,6 +558,10 @@ function lerDados(tipo: TipoAcao, json: string): DadosDaAcao | null {
   const motivo = o.motivo === null || o.motivo === undefined ? null : o.motivo;
   if (!ehTexto(rotulo) || (motivo !== null && typeof motivo !== "string")) {
     return null;
+  }
+  if (ehTipoMudanca(tipo)) {
+    const itens = lerItens(o.itens);
+    return itens !== null && tipoAceitaItens(tipo, itens) ? { tipo, itens, rotulo } : null;
   }
   switch (tipo) {
     case "bloquear": {
@@ -1389,7 +1420,11 @@ export function criarModoDonoAcoes({ comEmpresa, cofre }: OpcoesModoDonoAcoes): 
   ): Promise<ResultadoPreparo> {
     const resumo = `${resumoSemFecho} ${FECHO_DO_RESUMO}`;
     const json = JSON.stringify(dados);
-    if ([...resumo].length > RESUMO_ACAO_MAX || [...json].length > DADOS_ACAO_MAX) {
+    if (
+      [...resumo].length > RESUMO_ACAO_MAX ||
+      Buffer.byteLength(resumo, "utf8") > RESUMO_ACAO_MAX_BYTES ||
+      [...json].length > DADOS_ACAO_MAX
+    ) {
       return { ok: false, motivo: "dado_invalido" };
     }
     const cifrador = await cifradorDaEmpresa(vez.empresaId);
@@ -1982,6 +2017,16 @@ export function criarModoDonoAcoes({ comEmpresa, cofre }: OpcoesModoDonoAcoes): 
     const empresa = ctx.empresaId;
     const conta = ctx.contaId;
     switch (d.tipo) {
+      // Os 7 tipos de mudança vão por `executarMudanca` (uma transação com o estado final): aqui
+      // não devem chegar.
+      case "mudar_preco":
+      case "criar_servico":
+      case "mudar_servico":
+      case "mudar_horario":
+      case "mudar_desconto":
+      case "mudar_informacao":
+      case "mudar_atendimento":
+        throw new ErroModoDono("erro_interno");
       case "bloquear": {
         const r = await criarBloqueio(empresa, conta, {
           profissionalId: d.profissionalId,
@@ -2068,6 +2113,145 @@ export function criarModoDonoAcoes({ comEmpresa, cofre }: OpcoesModoDonoAcoes): 
     }
   }
 
+  /** Prepara uma mudança de configuração: a ação e o resumo, sem gravar nada (3.6). */
+  async function prepararMudanca(ctx: VezDono, e: EntradaMudanca): Promise<ResultadoPreparo> {
+    const itens = lerItens(e.itens);
+    const rotulo = lerTextoObrigatorio(e.rotulo, 200);
+    // O tamanho do resumo (pontos de código e bytes, com o fecho) é conferido em `guardarAcao`.
+    const resumo = typeof e.resumo === "string" && e.resumo.trim() !== "" ? e.resumo : null;
+    if (
+      !(TIPOS_MUDANCA as readonly string[]).includes(e.tipo) ||
+      itens === null ||
+      !tipoAceitaItens(e.tipo, itens) ||
+      rotulo === null ||
+      resumo === null
+    ) {
+      return { ok: false, motivo: "dado_invalido" };
+    }
+    return guardarAcao(ctx, e.tipo, { tipo: e.tipo, itens, rotulo }, resumo);
+  }
+
+  /**
+   * Executa um dos 7 tipos de mudança (3.6, rulings D2 e D10): uma transação só leva a mudança e
+   * o estado final da ação. Se a transação cai, relê a ação: `confirmada` e `falhou` valem como
+   * estão gravados; `executando` vira `interrompida` (nada gravado).
+   */
+  async function executarMudanca(
+    ctx: ContextoDono,
+    acaoId: string,
+    tipo: TipoMudanca,
+    textos: { readonly dados: string; readonly resumo: string } | null,
+  ): Promise<ResultadoExecucao> {
+    const dados = textos === null ? null : lerDados(tipo, textos.dados);
+    if (textos === null || dados === null || !("itens" in dados)) {
+      await finalizar(ctx, acaoId, "falhou", "dado_invalido", null);
+      return {
+        ok: true,
+        estado: "falhou",
+        resultado: "dado_invalido",
+        texto: textoDaFalha("dado_invalido"),
+        alvoId: null,
+      };
+    }
+    // O resumo gravado na mudança é o da ação sem o fecho.
+    const resumo = textos.resumo.endsWith(` ${FECHO_DO_RESUMO}`)
+      ? textos.resumo.slice(0, -(FECHO_DO_RESUMO.length + 1))
+      : textos.resumo;
+    const mudancas = criarMudancasConfig({ comEmpresa });
+    type Final =
+      | { readonly estado: "confirmada"; readonly alvoId: string }
+      | { readonly estado: "falhou"; readonly motivo: ResultadoDeFalha };
+    let final: Final;
+    try {
+      final = await naEmpresa(
+        ctx,
+        async (tx): Promise<Final> => {
+          const r = await mudancas.aplicar(tx, {
+            empresaId: ctx.empresaId,
+            contaId: ctx.contaId,
+            acaoId,
+            tipo,
+            itens: dados.itens,
+            resumo,
+          });
+          const f: Final = r.ok
+            ? { estado: "confirmada", alvoId: r.mudancaId }
+            : { estado: "falhou", motivo: r.motivo };
+          const { rowCount } = await tx.query(
+            `UPDATE public.acoes_dono SET estado = $5, resultado = $6, alvo_id = $7
+              WHERE empresa_id = $1 AND id = $2 AND conversa_dono_id = $3 AND conta_id = $4
+                AND estado = 'executando'`,
+            [
+              ctx.empresaId,
+              acaoId,
+              ctx.conversaDonoId,
+              ctx.contaId,
+              f.estado,
+              f.estado === "confirmada" ? "ok" : f.motivo,
+              f.estado === "confirmada" ? f.alvoId : null,
+            ],
+          );
+          if (rowCount !== 1) {
+            throw new Error("estado final da ação não gravou");
+          }
+          return f;
+        },
+        true,
+      );
+    } catch {
+      // A transação caiu: a ação diz o que aconteceu (o COMMIT pode ter ido e só a resposta se perdeu).
+      const lerAcao = () =>
+        naEmpresa(
+          ctx,
+          (tx) =>
+            tx.query<{ estado: string; resultado: string | null; alvo_id: string | null }>(
+              `SELECT estado, resultado, alvo_id FROM public.acoes_dono
+                WHERE empresa_id = $1 AND id = $2`,
+              [ctx.empresaId, acaoId],
+            ),
+          false,
+        ).catch(() => null);
+      let linha = (await lerAcao())?.rows[0];
+      if (linha === undefined || linha.estado === "executando") {
+        const interrompeu = await mudarEstado(ctx, acaoId, "executando", "interrompida");
+        if (!interrompeu) {
+          // D16: a releitura viu `executando`, mas o COMMIT chegou antes da troca. Relê uma vez e
+          // vale o que está no banco.
+          linha = (await lerAcao())?.rows[0];
+        }
+      }
+      if (linha?.estado === "confirmada" && linha.alvo_id !== null) {
+        final = { estado: "confirmada", alvoId: linha.alvo_id };
+      } else if (linha?.estado === "falhou" && ehResultadoDeFalha(linha.resultado)) {
+        final = { estado: "falhou", motivo: linha.resultado };
+      } else {
+        return {
+          ok: true,
+          estado: "interrompida",
+          resultado: null,
+          texto: TEXTO_ACAO_INTERROMPIDA,
+          alvoId: null,
+        };
+      }
+    }
+    if (final.estado === "confirmada") {
+      return {
+        ok: true,
+        estado: "confirmada",
+        resultado: "ok",
+        texto: textoDoSucesso(tipo, dados.rotulo),
+        alvoId: final.alvoId,
+      };
+    }
+    return {
+      ok: true,
+      estado: "falhou",
+      resultado: final.motivo,
+      texto: textoDaFalha(final.motivo),
+      alvoId: null,
+    };
+  }
+
   async function executarAcao(ctx: ContextoDono, acaoIdBruto: string): Promise<ResultadoExecucao> {
     const acaoId = lerUuid(acaoIdBruto);
     if (acaoId === null || lerUuid(ctx.conversaDonoId) === null) {
@@ -2083,16 +2267,16 @@ export function criarModoDonoAcoes({ comEmpresa, cofre }: OpcoesModoDonoAcoes): 
       async (tx) => {
         await tx.query("SAVEPOINT consumir_acao");
         try {
-          const { rows } = await tx.query<{ tipo: TipoAcao; dados: Buffer }>(
+          const { rows } = await tx.query<{ tipo: TipoAcao; dados: Buffer; resumo: Buffer }>(
             `UPDATE public.acoes_dono SET estado = 'executando'
               WHERE empresa_id = $1 AND id = $2 AND conversa_dono_id = $3 AND conta_id = $4
                 AND estado = 'aberta' AND expira_em > clock_timestamp()
-          RETURNING tipo, dados`,
+          RETURNING tipo, dados, resumo`,
             [ctx.empresaId, acaoId, ctx.conversaDonoId, ctx.contaId],
           );
           const l = rows[0];
           if (l !== undefined) {
-            return { ok: true, tipo: l.tipo, dados: l.dados } as const;
+            return { ok: true, tipo: l.tipo, dados: l.dados, resumo: l.resumo } as const;
           }
         } catch (erro) {
           // 23514: o banco recusou (venceu entre a conferência e a gravação): trata abaixo.
@@ -2124,6 +2308,21 @@ export function criarModoDonoAcoes({ comEmpresa, cofre }: OpcoesModoDonoAcoes): 
     );
     if (!consumida.ok) {
       return consumida;
+    }
+    if (ehTipoMudanca(consumida.tipo)) {
+      // Os 7 tipos de mudança: o texto é decifrado aqui; quem não decifra vale como dado ilegível.
+      let textos: { dados: string; resumo: string } | null = null;
+      try {
+        textos = {
+          dados: decifrar(cifrador, "acoes_dono.dados", consumida.dados),
+          resumo: decifrar(cifrador, "acoes_dono.resumo", consumida.resumo),
+        };
+      } catch (erro) {
+        if (!(erro instanceof ErroModoDono) || erro.codigo !== "dado_ilegivel") {
+          throw erro;
+        }
+      }
+      return executarMudanca(ctx, acaoId, consumida.tipo, textos);
     }
     // 2. Chama a função do painel (conta como ator, canal `modo_dono` na auditoria).
     // Dados que não decifram valem como dados inválidos: nada foi chamado, então nada foi gravado.
@@ -2223,6 +2422,7 @@ export function criarModoDonoAcoes({ comEmpresa, cofre }: OpcoesModoDonoAcoes): 
     prepararAprovacao,
     prepararRecusa,
     prepararLiberacao,
+    prepararMudanca,
     acaoDaConversa,
     descartarAcao,
     vencerAcao,
@@ -2273,6 +2473,8 @@ export const prepararRecusa: ModoDonoAcoes["prepararRecusa"] = (ctx, e) =>
   padrao().prepararRecusa(ctx, e);
 export const prepararLiberacao: ModoDonoAcoes["prepararLiberacao"] = (ctx, e) =>
   padrao().prepararLiberacao(ctx, e);
+export const prepararMudanca: ModoDonoAcoes["prepararMudanca"] = (ctx, e) =>
+  padrao().prepararMudanca(ctx, e);
 export const acaoDaConversa: ModoDonoAcoes["acaoDaConversa"] = (ctx) =>
   padrao().acaoDaConversa(ctx);
 export const descartarAcao: ModoDonoAcoes["descartarAcao"] = (ctx, id) =>

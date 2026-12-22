@@ -201,8 +201,9 @@ export function descontoMaximoEfetivo(
 
 /**
  * Um desconto com este percentual e este valor precisa do dono? Sim se passa do máximo efetivo, ou
- * se o valor com desconto passa do limite (mesmo dentro do máximo). Preço de tabela sem desconto
- * nunca passa por aqui.
+ * se o valor com desconto passa do limite (mesmo dentro do máximo), ou se o desconto zera o preço
+ * (valor 0 ou menos: a secretária nunca oferece de graça, decisão 7 da fatia 2.1c). Preço de tabela
+ * sem desconto nunca passa por aqui.
  */
 export function descontoPrecisaDoDono(
   percentual: number,
@@ -211,6 +212,7 @@ export function descontoPrecisaDoDono(
   limiteDonoCentavos: number | null,
 ): boolean {
   return (
+    valorCentavos <= 0 ||
     percentual > maximoEfetivo ||
     (limiteDonoCentavos !== null && valorCentavos > limiteDonoCentavos)
   );

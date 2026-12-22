@@ -6,11 +6,15 @@ Armadilhas já medidas neste repositório, com origem e data. Só entra o que fo
 
 - **JIT desligado no pool do app.** As funções de tabela têm custo estimado alto e o JIT custava ~600 ms numa consulta de ~6 ms. Por isso `src/db/pool.ts` abre toda conexão com `-c jit=off`. Origem: fatia 1.3b, 16/12/2026; medida registrada no comentário do pool.
 - **Número de migração colide entre fatias feitas em paralelo.** Duas fatias criaram a mesma data de migração; a do pedido do financeiro foi renumerada para `20261227000001`. Antes de criar migração, olhar a última em `db/migracoes/` na `main` atualizada, e lembrar que o branch `modulo-funcionarios` precisa renumerar a dele para depois da última da `main`. Origem: fatias 2.1a e 2.5b-1, 17/12/2026.
+- **Teste de impasse com pares de transações não basta.** A mudança por mensagem travava a empresa antes do serviço e só dava `40P01` com três operações juntas (19 em 250 rodadas); os testes de duas passavam. Por isso o MP-K8 roda uma carga misturada. Origem: fatia 2.1c-1 PR A, 21/12/2026.
+- **`INSERT ... ON CONFLICT DO NOTHING` espera a transação que está alterando aquela linha.** Um teste de trava pode passar por causa dessa espera, sem provar o `FOR NO KEY UPDATE` que vem depois. Origem: fatia 2.1c-1 PR A, 21/12/2026.
 
 ## Testes
 
 - **O banco de testes é zerado a cada execução.** `test/global-setup.ts` recusa qualquer banco cujo nome não termine em `_teste` e roda as migrações do zero. Origem: `test/global-setup.ts`, conferido em 21/12/2026.
 - **Os arquivos de teste rodam um de cada vez** (`fileParallelism: false` em `vitest.config.ts`), porque compartilham o banco. `pnpm test` completo leva de 8 a 11 minutos neste ambiente (480 a 664 s, 148 arquivos). Origem: fatia 2.5a, 17/12/2026; medido de novo na 2.1b, 21/12/2026.
+- **Na 2.1c-1, `pnpm test` levou de 13 a 17 minutos neste ambiente** (784 e 1.004 s, 154 arquivos, 4.479 testes). Um comando em primeiro plano para em 10 minutos: rode em segundo plano com a saída num arquivo. Origem: fatia 2.1c-1 PR A, 21/12/2026.
+- **`vitest` 5.1.2 não aceita `--reporter=basic`, e `console.log` dentro do teste não aparece na saída.** Para medir algo, grave num arquivo em `/tmp`. Origem: fatia 2.1c-1 PR A, 21/12/2026.
 - **A suíte de conversas (`pnpm secretaria:suite`) também zera o banco de testes:** não rode junto com `pnpm test`. Origem: suíte real da secretária, 17/12/2026.
 - **Leitura como dono do banco em teste passa por `comoDono(dono, empresa, ...)`** (FORCE RLS, ver `banco.md`): sem empresa, o SELECT volta vazio, sem erro. E o `zapat_app` não tem UPDATE em `public.empresas` (desativar empresa em teste, só como dono). Origem: fatia 2.1b PR C, 21/12/2026.
 - **"ok" vale como "sim" no Modo Dono:** depois de um resumo, "ok" grava a ação. Origem: fatia 2.1b PR C, 21/12/2026.
