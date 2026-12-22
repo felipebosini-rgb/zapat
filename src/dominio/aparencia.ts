@@ -5,6 +5,9 @@
  *
  * Por que a cor é derivada e não escolhida em lista: o dono escolhe UMA cor; o sistema calcula os
  * tons de fundo, de letra e de fio, e garante o contraste mínimo de 4,5 (WCAG AA) entre letra e fundo.
+ *
+ * Limite conhecido: o par letra (`sobre`) sobre `realce` NÃO é garantido (mínimo ~3,6). Hoje só o
+ * `.ax-botao.vazado:hover` usa esse par, e nenhuma tela usa esse botão. Corrigir antes de usá-lo.
  */
 
 export type Estilo = "firme" | "delicado";
@@ -145,7 +148,8 @@ export function derivarPaleta(cor: CorHex): Paleta {
   }
   const textoForte = misturar(texto, PRETO, 30);
 
-  // 4. Estados e fios. O hover se afasta da letra, então o contraste só cresce.
+  // 4. Estados e fios. O hover se afasta da letra, então o contraste só cresce. (realce não tem garantia:
+  //    ver o limite conhecido no topo do arquivo.)
   const hover = misturar(marca, sobre === CLARO ? PRETO : BRANCO, 22);
   const realce = misturar(marca, sobre, 11);
   const fio = misturar(marca, sobre, 18);

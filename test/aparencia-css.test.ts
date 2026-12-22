@@ -140,3 +140,42 @@ describe("A1.14 papéis da cor: letra e fio usam --marca-texto; fundo usa --marc
     expect(corpoDa(css, seletor)).toContain(declaracao);
   });
 });
+
+/** Todos os blocos `seletores{corpo}` das folhas (sem impressão), como pares [seletor, corpo]. */
+function blocosDas(css: string): [string, string][] {
+  return [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map((m) => [m[1] ?? "", m[2] ?? ""]);
+}
+
+describe("A1.15 classificação geral: toda regra da folha segue o papel da cor", () => {
+  const folhas = [semImpressao(lerEstatico("moldura.css")), lerEstatico("painel.css")].join("\n");
+  const blocos = blocosDas(folhas);
+
+  it("sobre fundo --marca, a letra é --marca-sobre (ou a regra não mexe na letra)", () => {
+    const fundoMarca = blocos.filter(([, corpo]) => /(^|;)background:var\(--marca\)/.test(corpo));
+    expect(fundoMarca.length).toBeGreaterThan(0);
+    for (const [seletor, corpo] of fundoMarca) {
+      expect(corpo, seletor).toContain("color:var(--marca-sobre)");
+    }
+  });
+
+  it("nenhuma letra, fio, borda ou foco usa --marca nem --marca-sobre fora de fundo", () => {
+    for (const [seletor, corpo] of blocos) {
+      if (/(^|;)background:var\(--marca\)/.test(corpo)) continue;
+      expect(corpo, seletor).not.toMatch(/(^|;)color:var\(--marca\)/);
+      // Letra --marca-sobre só dentro de um fundo da marca (cartão, botão, barra, cabeçalho).
+      if (!/ax-resultado|escuro|ax-botao|ax-cab|ax-barra/.test(seletor)) {
+        expect(corpo, seletor).not.toMatch(/(^|;)color:var\(--marca-sobre\)/);
+      }
+      expect(corpo, seletor).not.toMatch(
+        /(outline|outline-color|border-color|border-left):[^;]*var\(--marca\)/,
+      );
+    }
+  });
+
+  it("a letra do cabeçalho vem de --cab-sobre (no Delicado o cabeçalho é claro)", () => {
+    for (const [seletor, corpo] of blocos) {
+      if (!seletor.includes("ax-cab")) continue;
+      expect(corpo, seletor).not.toMatch(/(^|;)color:var\(--marca/);
+    }
+  });
+});

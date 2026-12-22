@@ -173,3 +173,22 @@ describe("A1.11 molduras: cada empresa recebe o próprio tema", () => {
     expect(r.body).not.toContain("/tema/v1/");
   });
 });
+
+describe("A1.16 Delicado sem cor e páginas de marcar do link", () => {
+  it("Delicado sem cor escolhida usa a terracota padrão do estilo", async () => {
+    await salvarTema(
+      empB,
+      parseContaId(
+        await contaComSenha(a.dono, { email: "y@b.test", empresaId: empB, papel: "funcionario" }),
+      ),
+      {
+        estilo: "delicado",
+        cor: null,
+      },
+    );
+    const s = await logadoComo("dono@b.test");
+    const r = await obter(s, "/painel");
+    expect(r.body).toContain(ESTILO_DELICADO);
+    expect(r.body).toContain('href="/tema/v1/8a6f5a.css"');
+  });
+});
