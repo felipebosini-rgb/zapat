@@ -1,3 +1,4 @@
+import type { LinhaDaMudanca } from "../dominio/mudancas.ts";
 import { html } from "../web/html.ts";
 import type { MensagemEmail } from "./enviador.ts";
 
@@ -66,6 +67,66 @@ export function modeloRedefinicao(d: DadosModelo): MensagemEmail {
   return {
     para: d.para,
     assunto: "Redefinição de senha no painel da Axiordos",
+    texto,
+    html: corpo.valor,
+  };
+}
+
+/** Assunto fixo do aviso de mudança de dinheiro: nada de dado nele. */
+export const ASSUNTO_MUDANCA_DE_DINHEIRO = "Mudança de preço ou desconto na sua secretária";
+
+/** Link do histórico, montado a partir de PAINEL_URL_BASE. É o único endereço do aviso. */
+export function linkDoHistorico(painelUrlBase: string): string {
+  return new URL("/painel/secretaria/historico", painelUrlBase).toString();
+}
+
+export interface DadosMudancaDeDinheiro {
+  readonly para: string;
+  readonly nome: string;
+  readonly autorNome: string;
+  /** Quando a mudança foi feita, já formatado no fuso da empresa ("05/01/2027 às 09:30"). */
+  readonly quando: string;
+  readonly linhas: readonly LinhaDaMudanca[];
+  readonly painelUrlBase: string;
+}
+
+/** Caracteres de controle (inclui \r, \n, U+2028 e U+2029) viram um espaço: nada quebra a linha do cabeçalho. */
+const CONTROLE = /[\p{Cc}\u2028\u2029]+/gu;
+const sanear = (texto: string): string => texto.replace(CONTROLE, " ");
+
+/** Aviso de mudança de dinheiro (fatia 2.1c-1, PR B): conta o que mudou e leva ao histórico, sem link de desfazer. */
+export function modeloMudancaDeDinheiro(d: DadosMudancaDeDinheiro): MensagemEmail {
+  const nome = sanear(d.nome);
+  const autorNome = sanear(d.autorNome);
+  const linhas = d.linhas.map((l) => ({
+    rotulo: sanear(l.rotulo),
+    antes: sanear(l.antes),
+    depois: sanear(l.depois),
+  }));
+  const link = linkDoHistorico(d.painelUrlBase);
+  const texto = [
+    `Olá, ${nome}.`,
+    "",
+    `${autorNome} mudou preço ou desconto da sua secretária por mensagem, em ${d.quando}.`,
+    "",
+    ...linhas.map((l) => `${l.rotulo}: de ${l.antes} para ${l.depois}`),
+    "",
+    "Para ver o histórico, entre no painel:",
+    link,
+    "",
+    "Não foi você? Entre no painel e toque em Desfazer.",
+  ].join("\n");
+  const corpo = html`<p>Olá, ${nome}.</p>
+<p>${autorNome} mudou preço ou desconto da sua secretária por mensagem, em ${d.quando}.</p>
+<ul>
+${linhas.map((l) => html`<li>${l.rotulo}: de ${l.antes} para ${l.depois}</li>`)}
+</ul>
+<p>Para ver o histórico, entre no painel:</p>
+<p><a href="${link}">Abrir o histórico de mudanças</a></p>
+<p>Não foi você? Entre no painel e toque em Desfazer.</p>`;
+  return {
+    para: d.para,
+    assunto: ASSUNTO_MUDANCA_DE_DINHEIRO,
     texto,
     html: corpo.valor,
   };

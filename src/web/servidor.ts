@@ -6,11 +6,13 @@ import fastifyHelmet from "@fastify/helmet";
 import fastifyStatic from "@fastify/static";
 import Fastify, { type FastifyInstance, type RouteOptions } from "fastify";
 import type { ArmazenamentoFotos } from "../armazenamento/fotos.ts";
+import { criarEnvioDeAvisos, type EnvioDeAvisos } from "../avisos/envio.ts";
 import {
   type ConfigAmbienteSecretaria,
   type ConfigPainel,
   lerConfigSecretaria,
 } from "../config.ts";
+import { avisosEmail } from "../db/avisos-email.ts";
 import { obterCofre } from "../db/chaves.ts";
 import { comEmpresa } from "../db/com-empresa.ts";
 import { criarOrcamentosPainel, type OrcamentosPainel } from "../db/orcamentos-painel.ts";
@@ -37,6 +39,7 @@ import { registrarPainel } from "./rotas/painel.ts";
 import { registrarProfissionais } from "./rotas/profissionais.ts";
 import { registrarSecretaria } from "./rotas/secretaria.ts";
 import { registrarSecretariaDono } from "./rotas/secretaria-dono.ts";
+import { registrarSecretariaHistorico } from "./rotas/secretaria-historico.ts";
 import { registrarSecretariaSimulador } from "./rotas/secretaria-simulador.ts";
 import { registrarSecretariaSimuladorFoto } from "./rotas/secretaria-simulador-foto.ts";
 import { type BuscarSessao, buscarSessaoNoBanco } from "./sessao.ts";
@@ -76,6 +79,12 @@ export interface OpcoesServidor {
    * pasta de `FOTOS_DIR`.
    */
   readonly armazenamentoFotos?: ArmazenamentoFotos | null;
+  /**
+   * Só para testes: o envio dos avisos de e-mail (`painel.avisos`). Padrão: o de produção, sobre a
+   * fila do banco e o `enviador` acima. Criar não toca o banco e não inicia o laço: quem inicia é
+   * `main.ts`, depois de escutar.
+   */
+  readonly avisos?: EnvioDeAvisos;
   /** Só para testes: troca o módulo de orçamentos do painel. */
   readonly orcamentosPainel?: OrcamentosPainel;
   /** Configuração da secretária, para as telas lerem. Padrão: os valores padrão do código. */
@@ -208,9 +217,30 @@ export async function criarServidor(opcoes: OpcoesServidor): Promise<FastifyInst
     app.addHook("onRoute", opcoes.aoRegistrarRota);
   }
 
+  // Os avisos de e-mail (fatia 2.1c-1, PR B): criar não toca o banco e não liga o laço (D28): quem
+  // liga é o `main.ts`, depois de escutar. `parar` roda ao fechar o servidor, para o laço e os envios
+  // em curso não ficarem pendurados.
+  const avisos: EnvioDeAvisos =
+    opcoes.avisos ??
+    criarEnvioDeAvisos({
+      fila: avisosEmail,
+      enviador,
+      urlBase: config.painelUrlBase,
+      relogio: () => new Date(),
+      log: {
+        info: (campos, msg) => app.log.info(campos, msg),
+        warn: (campos, msg) => app.log.warn(campos, msg),
+        error: (campos, msg) => app.log.error(campos, msg),
+      },
+    });
+  app.addHook("onClose", async () => {
+    await avisos.parar();
+  });
+
   app.decorate("painel", {
     config,
     enviador,
+    avisos,
     plataforma: opcoes.plataforma ?? SEM_PLATAFORMA,
     secretaria: opcoes.secretaria ?? null,
     modoDono: opcoes.modoDono ?? null,
@@ -283,6 +313,7 @@ export async function criarServidor(opcoes: OpcoesServidor): Promise<FastifyInst
   registrarSecretariaSimulador(app);
   registrarSecretariaSimuladorFoto(app);
   registrarSecretariaDono(app);
+  registrarSecretariaHistorico(app);
   // Orçamentos do painel (fatia 2.1a). O módulo nasce na primeira requisição: o cofre só existe com
   // o banco e a chave mestra, que um servidor de teste sem banco não tem.
   let orcamentosPainel: OrcamentosPainel | undefined = opcoes.orcamentosPainel;

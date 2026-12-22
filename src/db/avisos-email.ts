@@ -1,0 +1,245 @@
+import { ATOR_AVISOS } from "../dominio/atores.ts";
+import {
+  type CodigoDeEncerramento,
+  type CodigoDeFalhaDeEnvio,
+  type EstadoDoAviso,
+  esperaDepoisDaFalha,
+  RESERVA_MIN,
+  TENTATIVAS_MAX,
+} from "../dominio/avisos.ts";
+import { type EmpresaId, parseEmpresaId } from "../dominio/empresa-id.ts";
+import { descreverItens, type LinhaDaMudanca, lerItens } from "../dominio/mudancas.ts";
+import { type ComEmpresa, comEmpresa as comEmpresaPadrao } from "./com-empresa.ts";
+import type { Executor } from "./erros-plataforma.ts";
+import { obterPool } from "./pool.ts";
+
+/**
+ * A fila dos avisos de e-mail (fatia 2.1c-1, PR B). Toda escrita usa `ATOR_AVISOS` como ator; o
+ * endereço do dono sai só de `app.donos_da_empresa()`, lido no envio. Sem log, sem `.message`.
+ */
+
+export type Reserva =
+  | { readonly tipo: "nada" }
+  | { readonly tipo: "encerrado"; readonly avisoId: string; readonly codigo: CodigoDeEncerramento }
+  | {
+      readonly tipo: "enviar";
+      readonly avisoId: string;
+      readonly mudancaId: string;
+      readonly tentativa: number;
+      readonly para: string;
+      readonly nomeDoDono: string;
+      readonly autorNome: string;
+      readonly criadoEm: Date;
+      readonly fuso: string;
+      readonly linhas: readonly LinhaDaMudanca[];
+    };
+
+export interface AvisosEmail {
+  empresasParaAvisos(): Promise<EmpresaId[]>;
+  reservarProximo(empresaId: EmpresaId, agora: Date): Promise<Reserva>;
+  registrarEnviado(
+    empresaId: EmpresaId,
+    avisoId: string,
+    tentativa: number,
+    agora: Date,
+  ): Promise<boolean>;
+  registrarFalha(
+    empresaId: EmpresaId,
+    avisoId: string,
+    tentativa: number,
+    codigo: CodigoDeFalhaDeEnvio,
+    agora: Date,
+  ): Promise<boolean>;
+  estadosPorMudanca(
+    empresaId: EmpresaId,
+    mudancaIds: readonly string[],
+  ): Promise<Map<string, EstadoDoAviso[]>>;
+}
+
+interface AvisoVencido {
+  id: string;
+  mudanca_id: string;
+  conta_id: string;
+  tentativas: number;
+}
+
+interface DonoAtivo {
+  conta_id: string;
+  nome: string;
+  email: string;
+}
+
+const MINUTO_MS = 60_000;
+
+export function criarAvisosEmail({
+  comEmpresa,
+  executor,
+}: {
+  comEmpresa: ComEmpresa;
+  executor: Executor;
+}): AvisosEmail {
+  return {
+    async empresasParaAvisos() {
+      const { rows } = await executor.query<{ empresa_id: string }>(
+        "SELECT empresa_id FROM app.empresas_para_avisos()",
+      );
+      return rows.map((r) => parseEmpresaId(r.empresa_id));
+    },
+
+    reservarProximo(empresaId, agora) {
+      return comEmpresa(
+        empresaId,
+        async (tx): Promise<Reserva> => {
+          // 1. O aviso vencido: pendente e (primeira tentativa ou prazo de espera passado). Um só.
+          const vencidos = await tx.query<AvisoVencido>(
+            `SELECT id, mudanca_id, conta_id, tentativas
+               FROM public.avisos_email
+              WHERE estado = 'pendente' AND (tentativas = 0 OR proxima_em <= $1)
+              ORDER BY proxima_em, id
+              LIMIT 1
+                FOR UPDATE OF avisos_email SKIP LOCKED`,
+            [agora],
+          );
+          const aviso = vencidos.rows[0];
+          if (!aviso) {
+            return { tipo: "nada" };
+          }
+          const encerrar = async (codigo: CodigoDeEncerramento): Promise<Reserva> => {
+            await tx.query(
+              "UPDATE public.avisos_email SET estado = 'falhou', erro = $2 WHERE id = $1",
+              [aviso.id, codigo],
+            );
+            return { tipo: "encerrado", avisoId: aviso.id, codigo };
+          };
+
+          // 2. A empresa ainda está ativa (leitura simples, sem trava).
+          const empresa = await tx.query<{ ativo: boolean; fuso_horario: string }>(
+            "SELECT ativo, fuso_horario FROM public.empresas WHERE id = $1",
+            [empresaId],
+          );
+          const linhaEmpresa = empresa.rows[0];
+          if (!linhaEmpresa?.ativo) {
+            return encerrar("empresa_inativa");
+          }
+
+          // 3. A última tentativa já foi reservada e o resultado nunca chegou (D23).
+          if (aviso.tentativas >= TENTATIVAS_MAX) {
+            return encerrar("sem_resposta");
+          }
+
+          // 4. O dono do aviso ainda é dono ativo desta empresa; o endereço vem só daqui.
+          const donos = await tx.query<DonoAtivo>(
+            "SELECT conta_id, nome, email FROM app.donos_da_empresa()",
+          );
+          const dono = donos.rows.find((d) => d.conta_id === aviso.conta_id);
+          if (!dono || dono.email === "") {
+            return encerrar("destinatario_inativo");
+          }
+
+          // 5. A mudança existe e as linhas são legíveis.
+          const mudanca = await tx.query<{
+            autor_nome: string;
+            criado_em: Date;
+            itens: unknown;
+          }>("SELECT autor_nome, criado_em, itens FROM public.mudancas_config WHERE id = $1", [
+            aviso.mudanca_id,
+          ]);
+          const linha = mudanca.rows[0];
+          const itens = linha ? lerItens(linha.itens) : null;
+          if (!linha || itens === null) {
+            return encerrar("mudanca_invalida");
+          }
+
+          // 6. Reserva: conta a tentativa e segura o aviso pela reserva.
+          const reservado = await tx.query<{ tentativas: number }>(
+            `UPDATE public.avisos_email
+                SET tentativas = tentativas + 1, proxima_em = $2
+              WHERE id = $1
+              RETURNING tentativas`,
+            [aviso.id, new Date(agora.getTime() + RESERVA_MIN * MINUTO_MS)],
+          );
+          const tentativa = reservado.rows[0]?.tentativas;
+          if (tentativa === undefined) {
+            return encerrar("mudanca_invalida");
+          }
+          return {
+            tipo: "enviar",
+            avisoId: aviso.id,
+            mudancaId: aviso.mudanca_id,
+            tentativa,
+            para: dono.email,
+            nomeDoDono: dono.nome,
+            autorNome: linha.autor_nome,
+            criadoEm: linha.criado_em,
+            fuso: linhaEmpresa.fuso_horario,
+            linhas: descreverItens(itens),
+          };
+        },
+        { atorId: ATOR_AVISOS },
+      );
+    },
+
+    async registrarEnviado(empresaId, avisoId, tentativa, agora) {
+      const r = await comEmpresa(
+        empresaId,
+        (tx) =>
+          tx.query(
+            `UPDATE public.avisos_email
+                SET estado = 'enviado', enviado_em = $3, erro = NULL
+              WHERE id = $1 AND estado = 'pendente' AND tentativas = $2`,
+            [avisoId, tentativa, agora],
+          ),
+        { atorId: ATOR_AVISOS },
+      );
+      return r.rowCount === 1;
+    },
+
+    async registrarFalha(empresaId, avisoId, tentativa, codigo, agora) {
+      const espera = esperaDepoisDaFalha(tentativa);
+      const r = await comEmpresa(
+        empresaId,
+        (tx) =>
+          espera === null
+            ? tx.query(
+                `UPDATE public.avisos_email
+                    SET estado = 'falhou', erro = $3
+                  WHERE id = $1 AND estado = 'pendente' AND tentativas = $2`,
+                [avisoId, tentativa, codigo],
+              )
+            : tx.query(
+                `UPDATE public.avisos_email
+                    SET proxima_em = $3, erro = $4
+                  WHERE id = $1 AND estado = 'pendente' AND tentativas = $2`,
+                [avisoId, tentativa, new Date(agora.getTime() + espera * MINUTO_MS), codigo],
+              ),
+        { atorId: ATOR_AVISOS },
+      );
+      return r.rowCount === 1;
+    },
+
+    async estadosPorMudanca(empresaId, mudancaIds) {
+      const mapa = new Map<string, EstadoDoAviso[]>();
+      if (mudancaIds.length === 0) {
+        return mapa;
+      }
+      const r = await comEmpresa(empresaId, (tx) =>
+        tx.query<{ mudanca_id: string; estado: EstadoDoAviso }>(
+          "SELECT mudanca_id, estado FROM public.avisos_email WHERE mudanca_id = ANY($1::uuid[])",
+          [mudancaIds],
+        ),
+      );
+      for (const linha of r.rows) {
+        const lista = mapa.get(linha.mudanca_id) ?? [];
+        lista.push(linha.estado);
+        mapa.set(linha.mudanca_id, lista);
+      }
+      return mapa;
+    },
+  };
+}
+
+/** A fila sobre o pool padrão (zapat_app). O pool só nasce na primeira consulta: importar não toca o banco. */
+export const avisosEmail: AvisosEmail = criarAvisosEmail({
+  comEmpresa: comEmpresaPadrao,
+  executor: { query: (texto, valores) => obterPool().query(texto, valores) },
+});

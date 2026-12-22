@@ -1,3 +1,4 @@
+import type { EnvioDeAvisos } from "../avisos/envio.ts";
 import type { ConfigAmbienteSecretaria, ConfigPainel } from "../config.ts";
 import type { Plataforma } from "../db/plataforma.ts";
 import type { EnviadorEmail } from "../email/enviador.ts";
@@ -9,6 +10,8 @@ import type { BuscarSessao } from "./sessao.ts";
 export interface ContextoPainel {
   readonly config: ConfigPainel;
   readonly enviador: EnviadorEmail;
+  /** Envio dos avisos de e-mail das mudanças de dinheiro (fatia 2.1c-1, PR B). Só `main.ts` chama `iniciar`. */
+  readonly avisos: EnvioDeAvisos;
   readonly buscarSessao: BuscarSessao;
   /** Acesso ao schema `plataforma` (login, sessão, redefinição, administração). */
   readonly plataforma: Plataforma;

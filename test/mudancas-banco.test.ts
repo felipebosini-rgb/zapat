@@ -449,15 +449,15 @@ describe("MP-B4 app.donos_da_empresa(): só os donos ativos da empresa do contex
   });
 });
 
-describe("MP-B5 app.empresas_para_avisos(): empresas com dono ativo, uma vez cada", () => {
-  it("A (2 donos ativos), B (1 dono ativo), C (só dono inativo), D (só funcionário): exatamente A e B", async () => {
+describe("MP-B5 app.empresas_para_avisos(): empresas com algum dono (ativo ou não), uma vez cada", () => {
+  it("A (2 donos ativos), B (1 dono ativo), C (só dono inativo, D34), D (só funcionário): exatamente A, B e C", async () => {
     await semearConta(a, w.empresa, { papel: "dono" });
     const c = await semearEmpresa(a, { nome: "Salão C" });
     await semearConta(a, c, { papel: "dono", ativo: false });
     const d = await semearEmpresa(a, { nome: "Salão D" });
     await semearConta(a, d, { papel: "funcionario" });
 
-    const esperado = [w.empresa, b.empresa].sort();
+    const esperado = [w.empresa, b.empresa, c].sort();
     const semContexto = await a.pool.query<{ empresa_id: string }>(
       "SELECT empresa_id FROM app.empresas_para_avisos()",
     );

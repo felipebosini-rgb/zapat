@@ -1,0 +1,743 @@
+import { randomUUID } from "node:crypto";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import type { EmpresaId } from "../src/dominio/empresa-id.ts";
+import { aguardarTarefasPosteriores } from "../src/web/contexto.ts";
+import { paginaErro } from "../src/web/layout.ts";
+import { formatarDiaHora } from "../src/web/rotas/agenda.ts";
+import {
+  lerCursor,
+  NOTA_DO_DESFAZER,
+  TEXTO_HISTORICO_VAZIO,
+  TEXTO_JA_ALTERADO,
+  TEXTO_NOME_REPETIDO,
+  TEXTO_PRECO_ZERADO,
+} from "../src/web/rotas/secretaria-historico.ts";
+import { contaComSenha, novoNavegador, postarLogado } from "./ajudantes/acesso.ts";
+import { comoDonoAtor, semearServico } from "./ajudantes/agenda.ts";
+import { comoDono } from "./ajudantes/banco.ts";
+import { texto } from "./ajudantes/modelo-falso.ts";
+import {
+  type AmbienteDonoWeb,
+  abrirAmbienteDonoWeb,
+  fecharAmbienteDonoWeb,
+  limparAmbienteDonoWeb,
+} from "./ajudantes/modo-dono-web.ts";
+import {
+  avisosDe,
+  precoItem,
+  semearMudanca,
+  semearMudancasNoMesmoInstante,
+} from "./ajudantes/mudancas.ts";
+import {
+  criarFuncionarioA,
+  EMAIL_ADMIN,
+  EMAIL_DONO_A,
+  EMAIL_FUNCIONARIO_A,
+  entrarComo,
+  entrarComoAdminAtuando,
+  type MundoWeb,
+  montarMundoWeb,
+} from "./ajudantes/secretaria-web.ts";
+import { criarServidorDeTeste, obter, postarForm } from "./ajudantes/web.ts";
+
+/**
+ * Fatia 2.1c-1 (PR B, HW e AV-W): o histórico, o desfazer e a ligação do envio na web. Só o modelo
+ * falso e o enviador falso; nenhuma chamada à API real.
+ */
+
+const URL_HISTORICO = "/painel/secretaria/historico";
+const URL_DONO = "/painel/secretaria/dono";
+const URL_DONO_MENSAGEM = "/painel/secretaria/dono/mensagem";
+const CONFIG_OK = {
+  nomeAtendente: "Ana",
+  tom: "informal" as const,
+  informarPrecos: true,
+  informacoesNegocio: "Atendemos de segunda a sábado.",
+};
+const PAGINA_403 = paginaErro(403, "Acesso negado", "Você não tem permissão para ver esta página.");
+
+let w: AmbienteDonoWeb;
+let mundo: MundoWeb;
+
+beforeAll(async () => {
+  w = await abrirAmbienteDonoWeb();
+});
+afterAll(async () => {
+  await fecharAmbienteDonoWeb(w);
+});
+beforeEach(async () => {
+  await limparAmbienteDonoWeb(w);
+  mundo = await montarMundoWeb(w);
+});
+
+async function configurar(empresa: EmpresaId): Promise<void> {
+  const r = await w.s.config.salvarConfigSecretaria(empresa, w.db.ator, CONFIG_OK);
+  expect(r.ok).toBe(true);
+}
+
+/** Uma consulta como dono do banco, com a empresa no contexto (FORCE RLS). */
+async function consulta<T extends Record<string, unknown>>(
+  empresa: EmpresaId,
+  sql: string,
+  valores: unknown[] = [],
+): Promise<T[]> {
+  return comoDono(w.db.dono, empresa, async (c) => {
+    const { rows } = await c.query<T>(sql, valores);
+    return rows;
+  });
+}
+
+async function contar(empresa: EmpresaId, tabela: string): Promise<number> {
+  const rows = await consulta<{ n: number }>(
+    empresa,
+    `SELECT count(*)::int AS n FROM public.${tabela}`,
+  );
+  return Number(rows[0]?.n);
+}
+
+async function precoDe(empresa: EmpresaId, servico: string): Promise<number> {
+  const rows = await consulta<{ preco: number }>(
+    empresa,
+    "SELECT preco_centavos AS preco FROM public.servicos WHERE id = $1",
+    [servico],
+  );
+  return Number(rows[0]?.preco);
+}
+
+/** Estado que o GET não pode mudar: mudanças, avisos (estado e tentativas), auditoria e preço. */
+async function fotografia(empresa: EmpresaId, servico: string) {
+  return {
+    mudancas: await contar(empresa, "mudancas_config"),
+    avisos: (
+      await consulta<{ estado: string; tentativas: number }>(
+        empresa,
+        "SELECT estado, tentativas FROM public.avisos_email ORDER BY id",
+      )
+    ).map((l) => `${l.estado}/${l.tentativas}`),
+    auditoria: await contar(empresa, "auditoria"),
+    preco: await precoDe(empresa, servico),
+  };
+}
+
+/** Id da mudança mais recente de uma empresa (origem do painel ou do desfazer). */
+async function ultimaMudanca(
+  empresa: EmpresaId,
+  origem: "modo_dono" | "desfazer",
+): Promise<string> {
+  const rows = await consulta<{ id: string }>(
+    empresa,
+    "SELECT id FROM public.mudancas_config WHERE origem = $1 ORDER BY criado_em DESC, id DESC LIMIT 1",
+    [origem],
+  );
+  return String(rows[0]?.id);
+}
+
+/** Mudança de preço 5000 para 5500 da empresa A (serviço "Corte" do mundo). */
+async function mudancaDePreco(): Promise<string> {
+  return semearMudanca(w.db, {
+    empresa: mundo.empA,
+    conta: mundo.contaDonoA,
+    tipo: "mudar_preco",
+    itens: [precoItem(mundo.m.servico, 5000, 5500)],
+  });
+}
+
+const linkDesfazer = (id: string): string => `${URL_HISTORICO}/${id}/desfazer`;
+
+/** Instante de criação de uma mudança (lido do banco). */
+async function criadoEm(id: string): Promise<Date> {
+  const rows = await consulta<{ criado_em: Date }>(
+    mundo.empA,
+    "SELECT criado_em FROM public.mudancas_config WHERE id = $1",
+    [id],
+  );
+  return rows[0]?.criado_em ?? new Date(0);
+}
+
+/** Células de cada linha de tabela, na ordem do HTML: um vetor por `<tr>` (confere coluna a coluna). */
+function linhasDaTabela(corpo: string): string[][] {
+  return [...corpo.matchAll(/<tr>(.*?)<\/tr>/gs)].map((tr) =>
+    [...(tr[1] ?? "").matchAll(/<t[hd]>(.*?)<\/t[hd]>/gs)].map((c) => c[1] ?? ""),
+  );
+}
+
+/**
+ * Resposta da promessa, ou null se ela não chega em `ms`. É só uma guarda para o teste não ficar
+ * pendurado quando a resposta espera o envio; não mede a duração de nada.
+ */
+function respostaEmAte<T>(p: Promise<T>, ms: number): Promise<T | null> {
+  let relogio: ReturnType<typeof setTimeout> | undefined;
+  const guarda = new Promise<null>((r) => {
+    relogio = setTimeout(() => r(null), ms);
+  });
+  return Promise.race([p, guarda]).finally(() => clearTimeout(relogio));
+}
+
+describe("AV-W: ligação do envio na web (PR B)", () => {
+  it("AV-W1 a 1ª tentativa sai depois da resposta do Falar como dono: um e-mail ao dono A, e o segundo POST não manda outro", async () => {
+    await configurar(mundo.empA);
+    const id = await mudancaDePreco();
+    const dono = await entrarComo(w, EMAIL_DONO_A);
+    w.usar([texto("Olá!")]);
+    const p = await postarLogado(dono, URL_DONO_MENSAGEM, { texto: "oi" });
+    expect(p.statusCode).toBe(303);
+    await aguardarTarefasPosteriores(w.servidor.app.painel);
+    const enviados = w.servidor.enviador.para(EMAIL_DONO_A);
+    expect(enviados).toHaveLength(1);
+    expect(enviados[0]?.assunto).toBe("Mudança de preço ou desconto na sua secretária");
+    expect(enviados[0]?.texto).toContain("https://painel.teste/painel/secretaria/historico");
+    const [linha] = (await avisosDe(w.db, mundo.empA)).filter((l) => l.mudanca_id === id);
+    expect(linha?.estado).toBe("enviado");
+    w.usar([texto("Certo.")]);
+    await postarLogado(dono, URL_DONO_MENSAGEM, { texto: "de novo" });
+    await aguardarTarefasPosteriores(w.servidor.app.painel);
+    expect(w.servidor.enviador.para(EMAIL_DONO_A)).toHaveLength(1);
+  });
+
+  it("AV-W2 POST com texto vazio (400): nenhuma tarefa agendada e nenhum e-mail", async () => {
+    await configurar(mundo.empA);
+    await mudancaDePreco();
+    const dono = await entrarComo(w, EMAIL_DONO_A);
+    const p = await postarLogado(dono, URL_DONO_MENSAGEM, { texto: "   " });
+    expect(p.statusCode).toBe(400);
+    expect(w.servidor.app.painel.tarefasPosteriores.size).toBe(0);
+    expect(w.servidor.enviador.enviados).toHaveLength(0);
+  });
+
+  it("AV-W3 o servidor recém-criado não envia sozinho; depois de fechar(), enviarDaEmpresa devolve zeros", async () => {
+    await mudancaDePreco();
+    const novo = await criarServidorDeTeste({ plataforma: w.web.plat });
+    expect(novo.app.painel.avisos).toBeDefined();
+    await new Promise((r) => setTimeout(r, 100));
+    expect((await avisosDe(w.db, mundo.empA)).map((l) => l.tentativas)).toEqual([0]);
+    await novo.fechar();
+    expect(await novo.app.painel.avisos.enviarDaEmpresa(mundo.empA)).toEqual({
+      enviados: 0,
+      falhas: 0,
+    });
+    expect(novo.enviador.enviados).toHaveLength(0);
+  });
+
+  it("AV-W4 o 303 chega com o envio ainda travado: o envio sai depois da resposta (sem medir tempo)", async () => {
+    await configurar(mundo.empA);
+    await mudancaDePreco();
+    const dono = await entrarComo(w, EMAIL_DONO_A);
+    const enviador = w.servidor.enviador;
+    const original = enviador.enviar.bind(enviador);
+    // O enviador trava numa promessa que só o teste solta, depois do 303. Não há relógio: a ordem é o que se prova.
+    let soltar: () => void = () => {};
+    const solto = new Promise<void>((r) => {
+      soltar = r;
+    });
+    enviador.enviar = async (mensagem) => {
+      await solto;
+      return original(mensagem);
+    };
+    try {
+      w.usar([texto("Olá!")]);
+      // Se a resposta esperasse o envio, a promessa nunca resolveria antes de `soltar`: a guarda devolve null.
+      const p = await respostaEmAte(postarLogado(dono, URL_DONO_MENSAGEM, { texto: "oi" }), 10_000);
+      expect(p).not.toBeNull();
+      expect(p?.statusCode).toBe(303);
+      soltar();
+      await aguardarTarefasPosteriores(w.servidor.app.painel);
+      expect(enviador.para(EMAIL_DONO_A)).toHaveLength(1);
+    } finally {
+      soltar();
+      enviador.enviar = original;
+    }
+  });
+});
+
+describe("HW: histórico e desfazer (PR B)", () => {
+  it("HW-1 funcionário: 403 nas três rotas, com a mesma página de erro das outras telas; nada gravado", async () => {
+    await criarFuncionarioA(w, mundo.empA);
+    await mudancaDePreco();
+    const id = await ultimaMudanca(mundo.empA, "modo_dono");
+    const f = await entrarComo(w, EMAIL_FUNCIONARIO_A);
+    const lista = await obter(f, URL_HISTORICO);
+    const confirmacao = await obter(f, linkDesfazer(id));
+    const post = await postarLogado(f, linkDesfazer(id), {});
+    expect(lista.statusCode).toBe(403);
+    expect(lista.body).toBe(PAGINA_403);
+    expect(confirmacao.statusCode).toBe(403);
+    expect(confirmacao.body).toBe(PAGINA_403);
+    expect(post.statusCode).toBe(403);
+    expect(await precoDe(mundo.empA, mundo.m.servico)).toBe(5500);
+    expect(await contar(mundo.empA, "mudancas_config")).toBe(1);
+  });
+
+  it("HW-2 sem sessão vai para /entrar; administrador sem empresa em atuação vai para /admin (GET e POST)", async () => {
+    const anonimo = novoNavegador(w.servidor);
+    const sem = await obter(anonimo, URL_HISTORICO);
+    expect(sem.statusCode).toBe(303);
+    expect(sem.headers.location).toBe("/entrar");
+    await contaComSenha(w.db.dono, { email: EMAIL_ADMIN, papel: "admin_axiordos", nome: "Admin" });
+    const adm = await entrarComo(w, EMAIL_ADMIN);
+    const g = await obter(adm, URL_HISTORICO);
+    expect(g.statusCode).toBe(303);
+    expect(g.headers.location).toBe("/admin");
+    const p = await postarLogado(adm, linkDesfazer(randomUUID()), {});
+    expect(p.statusCode).toBe(303);
+    expect(p.headers.location).toBe("/admin");
+  });
+
+  it("HW-3 dono A vê a mudança: autor, dia e hora no fuso, as linhas (antes e depois na ordem) e o link de desfazer com o id", async () => {
+    const id = await mudancaDePreco();
+    const criado = (
+      await consulta<{ criado_em: Date }>(
+        mundo.empA,
+        "SELECT criado_em FROM public.mudancas_config WHERE id = $1",
+        [id],
+      )
+    )[0]?.criado_em;
+    const dono = await entrarComo(w, EMAIL_DONO_A);
+    const r = await obter(dono, URL_HISTORICO);
+    expect(r.statusCode).toBe(200);
+    expect(r.body).toContain("Dona Ju");
+    expect(r.body).toContain("<ul><li>Corte: preço: de R$ 50,00 para R$ 55,00</li></ul>");
+    expect(r.body).toContain(formatarDiaHora(criado ?? new Date(0), "America/Sao_Paulo"));
+    expect(r.body).toContain(`href="${linkDesfazer(id)}"`);
+    // A lista do histórico não é numerada: não recomeça a cada página.
+    expect(r.body).not.toContain("<ol>");
+    // O selo é só da linha que desfaz outra (revisão 3, D2).
+    expect(r.body).not.toContain("Desfez uma mudança");
+  });
+
+  it("HW-4 página vazia: o texto de vazio e nenhum link de mudanças mais antigas", async () => {
+    const dono = await entrarComo(w, EMAIL_DONO_A);
+    const r = await obter(dono, URL_HISTORICO);
+    expect(r.statusCode).toBe(200);
+    expect(r.body).toContain(TEXTO_HISTORICO_VAZIO);
+    expect(r.body).not.toContain("Mudanças mais antigas");
+  });
+
+  it("HW-5 mudança da empresa B vista pelo dono A: fora da lista, 404 nos dois passos, e nada muda em B", async () => {
+    const servicoB = await semearServico(w.db, mundo.empB);
+    const idB = await semearMudanca(w.db, {
+      empresa: mundo.empB,
+      conta: mundo.contaDonoB,
+      tipo: "mudar_preco",
+      itens: [precoItem(servicoB, 5000, 5500)],
+    });
+    const antesMudancas = await contar(mundo.empB, "mudancas_config");
+    const dono = await entrarComo(w, EMAIL_DONO_A);
+    const lista = await obter(dono, URL_HISTORICO);
+    expect(lista.body).not.toContain(idB);
+    expect((await obter(dono, linkDesfazer(idB))).statusCode).toBe(404);
+    expect((await postarLogado(dono, linkDesfazer(idB), {})).statusCode).toBe(404);
+    expect(await precoDe(mundo.empB, servicoB)).toBe(5500);
+    expect(await contar(mundo.empB, "mudancas_config")).toBe(antesMudancas);
+  });
+
+  it("HW-6 ids tortos e inexistentes: 404 no GET e no POST", async () => {
+    const dono = await entrarComo(w, EMAIL_DONO_A);
+    for (const id of ["abc", randomUUID()]) {
+      expect((await obter(dono, linkDesfazer(id))).statusCode).toBe(404);
+      expect((await postarLogado(dono, linkDesfazer(id), {})).statusCode).toBe(404);
+    }
+  });
+
+  it("HW-7 POST sem _csrf e POST com Origin de fora: 403, preço igual e uma linha no histórico", async () => {
+    const id = await mudancaDePreco();
+    const dono = await entrarComo(w, EMAIL_DONO_A);
+    expect((await postarForm(dono, linkDesfazer(id), {})).statusCode).toBe(403);
+    const deFora = await postarLogado(
+      dono,
+      linkDesfazer(id),
+      {},
+      { origin: "https://mau.exemplo" },
+    );
+    expect(deFora.statusCode).toBe(403);
+    expect(await precoDe(mundo.empA, mundo.m.servico)).toBe(5500);
+    expect(await contar(mundo.empA, "mudancas_config")).toBe(1);
+  });
+
+  it("HW-8 o GET nunca grava: contagens, avisos, auditoria e preço iguais antes e depois de todos os GET", async () => {
+    await mudancaDePreco();
+    const id = await ultimaMudanca(mundo.empA, "modo_dono");
+    const antes = await fotografia(mundo.empA, mundo.m.servico);
+    const dono = await entrarComo(w, EMAIL_DONO_A);
+    await obter(dono, URL_HISTORICO);
+    await obter(dono, `${URL_HISTORICO}?c=${Date.now()}_${randomUUID()}`);
+    await obter(dono, `${URL_HISTORICO}?ok=desfeita&aviso=ja_desfeita`);
+    await obter(dono, linkDesfazer(id));
+    expect(await fotografia(mundo.empA, mundo.m.servico)).toEqual(antes);
+  });
+
+  it("HW-9 desfazer: a confirmação mostra o que volta; o POST volta o preço e a lista mostra a desfeita, sem link e sem aviso novo", async () => {
+    const id = await mudancaDePreco();
+    const avisosAntes = (await avisosDe(w.db, mundo.empA)).length;
+    const criado = await criadoEm(id);
+    const dono = await entrarComo(w, EMAIL_DONO_A);
+    const g = await obter(dono, linkDesfazer(id));
+    expect(g.body).toContain(
+      `<strong>Dona Ju</strong>, ${formatarDiaHora(criado, "America/Sao_Paulo")}`,
+    );
+    expect(g.body).toContain('<table class="ax-tabela">');
+    // A linha que volta: o que está agora é R$ 55,00 e volta para R$ 50,00, nessas colunas.
+    expect(linhasDaTabela(g.body)).toEqual(
+      expect.arrayContaining([
+        ["Item", "Como está pela mudança", "Volta para"],
+        ["Corte: preço", "R$ 55,00", "R$ 50,00"],
+      ]),
+    );
+    expect(g.body).toContain(NOTA_DO_DESFAZER);
+    const p = await postarLogado(dono, linkDesfazer(id), {});
+    expect(p.statusCode).toBe(303);
+    expect(p.headers.location).toBe(`${URL_HISTORICO}?ok=desfeita`);
+    expect(await precoDe(mundo.empA, mundo.m.servico)).toBe(5000);
+    expect(await contar(mundo.empA, "mudancas_config")).toBe(2);
+    const lista = await obter(dono, `${URL_HISTORICO}?ok=desfeita`);
+    expect(lista.body).toContain("Mudança desfeita.");
+    expect(lista.body).toContain("Desfeita em");
+    expect(lista.body).toContain('<span class="ax-selo vazado">Desfez uma mudança</span>');
+    expect(lista.body).not.toMatch(/\/desfazer"/);
+    expect((await avisosDe(w.db, mundo.empA)).length).toBe(avisosAntes);
+  });
+
+  it("HW-10 o segundo desfazer é recusado com a mensagem de já desfeita; nenhuma linha a mais; a confirmação mostra a hora do desfazer", async () => {
+    const id = await mudancaDePreco();
+    // O criado_em da mudança recua duas horas (como HW-26): sem isso, a hora da mudança e a do desfazer caem no mesmo minuto.
+    await comoDonoAtor(w.db.dono, mundo.empA, mundo.contaDonoA, async (c) => {
+      await c.query(
+        "UPDATE public.mudancas_config SET criado_em = now() - interval '2 hours' WHERE id = $1",
+        [id],
+      );
+    });
+    const dono = await entrarComo(w, EMAIL_DONO_A);
+    await postarLogado(dono, linkDesfazer(id), {});
+    const p = await postarLogado(dono, linkDesfazer(id), {});
+    expect(p.statusCode).toBe(303);
+    expect(p.headers.location).toBe(`${URL_HISTORICO}?aviso=ja_desfeita`);
+    const lista = await obter(dono, `${URL_HISTORICO}?aviso=ja_desfeita`);
+    expect(lista.body).toContain("Esta mudança já foi desfeita.");
+    expect(await precoDe(mundo.empA, mundo.m.servico)).toBe(5000);
+    expect(await contar(mundo.empA, "mudancas_config")).toBe(2);
+    const confirmacao = await obter(dono, linkDesfazer(id));
+    expect(confirmacao.body).not.toContain(`action="${linkDesfazer(id)}"`);
+    const desfeita = await criadoEm(await ultimaMudanca(mundo.empA, "desfazer"));
+    const daMudanca = await criadoEm(id);
+    expect(formatarDiaHora(desfeita, "America/Sao_Paulo")).not.toBe(
+      formatarDiaHora(daMudanca, "America/Sao_Paulo"),
+    );
+    expect(confirmacao.body).toContain(
+      `Esta mudança já foi desfeita em ${formatarDiaHora(desfeita, "America/Sao_Paulo")}.`,
+    );
+  });
+
+  it("HW-11 desfazer de um desfazer: recusado; a confirmação dele não tem formulário", async () => {
+    const id = await mudancaDePreco();
+    const dono = await entrarComo(w, EMAIL_DONO_A);
+    await postarLogado(dono, linkDesfazer(id), {});
+    const idDesfazer = await ultimaMudanca(mundo.empA, "desfazer");
+    const p = await postarLogado(dono, linkDesfazer(idDesfazer), {});
+    expect(p.statusCode).toBe(303);
+    expect(p.headers.location).toBe(`${URL_HISTORICO}?aviso=nao_e_mudanca`);
+    const g = await obter(dono, linkDesfazer(idDesfazer));
+    expect(g.body).not.toContain(`action="${linkDesfazer(idDesfazer)}"`);
+    expect(g.body).toContain("Um desfazer não pode ser desfeito.");
+  });
+
+  it("HW-12 ja_alterado: o painel mexeu no preço; 409, a tabela do atual e sem formulário; nada gravado", async () => {
+    const id = await mudancaDePreco();
+    await comoDonoAtor(w.db.dono, mundo.empA, mundo.contaDonoA, async (c) => {
+      await c.query("UPDATE public.servicos SET preco_centavos = 6000 WHERE id = $1", [
+        mundo.m.servico,
+      ]);
+    });
+    const dono = await entrarComo(w, EMAIL_DONO_A);
+    const p = await postarLogado(dono, linkDesfazer(id), {});
+    expect(p.statusCode).toBe(409);
+    expect(p.body).toContain(TEXTO_JA_ALTERADO);
+    // "Como a mudança deixou" é R$ 55,00 e "Como está agora" é R$ 60,00: nessa ordem de coluna.
+    expect(linhasDaTabela(p.body)).toEqual(
+      expect.arrayContaining([
+        ["Item", "Como a mudança deixou", "Como está agora"],
+        ["Corte: preço", "R$ 55,00", "R$ 60,00"],
+      ]),
+    );
+    expect(p.body).not.toContain(`action="${linkDesfazer(id)}"`);
+    expect(await precoDe(mundo.empA, mundo.m.servico)).toBe(6000);
+    expect(await contar(mundo.empA, "mudancas_config")).toBe(1);
+  });
+
+  it("HW-13 preco_zerado: 409 com o texto próprio; o preço fica em 5500 e há uma linha", async () => {
+    await comoDonoAtor(w.db.dono, mundo.empA, mundo.contaDonoA, async (c) => {
+      await c.query("UPDATE public.servicos SET preco_centavos = 0 WHERE id = $1", [
+        mundo.m.servico,
+      ]);
+    });
+    const id = await semearMudanca(w.db, {
+      empresa: mundo.empA,
+      conta: mundo.contaDonoA,
+      tipo: "mudar_preco",
+      itens: [precoItem(mundo.m.servico, 0, 5500)],
+    });
+    const dono = await entrarComo(w, EMAIL_DONO_A);
+    const p = await postarLogado(dono, linkDesfazer(id), {});
+    expect(p.statusCode).toBe(409);
+    expect(p.body).toContain(TEXTO_PRECO_ZERADO);
+    expect(p.body).not.toContain(`action="${linkDesfazer(id)}"`);
+    expect(await precoDe(mundo.empA, mundo.m.servico)).toBe(5500);
+    expect(await contar(mundo.empA, "mudancas_config")).toBe(1);
+  });
+
+  it("HW-14 nome_repetido: 409 com o texto próprio; nada gravado", async () => {
+    const id = await semearMudanca(w.db, {
+      empresa: mundo.empA,
+      conta: mundo.contaDonoA,
+      tipo: "mudar_servico",
+      itens: [
+        {
+          alvo: "servico",
+          id: mundo.m.servico,
+          nome: "Corte",
+          antes: { nome: "Corte" },
+          depois: { nome: "Corte masculino" },
+        },
+      ],
+    });
+    await semearServico(w.db, mundo.empA, { nome: "Corte" });
+    const dono = await entrarComo(w, EMAIL_DONO_A);
+    const p = await postarLogado(dono, linkDesfazer(id), {});
+    expect(p.statusCode).toBe(409);
+    expect(p.body).toContain(TEXTO_NOME_REPETIDO);
+    const nomes = await consulta<{ nome: string }>(
+      mundo.empA,
+      "SELECT nome FROM public.servicos WHERE id = $1",
+      [mundo.m.servico],
+    );
+    expect(nomes[0]?.nome).toBe("Corte masculino");
+    expect(await contar(mundo.empA, "mudancas_config")).toBe(1);
+  });
+
+  it("HW-15 os três textos de recusa não sugerem tentar de novo depois do ajuste", () => {
+    for (const t of [TEXTO_JA_ALTERADO, TEXTO_PRECO_ZERADO, TEXTO_NOME_REPETIDO]) {
+      expect(t).not.toMatch(/desfa[cç]a de novo|tente de novo|tente novamente|depois desfaz/i);
+    }
+  });
+
+  it("HW-16 51 mudanças no mesmo instante: página 1 com 50 e o link de mais antigas; página 2 com 1 e sem link", async () => {
+    await semearMudancasNoMesmoInstante(w.db, {
+      empresa: mundo.empA,
+      conta: mundo.contaDonoA,
+      quantidade: 51,
+    });
+    const dono = await entrarComo(w, EMAIL_DONO_A);
+    const p1 = await obter(dono, URL_HISTORICO);
+    const ids1 = [
+      ...p1.body.matchAll(/href="\/painel\/secretaria\/historico\/([0-9a-f-]{36})\/desfazer"/g),
+    ].map((m) => m[1]);
+    expect(ids1).toHaveLength(50);
+    const maisAntigas = /href="(\/painel\/secretaria\/historico\?c=[^"]+)"/.exec(p1.body)?.[1];
+    expect(maisAntigas).toBeDefined();
+    expect(p1.body).toContain("Mudanças mais antigas");
+    const p2 = await obter(dono, maisAntigas ?? URL_HISTORICO);
+    const ids2 = [
+      ...p2.body.matchAll(/href="\/painel\/secretaria\/historico\/([0-9a-f-]{36})\/desfazer"/g),
+    ].map((m) => m[1]);
+    expect(ids2).toHaveLength(1);
+    expect(p2.body).not.toContain("Mudanças mais antigas");
+    expect(new Set([...ids1, ...ids2]).size).toBe(51);
+  });
+
+  it("HW-17 cursor inválido: 200 e a primeira página em todos os casos", async () => {
+    await semearMudancasNoMesmoInstante(w.db, {
+      empresa: mundo.empA,
+      conta: mundo.contaDonoA,
+      quantidade: 3,
+    });
+    const dono = await entrarComo(w, EMAIL_DONO_A);
+    const base = await obter(dono, URL_HISTORICO);
+    const primeiro = /href="\/painel\/secretaria\/historico\/([0-9a-f-]{36})\/desfazer"/.exec(
+      base.body,
+    )?.[1];
+    expect(primeiro).toBeDefined();
+    const invalidos = [
+      "c=abc",
+      "c=",
+      "c=123",
+      "c=123_nao-uuid",
+      `c=99999999999999999999_${randomUUID()}`,
+      `c=-5_${randomUUID()}`,
+      "c=a&c=b",
+    ];
+    for (const q of invalidos) {
+      const r = await obter(dono, `${URL_HISTORICO}?${q}`);
+      expect(r.statusCode, q).toBe(200);
+      const achou = /href="\/painel\/secretaria\/historico\/([0-9a-f-]{36})\/desfazer"/.exec(
+        r.body,
+      )?.[1];
+      expect(achou, q).toBe(primeiro);
+    }
+  });
+
+  it("HW-18 lerCursor lê o instante e o uuid em minúsculas", () => {
+    const upper = "ABCDEF12-3456-4789-8ABC-DEF012345678";
+    expect(lerCursor(`1798977600000_${upper}`)).toEqual({
+      criadoEm: new Date(1798977600000),
+      id: upper.toLowerCase(),
+    });
+    expect(new Date(1798977600000).toISOString()).toBe("2027-01-03T12:00:00.000Z");
+    expect(lerCursor([`1_${randomUUID()}`])).toBeNull();
+  });
+
+  it("HW-19 cursor válido mais antigo que tudo: 200, sem mudança e sem erro", async () => {
+    await mudancaDePreco();
+    const dono = await entrarComo(w, EMAIL_DONO_A);
+    const r = await obter(dono, `${URL_HISTORICO}?c=1000_${randomUUID()}`);
+    expect(r.statusCode).toBe(200);
+    expect(r.body).toContain(TEXTO_HISTORICO_VAZIO);
+  });
+
+  it("HW-20 situação do e-mail: enviado, pendente, falhou e nenhum texto na mudança sem dinheiro", async () => {
+    await mudancaDePreco();
+    await w.servidor.app.painel.avisos.enviarDaEmpresa(mundo.empA);
+    // Cada mudança parte do preço que a anterior deixou (5500, depois 6000).
+    await semearMudanca(w.db, {
+      empresa: mundo.empA,
+      conta: mundo.contaDonoA,
+      tipo: "mudar_preco",
+      itens: [precoItem(mundo.m.servico, 5500, 6000)],
+    });
+    const falhouId = await semearMudanca(w.db, {
+      empresa: mundo.empA,
+      conta: mundo.contaDonoA,
+      tipo: "mudar_preco",
+      itens: [precoItem(mundo.m.servico, 6000, 6500)],
+    });
+    await comoDonoAtor(w.db.dono, mundo.empA, mundo.contaDonoA, async (c) => {
+      await c.query(
+        "UPDATE public.avisos_email SET estado = 'falhou', erro = 'falha_envio' WHERE mudanca_id = $1",
+        [falhouId],
+      );
+    });
+    await semearMudanca(w.db, {
+      empresa: mundo.empA,
+      conta: mundo.contaDonoA,
+      tipo: "mudar_servico",
+      itens: [
+        {
+          alvo: "servico",
+          id: mundo.m.servico,
+          nome: "Corte",
+          antes: { duracaoMin: 30 },
+          depois: { duracaoMin: 45 },
+        },
+      ],
+    });
+    const dono = await entrarComo(w, EMAIL_DONO_A);
+    const r = await obter(dono, URL_HISTORICO);
+    expect(r.body).toContain("E-mail de aviso enviado.");
+    expect(r.body).toContain(
+      "E-mail de aviso ainda não enviado para 1 de 1 dono. O sistema continua tentando.",
+    );
+    expect(r.body).toContain(
+      "Não conseguimos confirmar o envio do e-mail de aviso para 1 de 1 dono.",
+    );
+    expect(r.body.match(/e-mail de aviso/gi)).toHaveLength(3);
+  });
+
+  it("HW-21 nome de serviço com marcação: escapado na lista e na confirmação", async () => {
+    const id = await semearMudanca(w.db, {
+      empresa: mundo.empA,
+      conta: mundo.contaDonoA,
+      tipo: "mudar_servico",
+      itens: [
+        {
+          alvo: "servico",
+          id: mundo.m.servico,
+          nome: "Corte",
+          antes: { nome: "Corte" },
+          depois: { nome: "<script>alert(1)</script>" },
+        },
+      ],
+    });
+    const dono = await entrarComo(w, EMAIL_DONO_A);
+    const lista = await obter(dono, URL_HISTORICO);
+    const confirmacao = await obter(dono, linkDesfazer(id));
+    for (const r of [lista, confirmacao]) {
+      expect(r.body).not.toContain("<script>alert(1)");
+      expect(r.body).toContain("&lt;script&gt;alert(1)&lt;/script&gt;");
+    }
+  });
+
+  it("HW-22 administrador atuando vê a lista e desfaz: o desfazer sai com o autor Axiordos e o id dele", async () => {
+    const id = await mudancaDePreco();
+    const adm = await entrarComoAdminAtuando(w, mundo.empA);
+    const lista = await obter(adm.s, URL_HISTORICO);
+    expect(lista.statusCode).toBe(200);
+    const p = await postarLogado(adm.s, linkDesfazer(id), {});
+    expect(p.statusCode).toBe(303);
+    const desfazer = await consulta<{ autor_nome: string; conta_id: string }>(
+      mundo.empA,
+      "SELECT autor_nome, conta_id FROM public.mudancas_config WHERE origem = 'desfazer'",
+    );
+    expect(desfazer).toEqual([{ autor_nome: "Axiordos", conta_id: adm.contaId }]);
+    const original = await consulta<{ autor_nome: string }>(
+      mundo.empA,
+      "SELECT autor_nome FROM public.mudancas_config WHERE id = $1",
+      [id],
+    );
+    expect(original[0]?.autor_nome).toBe("Dona Ju");
+  });
+
+  it("HW-23 as páginas Secretária e Falar como dono levam ao histórico; o menu não muda", async () => {
+    await configurar(mundo.empA);
+    const dono = await entrarComo(w, EMAIL_DONO_A);
+    const secretaria = await obter(dono, "/painel/secretaria");
+    const falar = await obter(dono, URL_DONO);
+    expect(secretaria.body).toContain(`href="${URL_HISTORICO}"`);
+    expect(falar.body).toContain(`href="${URL_HISTORICO}"`);
+  });
+
+  it("HW-24 o endereço de e-mail do dono não aparece em nenhuma página do histórico", async () => {
+    const id = await mudancaDePreco();
+    const dono = await entrarComo(w, EMAIL_DONO_A);
+    for (const url of [URL_HISTORICO, linkDesfazer(id)]) {
+      const r = await obter(dono, url);
+      expect(r.body).not.toContain(EMAIL_DONO_A);
+    }
+  });
+
+  it("HW-25 a data da lista e da confirmação segue o fuso da empresa (America/Manaus, uma hora a menos que São Paulo)", async () => {
+    const id = await mudancaDePreco();
+    await comoDonoAtor(w.db.dono, mundo.empA, mundo.contaDonoA, async (c) => {
+      await c.query("UPDATE public.empresas SET fuso_horario = 'America/Manaus' WHERE id = $1", [
+        mundo.empA,
+      ]);
+    });
+    const criado = await criadoEm(id);
+    const data = formatarDiaHora(criado, "America/Manaus");
+    expect(data).not.toBe(formatarDiaHora(criado, "America/Sao_Paulo"));
+    const dono = await entrarComo(w, EMAIL_DONO_A);
+    expect((await obter(dono, URL_HISTORICO)).body).toContain(data);
+    expect((await obter(dono, linkDesfazer(id))).body).toContain(data);
+  });
+
+  it("HW-26 'Desfeita em' mostra a hora do desfazer, não a da mudança", async () => {
+    const id = await mudancaDePreco();
+    // O criado_em da mudança recua duas horas: a hora da mudança e a do desfazer ficam diferentes.
+    await comoDonoAtor(w.db.dono, mundo.empA, mundo.contaDonoA, async (c) => {
+      await c.query(
+        "UPDATE public.mudancas_config SET criado_em = now() - interval '2 hours' WHERE id = $1",
+        [id],
+      );
+    });
+    const dono = await entrarComo(w, EMAIL_DONO_A);
+    expect((await postarLogado(dono, linkDesfazer(id), {})).statusCode).toBe(303);
+    const doDesfazer = await criadoEm(await ultimaMudanca(mundo.empA, "desfazer"));
+    const daMudanca = await criadoEm(id);
+    expect(formatarDiaHora(doDesfazer, "America/Sao_Paulo")).not.toBe(
+      formatarDiaHora(daMudanca, "America/Sao_Paulo"),
+    );
+    const lista = await obter(dono, `${URL_HISTORICO}?ok=desfeita`);
+    expect(lista.body).toContain(
+      `Desfeita em ${formatarDiaHora(doDesfazer, "America/Sao_Paulo")}.`,
+    );
+    expect(lista.body).not.toContain(
+      `Desfeita em ${formatarDiaHora(daMudanca, "America/Sao_Paulo")}.`,
+    );
+  });
+});
