@@ -366,6 +366,8 @@ export interface OpcoesLacoDono {
   readonly env?: Record<string, string>;
   readonly tom?: "formal" | "informal";
   readonly cena?: CenaDono;
+  /** Espera do "sim" de uma ação da fila (D75). Sem ela, vale a do laço (3 s). */
+  readonly esperaDoResumoDaFilaMs?: number;
 }
 
 /**
@@ -446,6 +448,9 @@ export async function montarLacoDono(
     configEmpresa: c.s.config,
     log: { info: registrar("info"), warn: registrar("warn"), error: registrar("error") },
     agora: () => relogio.ms,
+    ...(o.esperaDoResumoDaFilaMs === undefined
+      ? {}
+      : { esperaDoResumoDaFilaMs: o.esperaDoResumoDaFilaMs }),
   });
   mundo.enviar = (texto, extra = {}) =>
     mundo.laco.receber({

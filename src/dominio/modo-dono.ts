@@ -217,8 +217,148 @@ export const TEXTO_ACAO_VENCIDA =
 /** Segunda `preparar_*` no mesmo turno (PR B usa). */
 export const TEXTO_UM_PEDIDO_POR_VEZ = "Um pedido por vez. Confirme ou cancele o resumo anterior.";
 
+// ---------------------------------------------------------------------------------------------
+// Fila de pedidos numa mensagem só (D74 a D84): cada pedido tem o seu resumo e o seu "sim"
+// ---------------------------------------------------------------------------------------------
+
+/** Quantos pedidos a fila leva depois do primeiro (D79): 4 por mensagem no total. */
+export const FILA_MAX_PEDIDOS = 3;
+
+/** O JSON dos pedidos da fila, em caracteres (D79). */
+export const FILA_MAX_CARACTERES = 9000;
+
+/** Um "sim" que chega antes disto, depois da criação de uma ação da fila, não vale (D75). */
+export const ESPERA_DO_RESUMO_DA_FILA_MS = 3000;
+
+/** Um pedido guardado na fila: a ferramenta e a entrada, como o modelo mandou. */
+export interface PedidoNaFila {
+  readonly nome: string;
+  readonly entrada: Record<string, unknown>;
+}
+
+/** A fila de uma ação, guardada na chave `fila` de `acoes_dono.dados` (cifrada, imutável). */
+export interface FilaDaAcao {
+  readonly pedidos: readonly PedidoNaFila[];
+  /** Os `seq` das mensagens do dono que trouxeram os pedidos (R18). */
+  readonly seqsDoPedido: readonly number[];
+  /** Esta ação foi preparada pelo sistema depois de um "sim" (vale a espera de D75). */
+  readonly daFila: boolean;
+}
+
+export const FILA_VAZIA: FilaDaAcao = { pedidos: [], seqsDoPedido: [], daFila: false };
+
+const NOME_DE_PEDIDO_NA_FILA = /^preparar_[a-z_]{1,40}$/;
+
+const ehObjetoSimplesDaFila = (valor: unknown): valor is Record<string, unknown> =>
+  typeof valor === "object" && valor !== null && !Array.isArray(valor);
+
+/** Os caracteres de uma lista de pedidos, do jeito que vai ao banco (mesma conta nos dois lados). */
+function caracteresDaLista(pedidos: readonly unknown[]): number {
+  return [...JSON.stringify(pedidos)].length;
+}
+
+/**
+ * Lê a fila guardada. Devolve só as chaves conhecidas, ou `null` se a forma não vale (lista de
+ * pedidos fora da faixa, nome que não é `preparar_`, entrada que não é objeto, JSON grande demais,
+ * seq que não é inteiro maior que zero, `daFila` que não é booleano).
+ */
+export function lerFila(valor: unknown): FilaDaAcao | null {
+  if (!ehObjetoSimplesDaFila(valor)) {
+    return null;
+  }
+  const pedidos = valor.pedidos;
+  const seqs = valor.seqsDoPedido;
+  const daFila = valor.daFila;
+  if (!Array.isArray(pedidos) || pedidos.length > FILA_MAX_PEDIDOS) {
+    return null;
+  }
+  const lidos: PedidoNaFila[] = [];
+  for (const p of pedidos) {
+    if (!ehObjetoSimplesDaFila(p)) {
+      return null;
+    }
+    const nome = p.nome;
+    const entrada = p.entrada;
+    if (
+      typeof nome !== "string" ||
+      !NOME_DE_PEDIDO_NA_FILA.test(nome) ||
+      !ehObjetoSimplesDaFila(entrada) ||
+      Array.isArray(entrada)
+    ) {
+      return null;
+    }
+    lidos.push({ nome, entrada });
+  }
+  if (caracteresDaLista(pedidos) > FILA_MAX_CARACTERES) {
+    return null;
+  }
+  if (!Array.isArray(seqs) || seqs.length < 1 || seqs.length > 500) {
+    return null;
+  }
+  const seqsLidos: number[] = [];
+  for (const s of seqs) {
+    if (typeof s !== "number" || !Number.isInteger(s) || s < 1) {
+      return null;
+    }
+    seqsLidos.push(s);
+  }
+  if (typeof daFila !== "boolean") {
+    return null;
+  }
+  return { pedidos: lidos, seqsDoPedido: seqsLidos, daFila };
+}
+
+/**
+ * Os candidatos que cabem na fila, na ordem: aceita enquanto há menos de `FILA_MAX_PEDIDOS`
+ * aceitos e a lista dos aceitos mais ele continua dentro de `FILA_MAX_CARACTERES`. O que não cabe
+ * é pulado e a conta segue. Devolve os índices aceitos.
+ */
+export function escolherDaFila(candidatos: readonly PedidoNaFila[]): number[] {
+  const aceitos: PedidoNaFila[] = [];
+  const indices: number[] = [];
+  candidatos.forEach((candidato, indice) => {
+    if (aceitos.length >= FILA_MAX_PEDIDOS) {
+      return;
+    }
+    const proposta: PedidoNaFila[] = [
+      ...aceitos,
+      { nome: candidato.nome, entrada: candidato.entrada },
+    ];
+    if (caracteresDaLista(proposta) > FILA_MAX_CARACTERES) {
+      return;
+    }
+    aceitos.push({ nome: candidato.nome, entrada: candidato.entrada });
+    indices.push(indice);
+  });
+  return indices;
+}
+
 /** O resumo anterior foi descartado porque veio um comando novo (bloco do sistema, PR B usa). */
 export const AVISO_RESUMO_DESCARTADO = "[o resumo anterior foi descartado; nada foi gravado]";
+
+/** Depois do resumo: a mensagem tem mais pedidos, e este resumo é só do primeiro (D83). */
+export const TEXTO_HA_MAIS_PEDIDOS =
+  "Sua mensagem tem mais de um pedido e este resumo é de um só. Depois do seu sim, mostro o resumo do próximo.";
+
+/** Um pedido da mensagem não virou resumo: o sistema conta, sem o motivo (D80). */
+export const TEXTO_PEDIDO_SEM_RESUMO =
+  "Parte do que você pediu ficou sem resumo, porque não consegui preparar. Mande essa parte de novo, em outra mensagem.";
+
+/** O "não", outra mensagem, resumo vencido ou falha derrubou a fila: o resto não foi feito (D76). */
+export const TEXTO_FILA_DESCARTADA =
+  "O resto do que você pediu naquela mensagem também ficou sem fazer. Se ainda quiser, mande de novo.";
+
+/** Um "sim" que chegou cedo demais para valer (D75). A ação continua aberta. */
+export const TEXTO_SIM_CEDO =
+  "Esse sim chegou antes de você ver o resumo acima e não valeu. Se o resumo estiver certo, responda sim de novo.";
+
+/** Bloco do sistema para o modelo, quando a fila foi descartada junto com o resumo (D76). */
+export const AVISO_FILA_DESCARTADA =
+  "[os outros pedidos daquela mensagem também foram descartados; o sistema já avisou o dono]";
+
+/** Resposta de ferramenta para um pedido que está na fila: o sistema mostra o resumo depois (D74). */
+export const PROXIMO_PASSO_NA_FILA =
+  "O sistema mostra o resumo deste pedido ao dono depois do sim do resumo anterior. Não escreva mais nada neste turno.";
 
 /** Por que uma ação não deu certo, em texto para o dono (um por resultado fechado). */
 const TEXTO_DA_FALHA: Readonly<Record<ResultadoDeFalha, string>> = {
@@ -315,7 +455,7 @@ export const PALAVRAS_EXTRAS_DO_SIM: Readonly<Record<TipoAcao, readonly string[]
   aprovar_orcamento: ["aprova", "aprovar", "pode aprovar", "manda", "mandar", "pode mandar"],
   recusar_orcamento: ["recusa", "recusar", "pode recusar"],
   liberar_conversa: ["libera", "liberar", "pode liberar"],
-  // Fatia 2.1c-1 (D10): as mudanças não ganham palavras extras de "sim"; só "sim" e "ok" confirmam.
+  // Fatia 2.1c-1 (D38): as mudanças aceitam também as frases de FRASES_DO_SIM_DA_MUDANCA, por igualdade exata.
   mudar_preco: [],
   criar_servico: [],
   mudar_servico: [],
@@ -324,6 +464,16 @@ export const PALAVRAS_EXTRAS_DO_SIM: Readonly<Record<TipoAcao, readonly string[]
   mudar_informacao: [],
   mudar_atendimento: [],
 };
+
+/** Frases que, nas 7 mudanças de configuração, valem como "sim" (D38). Já normalizadas. */
+export const FRASES_DO_SIM_DA_MUDANCA: readonly string[] = [
+  "pode mudar",
+  "pode trocar",
+  "pode alterar",
+  "pode cadastrar",
+  "muda",
+  "cadastra",
+];
 
 /** O `tipo` que `ehSimClaro` entende (só marcar, remarcar e cancelar têm tratamento próprio). */
 export const TIPO_DO_SIM: Readonly<Partial<Record<TipoAcao, "marcar" | "remarcar" | "cancelar">>> =
@@ -359,7 +509,7 @@ export const TEXTO_LIMITE_DO_TURNO_DONO =
 
 /** O aviso que volta ao modelo (mensagem `system`) quando a resposta dele afirma que gravou. */
 export const AVISO_AFIRMA_QUE_GRAVOU =
-  "Sua resposta foi barrada: ela diz que algo já foi gravado. Quem grava é o sistema, só depois do sim do dono. Reescreva sem dizer que bloqueou, marcou, remarcou, cancelou, aprovou, recusou ou liberou: use uma ferramenta preparar_ ou responda só o que as consultas mostraram.";
+  "Sua resposta foi barrada: ela diz que algo já foi gravado. Quem grava é o sistema, só depois do sim do dono. Reescreva sem dizer que bloqueou, marcou, remarcou, cancelou, aprovou, recusou, liberou, mudou, cadastrou ou desativou: use uma ferramenta preparar_ ou responda só o que as consultas mostraram.";
 
 /**
  * "DD/MM às HH:MM" de um instante no fuso da empresa (o fim da janela de 24 horas do dono). Fuso
@@ -410,6 +560,14 @@ export const TERMOS_VERBO_PRIMEIRA_PESSOA: readonly string[] = [
   "enviei o valor",
   "enviei o orcamento",
   "avisei o cliente",
+  "mudei",
+  "alterei",
+  "troquei",
+  "criei",
+  "cadastrei",
+  "atualizei",
+  "desativei",
+  "reativei",
 ];
 
 export const TERMOS_AFIRMA_GRAVOU: readonly string[] = [
@@ -427,6 +585,10 @@ export const TERMOS_AFIRMA_GRAVOU: readonly string[] = [
     "recusado",
     "liberado",
     "gravado",
+    "alterado",
+    "mudado",
+    "atualizado",
+    "desativado",
   ].flatMap((p) => [`ja esta ${p}`, `ja ficou ${p}`]),
   // O começo dos textos fixos de sucesso: o modelo nunca os escreve.
   "pronto bloqueado",
@@ -436,6 +598,7 @@ export const TERMOS_AFIRMA_GRAVOU: readonly string[] = [
   "pronto cancelado",
   "pronto orcamento aprovado",
   "pronto conversa liberada",
+  "pronto mudanca gravada",
 ];
 
 /**

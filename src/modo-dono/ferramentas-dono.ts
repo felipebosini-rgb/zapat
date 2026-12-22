@@ -1,13 +1,15 @@
 /**
- * As 14 ferramentas do Modo Dono (plano 8) e o executor. O modelo só PEDE; quem grava é o sistema,
+ * As 22 ferramentas do Modo Dono (14 do plano 8 e 8 de configuração, fatia 2.1c-1 PR C) e o executor.
+ * O modelo só PEDE; quem grava é o sistema,
  * depois do "sim" do dono (R17, `laco-dono.ts`). Regras que este arquivo cumpre:
  *
  *  - nenhuma ferramenta tem campo de empresa, conta, ator, telefone, preço, centavos, desconto ou
  *    percentual: tudo isso vem do `ContextoDono` montado pelo laço a partir da conversa (R2, R16);
- *  - o único número de dinheiro é `valor_escrito_pelo_dono`, em `preparar_aprovacao`, e ele só vale
- *    se o dono o escreveu numa das mensagens deste turno (`valor-do-dono.ts`, R18);
- *  - nenhuma ferramenta de financeiro, de lista ou exportação de clientes, de telefones autorizados,
- *    de preços, regras ou configuração (R19): a lista de nomes é fixada por teste;
+ *  - os números de dinheiro e de porcentagem (`valor_escrito_pelo_dono`, `porcentagem_escrita_pelo_dono`,
+ *    `limite_escrito_pelo_dono`) valem só se o dono os escreveu numa das mensagens deste turno
+ *    (`valor-do-dono.ts`, `porcentagem-do-dono.ts`, R18);
+ *  - nenhuma ferramenta de financeiro, de lista ou exportação de clientes, nem de telefones autorizados
+ *    (R19): a lista de nomes é fixada por teste;
  *  - além do esquema `strict` que o modelo recebe, a entrada é conferida de novo com Zod
  *    `.strictObject` (campo a mais é recusado, nunca ignorado);
  *  - código de outra conversa, de outro tipo ou inexistente dá SEMPRE a mesma recusa
@@ -28,9 +30,11 @@ import {
   ACAO_VALIDADE_MINUTOS,
   type ContextoDono,
   ErroModoDono,
+  type FilaDaAcao,
   TEXTO_UM_PEDIDO_POR_VEZ,
 } from "../dominio/modo-dono.ts";
 import type { DefinicaoFerramenta } from "../secretaria/modelo.ts";
+import { executarFerramentaDeConfig, type ResultadoDeConfig } from "./ferramentas-config.ts";
 import { conferirValorDoDono, type MotivoValorDoDono } from "./valor-do-dono.ts";
 
 // ---------------------------------------------------------------------------------------------
@@ -98,6 +102,14 @@ export const NOMES_FERRAMENTAS_DONO = [
   "preparar_recusa",
   "preparar_liberacao",
   "pedir_reforco",
+  "ver_configuracao",
+  "preparar_preco",
+  "preparar_servico_novo",
+  "preparar_servico",
+  "preparar_horario",
+  "preparar_desconto",
+  "preparar_informacao",
+  "preparar_atendente",
 ] as const;
 export type NomeFerramentaDono = (typeof NOMES_FERRAMENTAS_DONO)[number];
 
@@ -111,6 +123,13 @@ export const NOMES_QUE_PREPARAM = [
   "preparar_aprovacao",
   "preparar_recusa",
   "preparar_liberacao",
+  "preparar_preco",
+  "preparar_servico_novo",
+  "preparar_servico",
+  "preparar_horario",
+  "preparar_desconto",
+  "preparar_informacao",
+  "preparar_atendente",
 ] as const satisfies readonly NomeFerramentaDono[];
 
 const DEFINICOES_BRUTAS: readonly DefinicaoFerramenta[] = [
@@ -163,10 +182,11 @@ const DEFINICOES_BRUTAS: readonly DefinicaoFerramenta[] = [
   {
     name: "preparar_bloqueio",
     description:
-      "Prepara bloquear a agenda de UM profissional num dia ou numa faixa de horas (ainda NÃO grava). O sistema mostra o resumo ao dono e só grava depois do sim dele. Sem profissional, só vale se houver um único profissional ativo. Título vazio vira o título padrão.",
+      "Prepara bloquear a agenda de UM profissional num dia ou numa faixa de horas (ainda NÃO grava). O sistema mostra o resumo ao dono e só grava depois do sim dele. Título vazio vira o título padrão.",
     input_schema: esquema(
       {
-        profissional: codigo("Código P do profissional (obrigatório se houver mais de um ativo)."),
+        // D88: obrigatório no esquema enviado à API (o modelo pula opcional que vem antes e não volta); o Zod segue aceitando sem.
+        profissional: codigo("Código P do profissional, de ver_servicos_e_equipe. Mande sempre."),
         dia: DIA,
         dia_inteiro: { type: "boolean", description: "true bloqueia o dia todo (sem horas)." },
         hora_inicio: hora("HH:MM, só se dia_inteiro for false."),
@@ -176,7 +196,7 @@ const DEFINICOES_BRUTAS: readonly DefinicaoFerramenta[] = [
           description: `Para quê (por exemplo 'Médico'), até ${TITULO_BLOQUEIO_MAX} caracteres. Pode ser vazio.`,
         },
       },
-      ["dia", "dia_inteiro", "titulo"],
+      ["profissional", "dia", "dia_inteiro", "titulo"],
     ),
   },
   {
@@ -281,9 +301,193 @@ const DEFINICOES_BRUTAS: readonly DefinicaoFerramenta[] = [
       ["motivo"],
     ),
   },
+  {
+    name: "ver_configuracao",
+    estrita: false,
+    description:
+      "Mostra a configuração de um assunto: servicos (todos, ativos e desativados, com código S, duração, preço e forma de cobrança, mais os profissionais ativos com código P), horarios (o horário de funcionamento de cada dia da semana), descontos (desconto máximo geral e de cada serviço, e o valor acima do qual o dono decide), textos (o texto de informações do negócio) ou atendente (nome, tom, endereço e se diz quanto custa). Use antes de preparar uma mudança.",
+    input_schema: esquema(
+      {
+        assunto: {
+          type: "string",
+          enum: ["servicos", "horarios", "descontos", "textos", "atendente"],
+        },
+      },
+      ["assunto"],
+    ),
+  },
+  {
+    name: "preparar_preco",
+    estrita: false,
+    description:
+      "Prepara mudar o preço de tabela de 1 a 10 serviços ativos (ainda NÃO grava). O sistema mostra o resumo ao dono e só grava depois do sim dele. Cada serviço entra uma vez. Se o dono pediu em porcentagem, por extenso, sem número ou como aumento ou desconto em reais (mais 5, tira 10, sobe 5, aumento de 5 reais), não chame e não calcule: pergunte o preço final em números. Serviço sob orçamento que passa a ter preço: mande o tipo (fixo ou a_partir_de) e o valor na mesma chamada. A mudança vale na hora: se o dono pedir para uma data futura, não chame; diga que não dá para agendar a mudança.",
+    input_schema: esquema(
+      {
+        itens: {
+          type: "array",
+          items: esquema(
+            {
+              servico: codigo("Código S do serviço (de ver_configuracao, assunto servicos)."),
+              valor_escrito_pelo_dono: {
+                type: "string",
+                description:
+                  "O preço, copiado exatamente como o dono escreveu nesta mensagem (por exemplo 55 ou 55,50). Não mande quando o tipo for sob_orcamento.",
+              },
+              tipo: {
+                type: "string",
+                enum: ["manter", "fixo", "a_partir_de", "sob_orcamento"],
+                description:
+                  "manter = não muda a forma de cobrança (o normal quando o dono só diz o preço). fixo, a_partir_de ou sob_orcamento só quando o dono pedir essa forma.",
+              },
+            },
+            ["servico", "tipo"],
+          ),
+          description: "De 1 a 10 serviços, cada um uma vez.",
+        },
+      },
+      ["itens"],
+    ),
+  },
+  {
+    name: "preparar_servico_novo",
+    description:
+      "Prepara cadastrar um serviço novo (ainda NÃO grava). O sistema mostra o resumo ao dono e só grava depois do sim dele. Se o dono não disse a duração, ou não disse o preço de um serviço que não é sob orçamento, não chame e não invente: pergunte o que falta e peça para escrever o preço na mesma mensagem.",
+    estrita: false,
+    input_schema: esquema(
+      {
+        nome: { type: "string", description: "Nome do serviço, até 120 letras." },
+        duracao_min: { type: "integer", description: "Duração em minutos, de 5 a 720." },
+        tipo: {
+          type: "string",
+          enum: ["fixo", "a_partir_de", "sob_orcamento"],
+          description:
+            "fixo quando o dono só diz o preço. a_partir_de ou sob_orcamento só quando ele pedir essa forma.",
+        },
+        valor_escrito_pelo_dono: {
+          type: "string",
+          description:
+            "O preço, copiado exatamente como o dono escreveu nesta mensagem (por exemplo 55 ou 55,50). Não mande quando o tipo for sob_orcamento.",
+        },
+        profissionais: {
+          type: "array",
+          items: codigo("Código P do profissional (de ver_configuracao, assunto servicos)."),
+          description: "Quem faz o serviço (códigos P). Mande vazia se o dono não disse.",
+        },
+      },
+      ["nome", "duracao_min", "tipo", "profissionais"],
+    ),
+  },
+  {
+    name: "preparar_servico",
+    estrita: false,
+    description:
+      "Prepara mudar o nome, a duração ou a situação (ativo ou desativado) de um serviço que já existe (ainda NÃO grava). Mande só o que muda. Preço se muda com preparar_preco.",
+    input_schema: esquema(
+      {
+        servico: codigo("Código S do serviço."),
+        novo_nome: { type: "string", description: "Nome novo, até 120 letras." },
+        duracao_min: { type: "integer", description: "Nova duração em minutos, de 5 a 720." },
+        situacao: { type: "string", enum: ["ativo", "desativado"] },
+      },
+      ["servico"],
+    ),
+  },
+  {
+    name: "preparar_horario",
+    estrita: false,
+    description:
+      "Prepara mudar o horário de funcionamento de um ou mais dias da semana, para TODA semana (ainda NÃO grava). Para FECHAR só um dia, use preparar_bloqueio (um profissional por vez). Abrir um dia fora do horário não dá por aqui: diga isso ao dono. Veja antes o horário atual em ver_configuracao (assunto horarios): os intervalos que você manda são o horário COMPLETO do dia, não só a parte que muda.",
+    input_schema: esquema(
+      {
+        dias: {
+          type: "array",
+          items: {
+            type: "string",
+            enum: ["domingo", "segunda", "terca", "quarta", "quinta", "sexta", "sabado"],
+          },
+          description: "Os dias da semana que passam a ter este horário.",
+        },
+        intervalos: {
+          type: "array",
+          items: esquema({ inicio: hora("HH:MM"), fim: hora("HH:MM") }, ["inicio", "fim"]),
+          description: "De 0 a 2 intervalos. Lista vazia = fechado.",
+        },
+        toda_semana: {
+          type: "boolean",
+          description:
+            "true só se o dono disse que vale sempre (todo sábado, aos sábados, de segunda a sexta, a partir de agora). Se ele não disse, não chame: pergunte se é só neste dia ou em todos.",
+        },
+      },
+      ["dias", "intervalos", "toda_semana"],
+    ),
+  },
+  {
+    name: "preparar_desconto",
+    estrita: false,
+    description:
+      "Prepara mudar o desconto máximo que a secretária pode dar (geral ou de um serviço) ou o valor acima do qual todo desconto vai ao dono (ainda NÃO grava). Copie a porcentagem e o valor exatamente como o dono escreveu nesta mensagem. Se o dono pediu aumento ou redução (mais 5%, tira 50 reais, aumenta em 5%), não chame e não calcule: pergunte o valor final.",
+    input_schema: esquema(
+      {
+        alvo: { type: "string", enum: ["geral", "servico"] },
+        servico: codigo("Só quando o alvo é servico."),
+        porcentagem_escrita_pelo_dono: {
+          type: "string",
+          description: "A porcentagem, copiada como o dono escreveu (por exemplo 15%).",
+        },
+        limite_escrito_pelo_dono: {
+          type: "string",
+          description:
+            "Só no alvo geral: o valor acima do qual o dono decide, copiado como o dono escreveu.",
+        },
+        sem_limite: {
+          type: "boolean",
+          description: "Só no alvo geral: true tira esse valor.",
+        },
+      },
+      ["alvo"],
+    ),
+  },
+  {
+    name: "preparar_informacao",
+    estrita: false,
+    description:
+      "Prepara mudar o texto de informações do negócio (ainda NÃO grava): acrescentar um trecho no fim, trocar um trecho por outro ou tirar um trecho. Veja o texto atual em ver_configuracao (assunto textos). Preço e porcentagem não entram neste texto por aqui.",
+    input_schema: esquema(
+      {
+        modo: { type: "string", enum: ["acrescentar", "trocar", "tirar"] },
+        trecho_atual: {
+          type: "string",
+          description: "Em trocar e tirar: o trecho do texto atual, copiado letra por letra.",
+        },
+        texto_novo: {
+          type: "string",
+          description: "Em acrescentar e trocar: o texto que entra.",
+        },
+      },
+      ["modo"],
+    ),
+  },
+  {
+    name: "preparar_atendente",
+    estrita: false,
+    description:
+      "Prepara mudar o nome da atendente, o tom (formal ou informal), o endereço do negócio ou se a atendente diz quanto custa cada serviço (ainda NÃO grava). Mande só o que muda.",
+    input_schema: esquema(
+      {
+        nome: { type: "string" },
+        tom: { type: "string", enum: ["formal", "informal"] },
+        endereco: { type: "string" },
+        dizer_quanto_custa: { type: "boolean" },
+      },
+      [],
+    ),
+  },
 ];
 
-/** As 14, em ordem fixa e com as chaves ordenadas. */
+/**
+ * As 22, em ordem fixa e com as chaves ordenadas. As 8 de configuração têm `estrita: false`: a API
+ * aceita no máximo `MAX_FERRAMENTAS_ESTRITAS` ferramentas estritas por pedido (D61); o Zod confere as 22.
+ */
 export const DEFINICOES_FERRAMENTAS_DONO: readonly DefinicaoFerramenta[] = DEFINICOES_BRUTAS.map(
   (d) => ordenar(d),
 );
@@ -295,6 +499,16 @@ export const DEFINICOES_FERRAMENTAS_DONO: readonly DefinicaoFerramenta[] = DEFIN
 const zCodigo = z.string().regex(new RegExp(PADRAO_DO_CODIGO));
 const zDia = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
 const zHora = z.string().regex(/^\d{2}:\d{2}$/);
+
+const DIAS_DA_SEMANA_NOMES = [
+  "domingo",
+  "segunda",
+  "terca",
+  "quarta",
+  "quinta",
+  "sexta",
+  "sabado",
+] as const;
 
 const ESQUEMAS = {
   ver_agenda: z.strictObject({ dia: zDia, profissional: zCodigo.optional() }),
@@ -343,6 +557,57 @@ const ESQUEMAS = {
   }),
   preparar_liberacao: z.strictObject({ conversa: zCodigo }),
   pedir_reforco: z.strictObject({ motivo: z.string().min(1).max(200) }),
+  ver_configuracao: z.strictObject({
+    assunto: z.enum(["servicos", "horarios", "descontos", "textos", "atendente"]),
+  }),
+  preparar_preco: z.strictObject({
+    itens: z
+      .array(
+        z.strictObject({
+          servico: zCodigo,
+          valor_escrito_pelo_dono: z.string().optional(),
+          tipo: z.enum(["manter", "fixo", "a_partir_de", "sob_orcamento"]),
+        }),
+      )
+      .min(1)
+      .max(10),
+  }),
+  preparar_servico_novo: z.strictObject({
+    nome: z.string(),
+    duracao_min: z.number().int(),
+    tipo: z.enum(["fixo", "a_partir_de", "sob_orcamento"]),
+    valor_escrito_pelo_dono: z.string().optional(),
+    profissionais: z.array(zCodigo).max(20),
+  }),
+  preparar_servico: z.strictObject({
+    servico: zCodigo,
+    novo_nome: z.string().optional(),
+    duracao_min: z.number().int().optional(),
+    situacao: z.enum(["ativo", "desativado"]).optional(),
+  }),
+  preparar_horario: z.strictObject({
+    dias: z.array(z.enum(DIAS_DA_SEMANA_NOMES)).min(1).max(7),
+    intervalos: z.array(z.strictObject({ inicio: zHora, fim: zHora })).max(2),
+    toda_semana: z.boolean(),
+  }),
+  preparar_desconto: z.strictObject({
+    alvo: z.enum(["geral", "servico"]),
+    servico: zCodigo.optional(),
+    porcentagem_escrita_pelo_dono: z.string().optional(),
+    limite_escrito_pelo_dono: z.string().optional(),
+    sem_limite: z.boolean().optional(),
+  }),
+  preparar_informacao: z.strictObject({
+    modo: z.enum(["acrescentar", "trocar", "tirar"]),
+    trecho_atual: z.string().optional(),
+    texto_novo: z.string().optional(),
+  }),
+  preparar_atendente: z.strictObject({
+    nome: z.string().optional(),
+    tom: z.enum(["formal", "informal"]).optional(),
+    endereco: z.string().optional(),
+    dizer_quanto_custa: z.boolean().optional(),
+  }),
 } as const satisfies Record<NomeFerramentaDono, z.ZodType>;
 
 const ehNomeDeFerramentaDono = (nome: string): nome is NomeFerramentaDono =>
@@ -393,6 +658,10 @@ export interface AmbienteFerramentasDono {
     preparou: boolean;
     /** O resumo escrito pelo sistema da ação preparada (o laço o entrega e encerra o turno). */
     resumo: string | null;
+    /** Uma `preparar_` deste turno ficou sem resumo e fora da fila: o laço avisa depois do resumo (D80). */
+    pedidoDeFora?: boolean;
+    /** Os pedidos que vêm depois da `preparar_` que está sendo tentada (D74); o laço os monta. */
+    fila?: FilaDaAcao;
   };
 }
 
@@ -416,7 +685,7 @@ const recusa = (codigoDaRecusa: string, orientacao?: string): ResultadoFerrament
 });
 
 const LISTE_DE_NOVO =
-  "Liste de novo (ver_agenda, ver_servicos_e_equipe ou ver_pendencias) e use só os códigos mostrados nesta conversa.";
+  "Liste de novo (ver_agenda, ver_servicos_e_equipe, ver_pendencias ou ver_configuracao) e use só os códigos mostrados nesta conversa.";
 
 /** Cada motivo de recusa dos módulos de dados vira um código fixo e uma orientação simples. */
 const RECUSAS: Readonly<
@@ -522,6 +791,7 @@ export async function executarFerramentaDono(
   }
   // Uma ação por turno: a segunda `preparar_*` nem chega ao banco (não descarta a primeira).
   if (ehNomeQuePrepara(nome) && amb.turno.preparou) {
+    amb.turno.pedidoDeFora = true;
     return recusa("um_pedido_por_vez", TEXTO_UM_PEDIDO_POR_VEZ);
   }
   try {
@@ -577,7 +847,31 @@ async function executar(
     });
   };
 
+  /** As ferramentas de configuração (PR C): o resultado delas vira o desta execução. */
+  const deConfig = async (r: ResultadoDeConfig): Promise<ResultadoFerramentaDono> => {
+    switch (r.tipo) {
+      case "dados":
+        return ok(r.dados);
+      case "recusa":
+        return recusa(r.codigo, r.orientacao);
+      case "motivo":
+        return recusaDoMotivo(r.motivo);
+      case "preparar":
+        return preparado(await acoes.prepararMudanca(vez, r.entrada, amb.turno.fila));
+    }
+  };
+
   switch (nome) {
+    case "ver_configuracao":
+    case "preparar_preco":
+    case "preparar_servico_novo":
+    case "preparar_servico":
+    case "preparar_horario":
+    case "preparar_desconto":
+    case "preparar_informacao":
+    case "preparar_atendente":
+      return deConfig(await executarFerramentaDeConfig(amb, nome, e));
+
     case "ver_agenda":
       return daConsulta(await acoes.verAgenda(ctx, String(e.dia), texto("profissional")));
 
@@ -622,46 +916,64 @@ async function executar(
         profissional = unico.codigo;
       }
       return preparado(
-        await acoes.prepararBloqueio(vez, {
-          profissional,
-          dia: String(e.dia),
-          inicio: diaInteiro ? "00:00" : (inicio ?? ""),
-          fim: diaInteiro ? "23:59" : (fim ?? ""),
-          titulo: texto("titulo") ?? null,
-        }),
+        await acoes.prepararBloqueio(
+          vez,
+          {
+            profissional,
+            dia: String(e.dia),
+            inicio: diaInteiro ? "00:00" : (inicio ?? ""),
+            fim: diaInteiro ? "23:59" : (fim ?? ""),
+            titulo: texto("titulo") ?? null,
+          },
+          amb.turno.fila,
+        ),
       );
     }
 
     case "preparar_desbloqueio":
-      return preparado(await acoes.prepararDesbloqueio(vez, { bloqueio: String(e.bloqueio) }));
+      return preparado(
+        await acoes.prepararDesbloqueio(vez, { bloqueio: String(e.bloqueio) }, amb.turno.fila),
+      );
 
     case "preparar_marcacao":
       return preparado(
-        await acoes.prepararMarcacao(vez, {
-          profissional: String(e.profissional),
-          servico: String(e.servico),
-          dia: String(e.dia),
-          hora: String(e.hora),
-          clienteNome: String(e.nome_cliente),
-        }),
+        await acoes.prepararMarcacao(
+          vez,
+          {
+            profissional: String(e.profissional),
+            servico: String(e.servico),
+            dia: String(e.dia),
+            hora: String(e.hora),
+            clienteNome: String(e.nome_cliente),
+          },
+          amb.turno.fila,
+        ),
       );
 
     case "preparar_remarcacao":
       return preparado(
-        await acoes.prepararRemarcacao(vez, {
-          agendamento: String(e.agendamento),
-          dia: String(e.dia),
-          hora: String(e.hora),
-          ...comOpcional("profissional", texto("profissional")),
-        }),
+        await acoes.prepararRemarcacao(
+          vez,
+          {
+            agendamento: String(e.agendamento),
+            dia: String(e.dia),
+            hora: String(e.hora),
+            ...comOpcional("profissional", texto("profissional")),
+          },
+          amb.turno.fila,
+        ),
       );
 
     case "preparar_cancelamento":
       return preparado(
-        await acoes.prepararCancelamento(vez, {
-          agendamento: String(e.agendamento),
-          motivo: texto("motivo") ?? null,
-        }),
+        await acoes.prepararCancelamento(
+          vez,
+          {
+            agendamento: String(e.agendamento),
+            motivo: texto("motivo") ?? null,
+          },
+          amb.turno.fila,
+        ),
       );
 
     case "preparar_aprovacao": {
@@ -672,24 +984,34 @@ async function executar(
       }
       const validade = typeof e.validade_dias === "number" ? e.validade_dias : undefined;
       return preparado(
-        await acoes.prepararAprovacao(vez, {
-          orcamento: String(e.orcamento),
-          valorCentavos: valor.centavos,
-          ...comOpcional("validadeDias", validade),
-        }),
+        await acoes.prepararAprovacao(
+          vez,
+          {
+            orcamento: String(e.orcamento),
+            valorCentavos: valor.centavos,
+            ...comOpcional("validadeDias", validade),
+          },
+          amb.turno.fila,
+        ),
       );
     }
 
     case "preparar_recusa":
       return preparado(
-        await acoes.prepararRecusa(vez, {
-          orcamento: String(e.orcamento),
-          motivo: texto("motivo") ?? null,
-        }),
+        await acoes.prepararRecusa(
+          vez,
+          {
+            orcamento: String(e.orcamento),
+            motivo: texto("motivo") ?? null,
+          },
+          amb.turno.fila,
+        ),
       );
 
     case "preparar_liberacao":
-      return preparado(await acoes.prepararLiberacao(vez, { conversa: String(e.conversa) }));
+      return preparado(
+        await acoes.prepararLiberacao(vez, { conversa: String(e.conversa) }, amb.turno.fila),
+      );
 
     case "pedir_reforco": {
       const r = await amb.pedirReforco();

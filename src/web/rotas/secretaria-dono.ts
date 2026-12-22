@@ -27,7 +27,7 @@ import { formatarDiaHora } from "./agenda.ts";
 
 /** Textos fixos da tela (constantes, para os testes importarem). */
 export const NOTA_DO_SIM =
-  "As mudanças só são gravadas depois do seu sim. Financeiro, lista de clientes e telefones autorizados ficam só no painel.";
+  "As mudanças só são gravadas depois do seu sim. Preço, serviço, horário, desconto e textos também mudam por aqui: cada mudança fica no histórico do painel e pode ser desfeita lá. Financeiro, lista de clientes e telefones autorizados ficam só no painel.";
 export const TEXTO_LGPD_DONO =
   "As mensagens deste teste são enviadas ao Claude, da Anthropic, nos Estados Unidos, para gerar as respostas. Elas incluem dados da sua agenda e dos seus orçamentos.";
 export const AVISO_ADMIN = "Você está falando como Administrador Axiordos nesta empresa";

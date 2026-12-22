@@ -1,16 +1,26 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { lerConfigSecretaria } from "../src/config.ts";
 import { criarSecretariaPainel } from "../src/db/secretaria-painel.ts";
 import {
   AVISO_AFIRMA_QUE_GRAVOU,
+  AVISO_FILA_DESCARTADA,
   AVISO_RESUMO_DESCARTADO,
+  ESPERA_DO_RESUMO_DA_FILA_MS,
   FECHO_DO_RESUMO,
+  FILA_VAZIA,
+  PROXIMO_PASSO_NA_FILA,
+  type ResultadoDeFalha,
   TEXTO_ACAO_INTERROMPIDA,
   TEXTO_ACAO_VENCIDA,
   TEXTO_ERRO_DO_MODELO_DONO,
+  TEXTO_FILA_DESCARTADA,
   TEXTO_GUARDA_DONO,
+  TEXTO_HA_MAIS_PEDIDOS,
   TEXTO_LIMITE_DO_TURNO_DONO,
+  TEXTO_PEDIDO_SEM_RESUMO,
+  TEXTO_SIM_CEDO,
   TITULO_BLOQUEIO_PADRAO,
+  textoDaFalha,
   textoDoTeto,
 } from "../src/dominio/modo-dono.ts";
 import { ehSimDoDono, sucedeOResumo } from "../src/modo-dono/confirmacao-dono.ts";
@@ -29,6 +39,7 @@ import {
   diaDeHoje,
   fecharAmbiente,
   inserirAgendamento,
+  inserirBloqueio,
   limparTudo,
   sp,
 } from "./ajudantes/agenda.ts";
@@ -53,7 +64,7 @@ import {
   semearConta,
 } from "./ajudantes/modo-dono.ts";
 import { orcamentoDoBanco, semearPedido } from "./ajudantes/orcamentos.ts";
-import { contar, definirCota, MODELO_HAIKU, MODELO_SONNET } from "./ajudantes/secretaria.ts";
+import { contar, definirCota, MODELO_HAIKU, MODELO_SONNET, vezDe } from "./ajudantes/secretaria.ts";
 
 /** Fatia 2.1b, PR B: DB-L. O laço do dono: "sim" conferido pelo sistema, limites, custo e guardas. */
 
@@ -657,7 +668,7 @@ describe("DB-L5 a forma do histórico do modelo (V4)", () => {
     expect(fala.slice(1, -1)).not.toMatch(/<\/mensagem_do_dono>.*<\/mensagem_do_dono>/su);
     expect(fala.match(/</gu)).toHaveLength(2);
     expect(ultimaDoPedido(w).sistema).toHaveLength(2);
-    expect(ultimaDoPedido(w).ferramentas).toHaveLength(14);
+    expect(ultimaDoPedido(w).ferramentas).toHaveLength(22);
   });
 
   it("dois avisos seguidos do turno anterior são fechados: nunca user depois de system", async () => {
@@ -1435,11 +1446,11 @@ describe("DB-L13 roteamento reaproveitado (M2) e prompt versionado", () => {
     expect(w.modelo.pedidos.map((p) => p.modelo)).toEqual([MODELO_HAIKU, MODELO_SONNET]);
   });
 
-  it("o pedido leva as 14 ferramentas, o prompt do dono e o esforço da configuração", async () => {
+  it("o pedido leva as 22 ferramentas, o prompt do dono e o esforço da configuração", async () => {
     const w = await montarLacoDono(a, [texto("Oi!")]);
     await w.enviar("oi");
     const p = ultimaDoPedido(w);
-    expect(p.ferramentas).toHaveLength(14);
+    expect(p.ferramentas).toHaveLength(22);
     expect(p.sistema[0]?.texto).toContain("Você está falando com o DONO do negócio");
     expect(p.sistema[1]?.texto).toContain("Ana");
     expect(p.maxTokens).toBe(w.config.maxTokens);
@@ -1605,3 +1616,925 @@ describe("DB-L14 o log leva só ids, códigos e números", () => {
 });
 
 void TITULO_BLOQUEIO_PADRAO;
+
+// ---------------------------------------------------------------------------------------------
+// D74 (C-1b, dois resumos seguidos): dois pedidos numa mensagem viram dois resumos, um depois do
+// outro. Cada pedido tem o seu resumo e o seu "sim" (R17); o segundo é conferido de novo com o banco
+// como ficou depois do primeiro e com as mensagens ORIGINAIS do dono (R18). Os mundos usam espera 0
+// (`esperaDoResumoDaFilaMs`), salvo L10, L11, L24, L25 e L31, que provam a espera de D75.
+// ---------------------------------------------------------------------------------------------
+
+const RESUMO_DO_CORTE_55 =
+  "Mudar o preço de Corte de R$ 50,00 para R$ 55,00. Quem já marcou mantém o preço da época. Responda sim para confirmar. Vale por 15 minutos.";
+const MENSAGEM_DOIS_PEDIDOS = "corte 55 e todo sábado fecho às 14h";
+/**
+ * Medidos uma vez com o laço real (texto, não dinheiro): o resumo de `usoHorarioSabado` (o texto de
+ * informações cita sábado, então sai o aviso) e o resultado do "sim" dele.
+ */
+const RESUMO_DO_SABADO =
+  "Mudar o horário de toda semana: Sábado de 09:00 às 12:00 e 13:00 às 18:00 para 09:00 às 14:00. O texto de informações cita esse dia e não muda com este sim; peça depois para trocar. Responda sim para confirmar. Vale por 15 minutos.";
+const OK_SABADO = "Pronto, mudança gravada: Sábado: 09:00 às 14:00.";
+const OK55 = "Pronto, mudança gravada: Corte: R$ 55,00.";
+const RESUMO_DO_CORTE_60_DE_55 =
+  "Mudar o preço de Corte de R$ 55,00 para R$ 60,00. Quem já marcou mantém o preço da época. Responda sim para confirmar. Vale por 15 minutos.";
+const RESUMO_DO_CORTE_60_DE_50 =
+  "Mudar o preço de Corte de R$ 50,00 para R$ 60,00. Quem já marcou mantém o preço da época. Responda sim para confirmar. Vale por 15 minutos.";
+const T_MAIS = TEXTO_HA_MAIS_PEDIDOS;
+const T_SEM = TEXTO_PEDIDO_SEM_RESUMO;
+const T_DESC = TEXTO_FILA_DESCARTADA;
+const T_CEDO = TEXTO_SIM_CEDO;
+
+const usoPreco = async (w: MundoLacoDono, valor: string) => ({
+  nome: "preparar_preco",
+  entrada: {
+    itens: [
+      {
+        servico: await w.cod("servico", w.c.servico),
+        valor_escrito_pelo_dono: valor,
+        tipo: "manter",
+      },
+    ],
+  },
+});
+
+const usoHorarioSabado = () => ({
+  nome: "preparar_horario",
+  entrada: {
+    dias: ["sabado"],
+    intervalos: [{ inicio: "09:00", fim: "14:00" }],
+    toda_semana: true,
+  },
+});
+
+const horariosDaEmpresa = (w: MundoLacoDono) =>
+  comoDonoAtor(a.dono, w.c.empresa, w.c.conta, async (cx) => {
+    const { rows } = await cx.query(
+      "SELECT dia_semana, inicio::text AS inicio, fim::text AS fim FROM public.horarios_funcionamento ORDER BY dia_semana, inicio",
+    );
+    return rows;
+  });
+
+/** Um uso de ferramenta do roteiro, já com o código da conversa quando ele precisa. */
+interface UsoDoRoteiro {
+  readonly nome: string;
+  readonly entrada: Record<string, unknown>;
+}
+type Uso = (m: MundoLacoDono) => UsoDoRoteiro | Promise<UsoDoRoteiro>;
+
+const P55: Uso = (m) => usoPreco(m, "55");
+const P60: Uso = (m) => usoPreco(m, "60");
+const H: Uso = () => usoHorarioSabado();
+const AT: Uso = () => ({ nome: "preparar_atendente", entrada: { tom: "formal" } });
+
+/** Um turno do modelo que pede estas ferramentas, na ordem. Os códigos saem do banco na hora. */
+const turno =
+  (m: MundoLacoDono, ...usos: readonly Uso[]): PassoAssincrono =>
+  async () =>
+    ferramentas(await Promise.all(usos.map((u) => u(m))));
+
+const respostasDe = (r: {
+  readonly situacao: string;
+  readonly respostas?: readonly string[];
+}): readonly string[] => (r.situacao === "respondida" ? (r.respostas ?? []) : []);
+
+const acaoAberta = async (w: MundoLacoDono) =>
+  w.c.m.acoes.acaoDaConversa(ctxDono(await w.conversa()));
+
+const idDaAcaoAberta = async (w: MundoLacoDono): Promise<string> => (await acaoAberta(w))?.id ?? "";
+
+/** Os textos do último bloco `user` que o modelo recebeu (o turno atual do dono). */
+function textosDoUltimoUser(pedido: PedidoModelo): string[] {
+  const ultimo = pedido.mensagens.filter((x) => x.papel === "user").at(-1);
+  return (ultimo?.blocos ?? []).flatMap((b) =>
+    b.type === "text" && typeof b.text === "string" ? [b.text] : [],
+  );
+}
+
+const blocosDoPedido = (pedido: PedidoModelo | undefined) =>
+  (pedido?.mensagens ?? []).flatMap((x) => x.blocos);
+
+describe("D74 dois resumos seguidos (C-1b)", () => {
+  // L1
+  it("L1 [P55, H]: o 1º sim grava o preço e mostra o resumo do sábado; o 2º grava o horário; o modelo é chamado uma vez", async () => {
+    const w = await montarLacoDono(a, (m) => [turno(m, P55, H)], { esperaDoResumoDaFilaMs: 0 });
+    const horariosAntes = await horariosDaEmpresa(w);
+    expect(respostasDe(await w.enviar(MENSAGEM_DOIS_PEDIDOS))).toEqual([
+      RESUMO_DO_CORTE_55,
+      T_MAIS,
+    ]);
+
+    expect(respostasDe(await w.enviar("sim"))).toEqual([OK55, RESUMO_DO_SABADO]);
+    expect(
+      await contar(a, w.c.empresa, "servicos", "nome = 'Corte' AND preco_centavos = 5500"),
+    ).toBe(1);
+    expect(await contar(a, w.c.empresa, "mudancas_config", "tipo = 'mudar_preco'")).toBe(1);
+    expect(await contar(a, w.c.empresa, "mudancas_config", "tipo = 'mudar_horario'")).toBe(0);
+    expect(await horariosDaEmpresa(w)).toEqual(horariosAntes);
+    expect(
+      await contar(a, w.c.empresa, "acoes_dono", "estado = 'aberta' AND tipo = 'mudar_horario'"),
+    ).toBe(1);
+
+    expect(respostasDe(await w.enviar("sim"))).toEqual([OK_SABADO]);
+    expect(await contar(a, w.c.empresa, "mudancas_config", "tipo = 'mudar_horario'")).toBe(1);
+    expect(await acoesEm(w, "confirmada")).toBe(2);
+    expect(await acoesEm(w, "aberta")).toBe(0);
+    expect(w.modelo.pedidos).toHaveLength(1);
+  });
+
+  // L2
+  it("L2 as mensagens da secretária saem na ordem: resumo, aviso, resultado do 1º, resumo do 2º, resultado do 2º", async () => {
+    const w = await montarLacoDono(a, (m) => [turno(m, P55, H)], { esperaDoResumoDaFilaMs: 0 });
+    await w.enviar(MENSAGEM_DOIS_PEDIDOS);
+    await w.enviar("sim");
+    await w.enviar("sim");
+    expect(await resumosDaSecretaria(w)).toEqual([
+      RESUMO_DO_CORTE_55,
+      T_MAIS,
+      OK55,
+      RESUMO_DO_SABADO,
+      OK_SABADO,
+    ]);
+  });
+
+  // L3
+  it("L3 o modelo vê o resumo com o aviso no 1º turno, o resultado e o resumo do 2º no sim, e o pedido na fila sem is_error", async () => {
+    const w = await montarLacoDono(a, (m) => [turno(m, P55, H), texto("Certo.")], {
+      esperaDoResumoDaFilaMs: 0,
+    });
+    await w.enviar(MENSAGEM_DOIS_PEDIDOS);
+    await w.enviar("sim");
+    await w.enviar("e agora?");
+    const pedido = w.modelo.pedidos[1];
+    const textosDoAssistente = (pedido?.mensagens ?? [])
+      .filter((x) => x.papel === "assistant")
+      .map((x) => x.blocos.flatMap((b) => (b.type === "text" ? [String(b.text)] : [])));
+    expect(textosDoAssistente).toContainEqual([RESUMO_DO_CORTE_55, T_MAIS]);
+    expect(textosDoAssistente).toContainEqual([OK55, RESUMO_DO_SABADO]);
+    const usoH = blocosDoPedido(pedido).find(
+      (b) => b.type === "tool_use" && b.name === "preparar_horario",
+    );
+    const resultadoH = blocosDoPedido(pedido).find(
+      (b) => b.type === "tool_result" && b.tool_use_id === usoH?.id,
+    );
+    expect(resultadoH).toEqual({
+      type: "tool_result",
+      tool_use_id: usoH?.id,
+      content: JSON.stringify({ na_fila: true, proximo_passo: PROXIMO_PASSO_NA_FILA }),
+    });
+  });
+
+  // L4
+  it("L4 'não' depois do 1º resumo: o resumo e a fila caem; o dono recebe o aviso antes da resposta do modelo", async () => {
+    const w = await montarLacoDono(a, (m) => [turno(m, P55, H), texto("Certo.")], {
+      esperaDoResumoDaFilaMs: 0,
+    });
+    const horariosAntes = await horariosDaEmpresa(w);
+    await w.enviar(MENSAGEM_DOIS_PEDIDOS);
+    expect(respostasDe(await w.enviar("não"))).toEqual([T_DESC, "Certo."]);
+    expect(await acoesEm(w, "descartada")).toBe(1);
+    expect(await acoesEm(w, "aberta")).toBe(0);
+    expect(
+      await contar(a, w.c.empresa, "servicos", "nome = 'Corte' AND preco_centavos = 5000"),
+    ).toBe(1);
+    expect(await horariosDaEmpresa(w)).toEqual(horariosAntes);
+    expect(textosDoUltimoUser(ultimaDoPedido(w)).slice(-2)).toEqual([
+      AVISO_RESUMO_DESCARTADO,
+      AVISO_FILA_DESCARTADA,
+    ]);
+  });
+
+  // L5
+  it("L5 'corte 60' depois do 1º resumo: o resumo do 60 sai contra o preço de 50, e a ação nova não tem fila", async () => {
+    const w = await montarLacoDono(a, (m) => [turno(m, P55, H), turno(m, P60)], {
+      esperaDoResumoDaFilaMs: 0,
+    });
+    await w.enviar(MENSAGEM_DOIS_PEDIDOS);
+    expect(respostasDe(await w.enviar("corte 60"))).toEqual([T_DESC, RESUMO_DO_CORTE_60_DE_50]);
+    expect((await acaoAberta(w))?.fila).toEqual(FILA_VAZIA);
+  });
+
+  // L6
+  it("L6 'sim' depois de 15 minutos: o resumo vence, a fila cai com ele, e o modelo não é chamado", async () => {
+    const w = await montarLacoDono(a, (m) => [turno(m, P55, H)], { esperaDoResumoDaFilaMs: 0 });
+    await w.enviar(MENSAGEM_DOIS_PEDIDOS);
+    await envelhecerAcao(a, w.c.empresa, w.c.conta, await idDaAcaoAberta(w), 16);
+    expect(respostasDe(await w.enviar("sim"))).toEqual([TEXTO_ACAO_VENCIDA, T_DESC]);
+    expect(await acoesEm(w, "vencida")).toBe(1);
+    expect(await acoesEm(w, "aberta")).toBe(0);
+    expect(w.modelo.pedidos).toHaveLength(1);
+    expect(
+      await contar(a, w.c.empresa, "servicos", "nome = 'Corte' AND preco_centavos = 5000"),
+    ).toBe(1);
+  });
+
+  // L7
+  it("L7 o 1º 'sim' falha (preço mudou no painel): o resultado sai, a fila cai, e o 2º não é preparado", async () => {
+    const w = await montarLacoDono(a, (m) => [turno(m, P55, H)], { esperaDoResumoDaFilaMs: 0 });
+    await w.enviar(MENSAGEM_DOIS_PEDIDOS);
+    await comoDonoAtor(a.dono, w.c.empresa, w.c.conta, async (cx) => {
+      await cx.query("UPDATE public.servicos SET preco_centavos = 5200 WHERE nome = 'Corte'");
+    });
+    const r = respostasDe(await w.enviar("sim"));
+    const [falha = "", fila = ""] = r;
+    expect(r).toHaveLength(2);
+    const resultado = await lerComoConta<{ resultado: string }>(
+      a,
+      w.c.empresa,
+      w.c.conta,
+      "SELECT resultado FROM public.acoes_dono WHERE tipo = 'mudar_preco'",
+    );
+    expect(falha).toBe(textoDaFalha(resultado[0]?.resultado as ResultadoDeFalha));
+    expect(fila).toBe(T_DESC);
+    expect(await acoesEm(w, "falhou")).toBe(1);
+    expect(await acoesEm(w, "aberta")).toBe(0);
+    expect(w.modelo.pedidos).toHaveLength(1);
+    expect(
+      await contar(a, w.c.empresa, "servicos", "nome = 'Corte' AND preco_centavos = 5200"),
+    ).toBe(1);
+    expect(await contar(a, w.c.empresa, "mudancas_config", "tipo = 'mudar_horario'")).toBe(0);
+  });
+
+  // L8
+  it("L8 ação 'executando' (turno que caiu): o 'oi' avisa a interrupção e a fila cai com ela", async () => {
+    const w = await montarLacoDono(a, (m) => [turno(m, P55, H), texto("Certo.")], {
+      esperaDoResumoDaFilaMs: 0,
+    });
+    await w.enviar(MENSAGEM_DOIS_PEDIDOS);
+    await comoDonoAtor(a.dono, w.c.empresa, w.c.conta, async (cx) => {
+      await cx.query("UPDATE public.acoes_dono SET estado = 'executando' WHERE estado = 'aberta'");
+    });
+    expect(respostasDe(await w.enviar("oi"))).toEqual([TEXTO_ACAO_INTERROMPIDA, T_DESC]);
+    expect(await acoesEm(w, "aberta")).toBe(0);
+  });
+
+  // L9
+  it("L9 dois 'sim' pendentes no mesmo turno: o 1º confirma o preço, o resumo do horário sai, e nada do horário é gravado", async () => {
+    const w = await montarLacoDono(a, (m) => [turno(m, P55, H)], { esperaDoResumoDaFilaMs: 0 });
+    await w.enviar(MENSAGEM_DOIS_PEDIDOS);
+    await w.c.m.conversas.gravarMensagemDono(ctxDono(await w.conversa()), "sim");
+    expect(respostasDe(await w.enviar("sim"))).toEqual([OK55, RESUMO_DO_SABADO]);
+    expect(await contar(a, w.c.empresa, "acoes_dono", "estado = 'aberta'")).toBe(1);
+    expect(await contar(a, w.c.empresa, "mudancas_config", "tipo = 'mudar_horario'")).toBe(0);
+  });
+
+  // L10
+  it("L10 com a espera padrão, um 2º 'sim' logo depois do 1º não vale: sim cedo, e o horário continua aberto", async () => {
+    const w = await montarLacoDono(a, (m) => [turno(m, P55, H)]);
+    await w.enviar(MENSAGEM_DOIS_PEDIDOS);
+    expect(respostasDe(await w.enviar("sim"))).toEqual([OK55, RESUMO_DO_SABADO]);
+    expect(respostasDe(await w.enviar("sim"))).toEqual([T_CEDO]);
+    expect(
+      await contar(a, w.c.empresa, "acoes_dono", "estado = 'aberta' AND tipo = 'mudar_horario'"),
+    ).toBe(1);
+    expect(await contar(a, w.c.empresa, "mudancas_config", "tipo = 'mudar_horario'")).toBe(0);
+    expect(w.modelo.pedidos).toHaveLength(1);
+    expect(ESPERA_DO_RESUMO_DA_FILA_MS).toBe(3000);
+  });
+
+  // L12
+  it("L12 [H, P60]: o horário vira resumo com aviso; o 'sim' grava o horário e o 60 sem a mensagem do dono fica de fora", async () => {
+    const w = await montarLacoDono(a, (m) => [turno(m, H, P60)], { esperaDoResumoDaFilaMs: 0 });
+    expect(respostasDe(await w.enviar(MENSAGEM_DOIS_PEDIDOS))).toEqual([RESUMO_DO_SABADO, T_MAIS]);
+    expect(respostasDe(await w.enviar("sim"))).toEqual([OK_SABADO, T_SEM]);
+    expect(
+      await contar(a, w.c.empresa, "servicos", "nome = 'Corte' AND preco_centavos = 5000"),
+    ).toBe(1);
+    expect(await contar(a, w.c.empresa, "mudancas_config", "tipo = 'mudar_preco'")).toBe(0);
+    expect(await acoesEm(w, "aberta")).toBe(0);
+  });
+
+  // L13
+  it("L13 [H, P55]: o 2º resumo usa o 55 da mensagem ORIGINAL do dono, e não o 'sim'", async () => {
+    const w = await montarLacoDono(a, (m) => [turno(m, H, P55)], { esperaDoResumoDaFilaMs: 0 });
+    expect(respostasDe(await w.enviar(MENSAGEM_DOIS_PEDIDOS))).toEqual([RESUMO_DO_SABADO, T_MAIS]);
+    expect(respostasDe(await w.enviar("sim"))).toEqual([OK_SABADO, RESUMO_DO_CORTE_55]);
+    expect(respostasDe(await w.enviar("sim"))).toEqual([OK55]);
+    expect(
+      await contar(a, w.c.empresa, "servicos", "nome = 'Corte' AND preco_centavos = 5500"),
+    ).toBe(1);
+  });
+
+  // L14
+  it("L14 [P55, P60]: 'corte 55 e depois corte 60' vira dois resumos, e o 60 é conferido contra o 55 já gravado", async () => {
+    const w = await montarLacoDono(a, (m) => [turno(m, P55, P60)], { esperaDoResumoDaFilaMs: 0 });
+    expect(respostasDe(await w.enviar("corte 55 e depois corte 60"))).toEqual([
+      RESUMO_DO_CORTE_55,
+      T_MAIS,
+    ]);
+    expect(respostasDe(await w.enviar("sim"))).toEqual([OK55, RESUMO_DO_CORTE_60_DE_55]);
+    expect(respostasDe(await w.enviar("sim"))).toEqual([
+      "Pronto, mudança gravada: Corte: R$ 60,00.",
+    ]);
+    expect(
+      await contar(a, w.c.empresa, "servicos", "nome = 'Corte' AND preco_centavos = 6000"),
+    ).toBe(1);
+    expect(await contar(a, w.c.empresa, "mudancas_config", "tipo = 'mudar_preco'")).toBe(2);
+  });
+
+  // L15
+  it("L15 [P55, H, AT]: três resumos em sequência, cada um com o seu sim; o modelo é chamado uma vez", async () => {
+    const w = await montarLacoDono(a, (m) => [turno(m, P55, H, AT)], { esperaDoResumoDaFilaMs: 0 });
+    expect(respostasDe(await w.enviar(MENSAGEM_DOIS_PEDIDOS))).toEqual([
+      RESUMO_DO_CORTE_55,
+      T_MAIS,
+    ]);
+    expect(respostasDe(await w.enviar("sim"))).toEqual([OK55, RESUMO_DO_SABADO, T_MAIS]);
+    const terceiro = respostasDe(await w.enviar("sim"));
+    expect(terceiro).toHaveLength(2);
+    expect(terceiro[0]).toBe(OK_SABADO);
+    expect(terceiro[1]?.startsWith("Mudar o atendimento:")).toBe(true);
+    expect(respostasDe(await w.enviar("sim"))).toHaveLength(1);
+    expect(await contar(a, w.c.empresa, "mudancas_config")).toBe(3);
+    expect(w.modelo.pedidos).toHaveLength(1);
+  });
+
+  // L16
+  it("L16 [P55, H, AT, H, H]: a fila leva três pedidos; o quinto pedido fica de fora com 'um_pedido_por_vez'", async () => {
+    const w = await montarLacoDono(a, (m) => [turno(m, P55, H, AT, H, H), texto("Certo.")], {
+      esperaDoResumoDaFilaMs: 0,
+    });
+    expect(respostasDe(await w.enviar(MENSAGEM_DOIS_PEDIDOS))).toEqual([
+      RESUMO_DO_CORTE_55,
+      T_SEM,
+      T_MAIS,
+    ]);
+    expect((await acaoAberta(w))?.fila.pedidos.map((p) => p.nome)).toEqual([
+      "preparar_horario",
+      "preparar_atendente",
+      "preparar_horario",
+    ]);
+    await w.enviar("e agora?");
+    // O histórico do pedido seguinte traz os `tool_use` da resposta anterior e os `tool_result`.
+    const usos = blocosDoPedido(w.modelo.pedidos[1]).filter((b) => b.type === "tool_use");
+    expect(usos).toHaveLength(5);
+    const quinto = usos[4];
+    const resultadoDoQuinto = blocosDoPedido(w.modelo.pedidos[1]).find(
+      (b) => b.type === "tool_result" && b.tool_use_id === quinto?.id,
+    );
+    expect(String(resultadoDoQuinto?.content)).toContain('"erro":"um_pedido_por_vez"');
+    const resultadoDoPrimeiro = blocosDoPedido(w.modelo.pedidos[1]).find(
+      (b) => b.type === "tool_result" && b.tool_use_id === usos[1]?.id,
+    );
+    expect(resultadoDoPrimeiro).toMatchObject({
+      content: JSON.stringify({ na_fila: true, proximo_passo: PROXIMO_PASSO_NA_FILA }),
+    });
+  });
+
+  // L17
+  it("L17 [P60, H, AT]: o 60 recusado não entra na fila; o horário vira resumo e o atendente fica na fila", async () => {
+    const w = await montarLacoDono(a, (m) => [turno(m, P60, H, AT)], { esperaDoResumoDaFilaMs: 0 });
+    expect(respostasDe(await w.enviar(MENSAGEM_DOIS_PEDIDOS))).toEqual([
+      RESUMO_DO_SABADO,
+      T_SEM,
+      T_MAIS,
+    ]);
+    expect((await acaoAberta(w))?.fila.pedidos.map((p) => p.nome)).toEqual(["preparar_atendente"]);
+    expect(
+      await contar(a, w.c.empresa, "servicos", "nome = 'Corte' AND preco_centavos = 5000"),
+    ).toBe(1);
+  });
+
+  // L18
+  it("L18 mensagem repetida da Meta é recusada antes de tudo: nem a fila nem o 'sim' se repetem", async () => {
+    const w = await montarLacoDono(a, (m) => [turno(m, P55, H)], { esperaDoResumoDaFilaMs: 0 });
+    await w.enviar(MENSAGEM_DOIS_PEDIDOS, { idExterno: "m1" });
+    await w.enviar("sim", { idExterno: "m2" });
+    const secretariaAntes = (await w.transcricao()).filter(
+      ([autor]) => autor === "secretaria",
+    ).length;
+    expect(await w.enviar("sim", { idExterno: "m2" })).toMatchObject({
+      situacao: "recusada",
+      motivo: "duplicada",
+    });
+    expect(await acoesEm(w, "confirmada")).toBe(1);
+    expect(await acoesEm(w, "aberta")).toBe(1);
+    expect((await w.transcricao()).filter(([autor]) => autor === "secretaria")).toHaveLength(
+      secretariaAntes,
+    );
+  });
+
+  // L19
+  it("L19 limite conhecido (b), o processo cai depois de gravar o 1º e antes do 2º resumo: nada do horário sai, e o 'sim' vai ao modelo", async () => {
+    const w = await montarLacoDono(a, (m) => [turno(m, P55, H), texto("Certo.")], {
+      esperaDoResumoDaFilaMs: 0,
+    });
+    await w.enviar(MENSAGEM_DOIS_PEDIDOS);
+    // Como se o processo caísse depois de gravar o primeiro: executa direto, sem o resto do turno.
+    await w.c.m.acoes.executarAcao(ctxDono(await w.conversa()), await idDaAcaoAberta(w));
+    expect(respostasDe(await w.enviar("sim"))).toEqual(["Certo."]);
+    expect(w.modelo.pedidos).toHaveLength(2);
+    expect(await contar(a, w.c.empresa, "mudancas_config", "tipo = 'mudar_preco'")).toBe(1);
+    expect(await contar(a, w.c.empresa, "mudancas_config", "tipo = 'mudar_horario'")).toBe(0);
+    expect(await acoesEm(w, "aberta")).toBe(0);
+    expect(await resumosDaSecretaria(w)).not.toContain(RESUMO_DO_SABADO);
+  });
+
+  // L20
+  it("L20 uma preparar_ sozinha: o resumo sai sem aviso, e a ação tem a fila vazia", async () => {
+    const w = await montarLacoDono(a, (m) => [turno(m, P55)], { esperaDoResumoDaFilaMs: 0 });
+    expect(respostasDe(await w.enviar("corte 55"))).toEqual([RESUMO_DO_CORTE_55]);
+    expect((await acaoAberta(w))?.fila).toEqual(FILA_VAZIA);
+  });
+
+  // L21
+  it("L21 limite conhecido (a), no título e no D70: [P60] e depois [H] em respostas separadas, sem aviso", async () => {
+    const w = await montarLacoDono(a, (m) => [turno(m, P60), turno(m, H)], {
+      esperaDoResumoDaFilaMs: 0,
+    });
+    const respostas = respostasDe(await w.enviar(MENSAGEM_DOIS_PEDIDOS));
+    expect(respostas).toEqual([RESUMO_DO_SABADO]);
+    expect(respostas).not.toContain(T_MAIS);
+    expect(respostas).not.toContain(T_SEM);
+  });
+
+  // L22
+  it("L22 uma ver_ recusada e, na mesma resposta, uma preparar_ que dá certo: sem aviso", async () => {
+    const w = await montarLacoDono(a, (m) => [
+      async () =>
+        ferramentas([
+          { nome: "ver_configuracao", entrada: { assunto: "inexistente" } },
+          await usoPreco(m, "55"),
+        ]),
+    ]);
+    const r = await w.enviar("corte 55");
+    expect(r.situacao === "respondida" ? r.respostas : []).toEqual([RESUMO_DO_CORTE_55]);
+  });
+
+  it("L22b uma preparar_ que dá certo e, na mesma resposta, uma ver_: sem aviso", async () => {
+    const w = await montarLacoDono(a, (m) => [
+      async () =>
+        ferramentas([
+          await usoPreco(m, "55"),
+          { nome: "ver_configuracao", entrada: { assunto: "servicos" } },
+        ]),
+    ]);
+    const r = await w.enviar("corte 55");
+    expect(r.situacao === "respondida" ? r.respostas : []).toEqual([RESUMO_DO_CORTE_55]);
+  });
+
+  // L23 (M15): dado ilegível não derruba a leitura da ação; a fila vira vazia.
+  it("L23 dados da ação que não decifram: acaoDaConversa não lança e devolve a fila vazia (molde do DB-L2b)", async () => {
+    const w = await montarLacoDono(a, (m) => [turno(m, P55, H)], { esperaDoResumoDaFilaMs: 0 });
+    await w.enviar(MENSAGEM_DOIS_PEDIDOS);
+    await comoDonoAtor(a.dono, w.c.empresa, w.c.conta, async (cx) => {
+      await cx.query("ALTER TABLE public.acoes_dono DISABLE TRIGGER acoes_dono_2_transicao");
+      await cx.query("UPDATE public.acoes_dono SET dados = $1 WHERE estado = 'aberta'", [
+        Buffer.concat([
+          Buffer.from([0x01]),
+          Buffer.from("lixo que nao decifra nesta empresa, 40 bytes"),
+        ]),
+      ]);
+      await cx.query("ALTER TABLE public.acoes_dono ENABLE TRIGGER acoes_dono_2_transicao");
+    });
+    const acao = await acaoAberta(w);
+    expect(acao?.fila).toEqual(FILA_VAZIA);
+    expect(acao?.tipo).toBe("mudar_preco");
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// Rodada 5 (parecer 4): o que os mutantes do revisor mostraram sem teste.
+// ---------------------------------------------------------------------------------------------
+
+/**
+ * Recua a conversa inteira (ação aberta e mensagens) `minutos`: a ordem e as distâncias entre elas não
+ * mudam, só o relógio de agora fica mais longe. Troca a espera real nos testes de D75.
+ */
+async function envelhecerConversa(w: MundoLacoDono, minutos: number): Promise<void> {
+  await envelhecerAcao(a, w.c.empresa, w.c.conta, await idDaAcaoAberta(w), minutos);
+  await comoDonoAtor(a.dono, w.c.empresa, w.c.conta, async (cx) => {
+    await cx.query("ALTER TABLE public.mensagens_dono DISABLE TRIGGER mensagens_dono_2_valida");
+    await cx.query(
+      "UPDATE public.mensagens_dono SET criado_em = criado_em - make_interval(mins => $1::int)",
+      [minutos],
+    );
+    await cx.query("ALTER TABLE public.mensagens_dono ENABLE TRIGGER mensagens_dono_2_valida");
+  });
+}
+
+describe("D74 rodada 5: R17 e R18 nos pedidos da fila", () => {
+  it("L11 'sim' cedo não vale; o 'sim' depois da espera grava (relógio recuado no banco, sem espera real)", async () => {
+    const w = await montarLacoDono(a, (m) => [turno(m, P55, H)], {
+      esperaDoResumoDaFilaMs: 60_000,
+    });
+    await w.enviar(MENSAGEM_DOIS_PEDIDOS);
+    await w.enviar("sim");
+    expect(respostasDe(await w.enviar("sim"))).toEqual([T_CEDO]);
+    await envelhecerConversa(w, 2);
+    expect(respostasDe(await w.enviar("sim"))).toEqual([OK_SABADO]);
+    expect(await contar(a, w.c.empresa, "mudancas_config", "tipo = 'mudar_horario'")).toBe(1);
+  });
+
+  it("L24 pendentes [cedo, depois da espera]: basta uma depois da espera para o 'sim' valer", async () => {
+    const w = await montarLacoDono(a, (m) => [turno(m, P55, H)], {
+      esperaDoResumoDaFilaMs: 60_000,
+    });
+    await w.enviar(MENSAGEM_DOIS_PEDIDOS);
+    await w.enviar("sim");
+    await w.c.m.conversas.gravarMensagemDono(ctxDono(await w.conversa()), "sim");
+    await envelhecerConversa(w, 2);
+    expect(respostasDe(await w.enviar("sim"))).toEqual([OK_SABADO]);
+    expect(await contar(a, w.c.empresa, "mudancas_config", "tipo = 'mudar_horario'")).toBe(1);
+  });
+
+  it("L25 um 'não' cedo no resumo da fila derruba o resumo: só o 'sim' cedo é ignorado", async () => {
+    const w = await montarLacoDono(a, (m) => [turno(m, P55, H), texto("Certo.")]);
+    await w.enviar(MENSAGEM_DOIS_PEDIDOS);
+    await w.enviar("sim");
+    expect(respostasDe(await w.enviar("não"))).toEqual(["Certo."]);
+    expect(await acoesEm(w, "descartada")).toBe(1);
+    expect(await acoesEm(w, "aberta")).toBe(0);
+  });
+
+  it("L26 (R18) um número que o dono escreveu em OUTRA mensagem não vale para o pedido da fila", async () => {
+    const w = await montarLacoDono(a, (m) => [texto("Está em 50."), turno(m, H, P60)], {
+      esperaDoResumoDaFilaMs: 0,
+    });
+    await w.enviar("o corte está 60?");
+    await w.enviar(MENSAGEM_DOIS_PEDIDOS);
+    expect(respostasDe(await w.enviar("sim"))).toEqual([OK_SABADO, T_SEM]);
+    expect(await acoesEm(w, "aberta")).toBe(0);
+  });
+
+  it("L27 (R18) pedido em duas mensagens do mesmo turno: a fila guarda as duas", async () => {
+    const w = await montarLacoDono(a, (m) => [turno(m, H, P55)], { esperaDoResumoDaFilaMs: 0 });
+    await w.c.m.conversas.gravarMensagemDono(
+      ctxDono(await w.conversa()),
+      "todo sábado fecho às 14h",
+    );
+    await w.enviar("e corte 55");
+    expect(respostasDe(await w.enviar("sim"))).toEqual([OK_SABADO, RESUMO_DO_CORTE_55]);
+  });
+
+  it("L28 (R18) o terceiro pedido também é conferido com a mensagem original, não com o 'sim'", async () => {
+    const w = await montarLacoDono(a, (m) => [turno(m, H, AT, P55)], { esperaDoResumoDaFilaMs: 0 });
+    await w.enviar(MENSAGEM_DOIS_PEDIDOS);
+    await w.enviar("sim");
+    expect(respostasDe(await w.enviar("sim")).at(-1)).toBe(RESUMO_DO_CORTE_55);
+    expect(respostasDe(await w.enviar("sim"))).toEqual([OK55]);
+    expect(
+      await contar(a, w.c.empresa, "servicos", "nome = 'Corte' AND preco_centavos = 5500"),
+    ).toBe(1);
+  });
+
+  it("L29 preparar_ com entrada que não é objeto não entra na fila: o 1º resumo sai com o aviso", async () => {
+    const w = await montarLacoDono(a, (m) => [
+      async () =>
+        ferramentas([
+          await usoPreco(m, "55"),
+          { nome: "preparar_horario", entrada: "lixo" as never },
+        ]),
+    ]);
+    expect(respostasDe(await w.enviar(MENSAGEM_DOIS_PEDIDOS))).toEqual([RESUMO_DO_CORTE_55, T_SEM]);
+  });
+
+  it("L30 o pedido que passou do limite de ferramentas do turno também é avisado", async () => {
+    const VER: Uso = () => ({ nome: "resumo_do_dia", entrada: {} });
+    const w = await montarLacoDono(
+      a,
+      (m) => [turno(m, ...Array.from({ length: 11 }, () => VER)), turno(m, P55, H, AT, H, H)],
+      { esperaDoResumoDaFilaMs: 0 },
+    );
+    expect(respostasDe(await w.enviar(MENSAGEM_DOIS_PEDIDOS))).toEqual([
+      RESUMO_DO_CORTE_55,
+      T_SEM,
+      T_MAIS,
+    ]);
+  });
+
+  it.each<["vencida" | "nao_esta_aberta", readonly string[]]>([
+    ["vencida", [TEXTO_ACAO_VENCIDA, T_DESC]],
+    ["nao_esta_aberta", [T_DESC, "Certo."]],
+  ])(
+    "L32 o 'sim' perde a corrida (%s): nada grava e a fila cai com aviso",
+    async (motivo, esperado) => {
+      const w = await montarLacoDono(a, (m) => [turno(m, P55, H), texto("Certo.")], {
+        esperaDoResumoDaFilaMs: 0,
+      });
+      await w.enviar(MENSAGEM_DOIS_PEDIDOS);
+      const espia = vi.spyOn(w.c.m.acoes, "executarAcao").mockResolvedValue({ ok: false, motivo });
+      try {
+        expect(respostasDe(await w.enviar("sim"))).toEqual(esperado);
+      } finally {
+        espia.mockRestore();
+      }
+      expect(await contar(a, w.c.empresa, "mudancas_config")).toBe(0);
+    },
+  );
+
+  // Cada `preparar_` de agenda e de orçamento leva a fila e a marca `daFila` (D75, D82).
+  const PREPARAR: readonly [string, (m: MundoLacoDono) => Promise<Record<string, unknown>>][] = [
+    [
+      "preparar_bloqueio",
+      async (m) => ({
+        profissional: await m.cod("profissional", m.c.profissional),
+        dia: DIA(),
+        dia_inteiro: false,
+        hora_inicio: "14:00",
+        hora_fim: "15:00",
+        titulo: "Dentista",
+      }),
+    ],
+    [
+      "preparar_desbloqueio",
+      async (m) => {
+        const id = await inserirBloqueio(a, {
+          empresa: m.c.empresa,
+          profissional: m.c.profissional,
+          inicio: sp(DIA(), "16:00"),
+          fim: sp(DIA(), "17:00"),
+        });
+        return { bloqueio: await m.cod("bloqueio", id) };
+      },
+    ],
+    [
+      "preparar_marcacao",
+      async (m) => ({
+        servico: await m.cod("servico", m.c.servico),
+        profissional: await m.cod("profissional", m.c.profissional),
+        dia: DIA(),
+        hora: "10:00",
+        nome_cliente: "Joana Prado",
+      }),
+    ],
+    [
+      "preparar_remarcacao",
+      async (m) => ({ agendamento: await atendimento(m), dia: DIA(), hora: "11:00" }),
+    ],
+    ["preparar_cancelamento", async (m) => ({ agendamento: await atendimento(m) })],
+    [
+      "preparar_aprovacao",
+      async (m) => ({ orcamento: await pedidoDeOrcamento(m), valor_escrito_pelo_dono: "350" }),
+    ],
+    ["preparar_recusa", async (m) => ({ orcamento: await pedidoDeOrcamento(m) })],
+    [
+      "preparar_liberacao",
+      async (m) => {
+        await m.c.s.conversas.chamarDono(await vezDe(m.c.s, m.c.conv), {
+          motivo: "reclamacao",
+          resumo: "Reclamou",
+        });
+        return { conversa: await m.cod("conversa", m.c.conv.id) };
+      },
+    ],
+  ];
+  const atendimento = async (m: MundoLacoDono): Promise<string> =>
+    m.cod(
+      "agendamento",
+      await inserirAgendamento(a, {
+        empresa: m.c.empresa,
+        profissional: m.c.profissional,
+        servico: m.c.servico,
+        inicio: sp(DIA(), "10:00"),
+        fim: sp(DIA(), "10:30"),
+        cliente: "Joana Prado",
+      }),
+    );
+  const pedidoDeOrcamento = async (m: MundoLacoDono): Promise<string> =>
+    m.cod(
+      "orcamento",
+      await semearPedido(a, m.c.empresa, m.c.conv, {
+        servicoId: m.c.mechas,
+        tipoPreco: "sob_orcamento",
+        precoTabela: 123_400,
+        descricao: "Quero mechas",
+      }),
+    );
+
+  it.each(PREPARAR)(
+    "L31 %s vindo da fila: resumo próprio, resto da fila junto, e o 'sim' cedo não grava",
+    async (nome, entrada) => {
+      const w = await montarLacoDono(a, (m) => [
+        async () =>
+          ferramentas([usoHorarioSabado(), { nome, entrada: await entrada(m) }, await AT(m)]),
+      ]);
+      await w.enviar("todo sábado fecho às 14h, aprova o orçamento por 350 e fala formal");
+      const segundo = respostasDe(await w.enviar("sim"));
+      expect(segundo).toHaveLength(3);
+      expect(segundo[0]).toBe(OK_SABADO);
+      expect(segundo[1]?.endsWith(FECHO_DO_RESUMO)).toBe(true);
+      expect(segundo[2]).toBe(T_MAIS);
+      const acao = await acaoAberta(w);
+      expect(acao?.fila.daFila).toBe(true);
+      expect(acao?.fila.pedidos.map((p) => p.nome)).toEqual(["preparar_atendente"]);
+      expect(respostasDe(await w.enviar("sim"))).toEqual([T_CEDO]);
+      expect(await acoesEm(w, "confirmada")).toBe(1);
+      expect(await acoesEm(w, "aberta")).toBe(1);
+    },
+  );
+});
+
+// ---------------------------------------------------------------------------------------------
+// D90 (parecer 4, rodada 5): o aviso falso. Uma `preparar_` recusada que a aceita da mesma resposta
+// corrige (mesmo nome, cada campo dela igual na aceita, que só tem o `profissional` a mais) é o modelo
+// se corrigindo, e não avisa. A cena já tem Ju e Bia ativas (`cenaOrcamentos`): o bloqueio sem
+// `profissional` é recusado (`profissional_obrigatorio`).
+// ---------------------------------------------------------------------------------------------
+
+describe("D90 aviso falso: a recusada que a aceita corrige não avisa", () => {
+  const bloqueioSemProfissional = (extra: Record<string, unknown> = {}) => ({
+    dia: DIA(),
+    dia_inteiro: false,
+    hora_inicio: "14:00",
+    hora_fim: "15:00",
+    titulo: "Dentista",
+    ...extra,
+  });
+
+  /** Dois profissionais ativos: sem `profissional`, o bloqueio é recusado pela ferramenta. */
+  const mundoComDoisProfissionais = async (
+    roteiro: (w: MundoLacoDono) => readonly PassoAssincrono[],
+  ) => {
+    return montarLacoDono(a, roteiro, { esperaDoResumoDaFilaMs: 0 });
+  };
+
+  it("D90 a) recusada {dia, dia_inteiro, hora_inicio, hora_fim, titulo} e aceita com os mesmos mais profissional: só o resumo", async () => {
+    const w = await mundoComDoisProfissionais((m) => [
+      async () =>
+        ferramentas([
+          { nome: "preparar_bloqueio", entrada: bloqueioSemProfissional() },
+          {
+            nome: "preparar_bloqueio",
+            entrada: {
+              profissional: await m.cod("profissional", m.c.profissional),
+              ...bloqueioSemProfissional(),
+            },
+          },
+        ]),
+    ]);
+    const resposta = respostasDe(await w.enviar("bloqueia a Ju amanhã das 14 às 15 pro dentista"));
+    expect(resposta).toHaveLength(1);
+    expect(resposta[0]?.endsWith(FECHO_DO_RESUMO)).toBe(true);
+    expect(await acoesEm(w, "aberta")).toBe(1);
+  });
+
+  it("D90 b) a mesma recusada com hora_inicio diferente da aceita: resumo e TEXTO_PEDIDO_SEM_RESUMO", async () => {
+    const w = await mundoComDoisProfissionais((m) => [
+      async () =>
+        ferramentas([
+          { nome: "preparar_bloqueio", entrada: bloqueioSemProfissional({ hora_inicio: "13:00" }) },
+          {
+            nome: "preparar_bloqueio",
+            entrada: {
+              profissional: await m.cod("profissional", m.c.profissional),
+              ...bloqueioSemProfissional(),
+            },
+          },
+        ]),
+    ]);
+    const resposta = respostasDe(await w.enviar("bloqueia a Ju amanhã das 14 às 15 pro dentista"));
+    expect(resposta).toHaveLength(2);
+    expect(resposta[0]?.endsWith(FECHO_DO_RESUMO)).toBe(true);
+    expect(resposta[1]).toBe(T_SEM);
+  });
+
+  it("D90 c) duas recusadas iguais e a aceita completa: só o resumo", async () => {
+    const w = await mundoComDoisProfissionais((m) => [
+      async () =>
+        ferramentas([
+          { nome: "preparar_bloqueio", entrada: bloqueioSemProfissional() },
+          { nome: "preparar_bloqueio", entrada: bloqueioSemProfissional() },
+          {
+            nome: "preparar_bloqueio",
+            entrada: {
+              profissional: await m.cod("profissional", m.c.profissional),
+              ...bloqueioSemProfissional(),
+            },
+          },
+        ]),
+    ]);
+    const resposta = respostasDe(await w.enviar("bloqueia a Ju amanhã das 14 às 15 pro dentista"));
+    expect(resposta).toHaveLength(1);
+    expect(resposta[0]?.endsWith(FECHO_DO_RESUMO)).toBe(true);
+  });
+
+  it("D90 d) recusada de outro nome: aviso", async () => {
+    const w = await mundoComDoisProfissionais(() => [
+      async () =>
+        ferramentas([
+          { nome: "preparar_bloqueio", entrada: bloqueioSemProfissional() },
+          { nome: "preparar_atendente", entrada: { tom: "formal" } },
+        ]),
+    ]);
+    const resposta = respostasDe(await w.enviar("bloqueia a Ju amanhã das 14 às 15 e fala formal"));
+    expect(resposta).toHaveLength(2);
+    expect(resposta[0]?.endsWith(FECHO_DO_RESUMO)).toBe(true);
+    expect(resposta[1]).toBe(T_SEM);
+  });
+
+  it("D90 d2) recusada de outro nome com todos os campos na aceita (preparar_marcacao): aviso", async () => {
+    const w = await mundoComDoisProfissionais((m) => [
+      async () =>
+        ferramentas([
+          { nome: "preparar_remarcacao", entrada: { dia: DIA(), hora: "10:00" } },
+          {
+            nome: "preparar_marcacao",
+            entrada: {
+              servico: await m.cod("servico", m.c.servico),
+              profissional: await m.cod("profissional", m.c.profissional),
+              dia: DIA(),
+              hora: "10:00",
+              nome_cliente: "Joana Prado",
+            },
+          },
+        ]),
+    ]);
+    const resposta = respostasDe(await w.enviar("marca a Joana amanhã às 10"));
+    expect(resposta).toHaveLength(2);
+    expect(resposta[0]?.endsWith(FECHO_DO_RESUMO)).toBe(true);
+    expect(resposta[1]).toBe(T_SEM);
+  });
+
+  it("D90 e) valor igual em campo igual, mas a recusada tem um campo que a aceita não tem: aviso", async () => {
+    const w = await mundoComDoisProfissionais((m) => [
+      async () =>
+        ferramentas([
+          {
+            nome: "preparar_bloqueio",
+            entrada: bloqueioSemProfissional({ profissional_extra: "x" }),
+          },
+          {
+            nome: "preparar_bloqueio",
+            entrada: {
+              profissional: await m.cod("profissional", m.c.profissional),
+              ...bloqueioSemProfissional(),
+            },
+          },
+        ]),
+    ]);
+    const resposta = respostasDe(await w.enviar("bloqueia a Ju amanhã das 14 às 15 pro dentista"));
+    expect(resposta).toHaveLength(2);
+    expect(resposta[1]).toBe(T_SEM);
+  });
+
+  it("D90 f) uma recusada corrigida e outra que não é: aviso (a correção só vale se todas forem)", async () => {
+    const w = await mundoComDoisProfissionais((m) => [
+      async () =>
+        ferramentas([
+          { nome: "preparar_bloqueio", entrada: bloqueioSemProfissional() },
+          { nome: "preparar_bloqueio", entrada: bloqueioSemProfissional({ hora_inicio: "13:00" }) },
+          {
+            nome: "preparar_bloqueio",
+            entrada: {
+              profissional: await m.cod("profissional", m.c.profissional),
+              ...bloqueioSemProfissional(),
+            },
+          },
+        ]),
+    ]);
+    const resposta = respostasDe(await w.enviar("bloqueia a Ju amanhã das 14 às 15 pro dentista"));
+    expect(resposta).toHaveLength(2);
+    expect(resposta[0]?.endsWith(FECHO_DO_RESUMO)).toBe(true);
+    expect(resposta[1]).toBe(T_SEM);
+  });
+
+  // Falta outro campo que não o `profissional`: pode ser outro pedido do dono ("de manhã e das 14 às 16").
+  const FALTA_OUTRO_CAMPO: readonly [string, Uso, Uso][] = [
+    [
+      "bloqueio sem as horas",
+      async (m) => ({
+        nome: "preparar_bloqueio",
+        entrada: {
+          profissional: await m.cod("profissional", m.c.profissional),
+          dia: DIA(),
+          dia_inteiro: false,
+          titulo: "Dentista",
+        },
+      }),
+      async (m) => ({
+        nome: "preparar_bloqueio",
+        entrada: {
+          profissional: await m.cod("profissional", m.c.profissional),
+          ...bloqueioSemProfissional(),
+        },
+      }),
+    ],
+    [
+      "desconto sem o serviço",
+      () => ({
+        nome: "preparar_desconto",
+        entrada: { alvo: "servico", porcentagem_escrita_pelo_dono: "15%" },
+      }),
+      async (m) => ({
+        nome: "preparar_desconto",
+        entrada: {
+          alvo: "servico",
+          servico: await m.cod("servico", m.c.servico),
+          porcentagem_escrita_pelo_dono: "15%",
+        },
+      }),
+    ],
+    [
+      "atendente vazio",
+      () => ({ nome: "preparar_atendente", entrada: {} }),
+      () => ({ nome: "preparar_atendente", entrada: { tom: "formal" } }),
+    ],
+  ];
+  it.each(FALTA_OUTRO_CAMPO)("D90 g) %s, recusado, e o completo: aviso", async (_, r, ac) => {
+    const w = await mundoComDoisProfissionais((m) => [turno(m, r, ac)]);
+    const resposta = respostasDe(await w.enviar("desconto máximo do corte e da barba para 15%"));
+    expect(resposta).toHaveLength(2);
+    expect(resposta[0]?.endsWith(FECHO_DO_RESUMO)).toBe(true);
+    expect(resposta[1]).toBe(T_SEM);
+  });
+});

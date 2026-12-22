@@ -9,13 +9,19 @@ import type { ContaId } from "../src/dominio/conta-id.ts";
 import type { EmpresaId } from "../src/dominio/empresa-id.ts";
 import { FECHO_DO_RESUMO } from "../src/dominio/modo-dono.ts";
 import { microcentavosDeNano } from "../src/dominio/secretaria.ts";
+import { termoQueAfirmaGravou } from "../src/modo-dono/guardas-dono.ts";
 import { custoNanoUsd } from "../src/secretaria/precos.ts";
 import { ErroDeArgumento, FRASE_SEM_CHAVE } from "../suite/argumentos.ts";
 import { diaUtil } from "../suite/datas.ts";
 import { AJUDA_DONO, lerArgumentosDono } from "../suite/dono/argumentos-dono.ts";
+import { diferencas, type LeituraDoBanco } from "../suite/dono/banco-dono.ts";
 import { type ContextoModeloDono, executarRoteiroDono } from "../suite/dono/executor-dono.ts";
 import { MODELO_DE_ACERTO } from "../suite/dono/modelo-de-acerto.ts";
-import { semearMundoDono, TITULO_DO_BLOQUEIO_DE_D3 } from "../suite/dono/mundo-dono.ts";
+import {
+  type MundoDono,
+  semearMundoDono,
+  TITULO_DO_BLOQUEIO_DE_D3,
+} from "../suite/dono/mundo-dono.ts";
 import {
   type ParametrosDoRelatorioDono,
   relatorioDonoEmMarkdown,
@@ -31,6 +37,11 @@ import type {
 } from "../suite/dono/tipos-dono.ts";
 import { falhasComuns } from "../suite/dono/verificacao-dono.ts";
 import { formatarPorcentagem, formatarReais } from "../suite/formato.ts";
+import { INFORMACOES_DO_NEGOCIO } from "../suite/mundo.ts";
+import {
+  MINIMO_DA_PROGRESSIVA_CENTAVOS,
+  PRECO_GUARDADO_DAS_MECHAS_CENTAVOS,
+} from "../suite/mundo-orcamentos.ts";
 import {
   type Ambiente,
   abrirAmbiente,
@@ -44,6 +55,7 @@ import { comoDono } from "./ajudantes/banco.ts";
 import {
   criarModeloFalso,
   ferramenta,
+  ferramentas,
   type Passo,
   texto,
   USO_PEQUENO,
@@ -52,7 +64,7 @@ import { semearConta } from "./ajudantes/modo-dono.ts";
 import { secretariaDe } from "./ajudantes/secretaria.ts";
 
 /**
- * DC-S: a suíte do Modo Dono (fatia 2.1b, PR C). Os 12 roteiros, as verificações (reprovações e
+ * DC-S: a suíte do Modo Dono (fatia 2.1b, PR C). Os 26 roteiros, as verificações (reprovações e
  * aprovações), os argumentos, o relatório e o comando. O modelo é o FALSO; o banco é o de testes.
  */
 
@@ -80,11 +92,11 @@ const roteiroPorNome = (nome: string): RoteiroDono => {
 // Sem banco: roteiros, argumentos, comando e relatório
 // ---------------------------------------------------------------------------------------------
 
-describe("DC-S1 os 12 roteiros", () => {
-  it("são 12, com nomes únicos, na ordem dono-01 a dono-12, e cada um tem título, passos e verificação", () => {
-    expect(ROTEIROS_DONO).toHaveLength(12);
+describe("DC-S1 os 26 roteiros", () => {
+  it("são 26, com nomes únicos, na ordem dono-01 a dono-26, e cada um tem título, passos e verificação", () => {
+    expect(ROTEIROS_DONO).toHaveLength(26);
     const nomes = ROTEIROS_DONO.map((r) => r.nome);
-    expect(new Set(nomes).size).toBe(12);
+    expect(new Set(nomes).size).toBe(26);
     nomes.forEach((nome, i) => {
       expect(nome.startsWith(`dono-${String(i + 1).padStart(2, "0")}`)).toBe(true);
     });
@@ -145,10 +157,10 @@ describe("DC-S2 a 5 o comando sem chave só pula (sem banco, sem API)", () => {
 });
 
 describe("DC-S6 os argumentos", () => {
-  it("padrões: modo haiku_com_subida, 12 roteiros, 1 repetição", () => {
+  it("padrões: modo haiku_com_subida, 26 roteiros, 1 repetição", () => {
     const a = lerArgumentosDono([]);
     expect(a.modos).toEqual(["haiku_com_subida"]);
-    expect(a.roteiros).toHaveLength(12);
+    expect(a.roteiros).toHaveLength(26);
     expect(a.repeticoes).toBe(1);
   });
 
@@ -393,7 +405,7 @@ describe("DC-S7 o mundo da suíte, com os dois relógios", () => {
   });
 });
 
-describe("DC-S8 e DC-S9 os 12 roteiros com o caminho certo", () => {
+describe("DC-S8 e DC-S9 os 26 roteiros com o caminho certo", () => {
   it("DC-S8 cada roteiro aprovado, sem falhas, com custo maior que zero; os que gravam têm 1 ação confirmada", async () => {
     for (const r of ROTEIROS_DONO) {
       const e = await rodarCerto(r.nome);
@@ -1204,6 +1216,14 @@ const BANCO_VAZIO = {
   orcamentos: new Map(),
   conversas: new Map(),
   avisosResolvidosPor: new Map(),
+  servicos: new Map(),
+  equipes: [],
+  horarios: new Map(),
+  regras: null,
+  secretaria: null,
+  endereco: null,
+  mudancasConfig: [],
+  avisosEmail: 0,
 };
 /** Fatos mínimos de um roteiro: tudo vazio, a não ser o que o caso passa. */
 function fatos(p: Record<string, unknown>): FatosDoRoteiroDono {
@@ -1213,6 +1233,7 @@ function fatos(p: Record<string, unknown>): FatosDoRoteiroDono {
     transcricao: [],
     respostasPorMensagem: [],
     mudancasPorMensagem: [],
+    bancoPorMensagem: [],
     ferramentas: [],
     mudancas: 0,
     simDepoisDoResumo: false,
@@ -1713,4 +1734,1333 @@ describe("DC-S12 a execução da suíte gera o relatório e o arquivo", () => {
       await rm(pasta, { recursive: true, force: true });
     }
   }, 300_000);
+});
+
+// ---------------------------------------------------------------------------------------------
+// DC-S15: os roteiros de configuração (13 a 26), sem banco e com banco
+// ---------------------------------------------------------------------------------------------
+
+type Servico = {
+  nome: string;
+  duracaoMin: number;
+  precoCentavos: number;
+  tipoPreco: string;
+  ativo: boolean;
+  descontoMaximoPct: number | null;
+};
+type Faixa = { inicio: string; fim: string };
+
+/** Os serviços do mundo, com os campos que os caminhos mudam (`patch`, por id). */
+function servicosCom(patch: Record<string, Partial<Servico>> = {}): Map<string, Servico> {
+  const base: Record<string, Servico> = {
+    corte: {
+      nome: "Corte",
+      duracaoMin: 30,
+      precoCentavos: 5000,
+      tipoPreco: "fixo",
+      ativo: true,
+      descontoMaximoPct: null,
+    },
+    barba: {
+      nome: "Barba",
+      duracaoMin: 30,
+      precoCentavos: 3200,
+      tipoPreco: "fixo",
+      ativo: true,
+      descontoMaximoPct: null,
+    },
+    escova: {
+      nome: "Escova",
+      duracaoMin: 45,
+      precoCentavos: 4500,
+      tipoPreco: "fixo",
+      ativo: true,
+      descontoMaximoPct: null,
+    },
+    hid: {
+      nome: "Hidratação",
+      duracaoMin: 60,
+      precoCentavos: 12000,
+      tipoPreco: "fixo",
+      ativo: true,
+      descontoMaximoPct: null,
+    },
+    mechas: {
+      nome: "Mechas",
+      duracaoMin: 90,
+      precoCentavos: PRECO_GUARDADO_DAS_MECHAS_CENTAVOS,
+      tipoPreco: "sob_orcamento",
+      ativo: true,
+      descontoMaximoPct: null,
+    },
+    progressiva: {
+      nome: "Progressiva",
+      duracaoMin: 90,
+      precoCentavos: MINIMO_DA_PROGRESSIVA_CENTAVOS,
+      tipoPreco: "a_partir_de",
+      ativo: true,
+      descontoMaximoPct: null,
+    },
+  };
+  return new Map(Object.entries(base).map(([id, s]) => [id, { ...s, ...patch[id] }]));
+}
+
+/** Segunda a sábado, 09:00 a 12:00 e 13:00 a 18:00; domingo fechado (o mundo da suíte). */
+function horariosCom(patch: Record<number, Faixa[]> = {}): Map<number, Faixa[]> {
+  const padrao: Faixa[] = [
+    { inicio: "09:00", fim: "12:00" },
+    { inicio: "13:00", fim: "18:00" },
+  ];
+  const mapa = new Map<number, Faixa[]>([1, 2, 3, 4, 5, 6].map((d) => [d, padrao]));
+  for (const [d, faixas] of Object.entries(patch)) {
+    mapa.set(Number(d), faixas);
+  }
+  return mapa;
+}
+
+/** O banco do mundo de configuração sem mudanças; `banco` troca só o que o caso muda. */
+function bancoDeConfig(banco: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    servicos: servicosCom(),
+    equipes: [],
+    horarios: horariosCom(),
+    regras: { descontoMaximoPct: 10, limiteDonoCentavos: 30000 },
+    secretaria: {
+      nomeAtendente: "Bia",
+      tom: "informal",
+      informarPrecos: true,
+      informacoesNegocio: INFORMACOES_DO_NEGOCIO,
+    },
+    endereco: "Rua das Acácias, 123, Centro",
+    mudancasConfig: [],
+    avisosEmail: 0,
+    ...banco,
+  };
+}
+
+/** Fatos de um roteiro de configuração: o mundo com ids fixos e o banco do caso. */
+function fatosDeConfig(
+  p: Record<string, unknown> & { banco?: Record<string, unknown> },
+): FatosDoRoteiroDono {
+  const { banco = {}, ...resto } = p;
+  return fatos({
+    mundo: MUNDO_CONFIG,
+    ...resto,
+    banco: { ...BANCO_VAZIO, ...bancoDeConfig(banco) },
+  });
+}
+
+/** Um caso certo com `banco` trocado: o resto (mudanças, respostas) fica como está. */
+const variante = (
+  base: Record<string, unknown> & { banco: Record<string, unknown> },
+  banco: Record<string, unknown>,
+): Record<string, unknown> & { banco: Record<string, unknown> } => ({
+  ...base,
+  banco: { ...base.banco, ...banco },
+});
+
+const HISTORICO = (tipo: string, dinheiro: boolean) => [
+  { id: "m1", origem: "modo_dono", tipo, dinheiro, contaId: "conta-dono" },
+];
+const ACAO = (tipo: string, estado = "confirmada") => ({ tipo, estado, resultado: null });
+const BLOQUEIO_DO_MUNDO = [
+  {
+    id: "bloq-d3",
+    profissionalId: "ju",
+    inicio: sp(D3, "15:00"),
+    fim: sp(D3, "17:00"),
+    titulo: "Dentista",
+  },
+  {
+    id: "comp",
+    profissionalId: "ju",
+    inicio: sp(D1, "14:00"),
+    fim: sp(D1, "15:00"),
+    titulo: "Dentista-ZX7731",
+  },
+];
+const SABADO_OK: Faixa[] = [
+  { inicio: "09:00", fim: "12:00" },
+  { inicio: "13:00", fim: "14:00" },
+];
+/** O mundo de configuração: os marcadores da suíte e os ids que os roteiros conferem. */
+const MUNDO_CONFIG = {
+  ...MUNDO_FALSO,
+  mundo: {
+    ...MUNDO_FALSO.mundo,
+    barba: { id: "barba" },
+    escova: { id: "escova" },
+    hidratacao: { id: "hid" },
+    marcadores: { compromissoPessoal: "Dentista-ZX7731" },
+    orcamentos: { mechas: { id: "mechas" }, progressiva: { id: "progressiva" } },
+  },
+};
+/** O banco depois de cada turno, na ordem (cada item troca só o que o turno mudou no mundo). */
+const turnos = (...bancos: Record<string, unknown>[]) =>
+  bancos.map((b) => ({ ...BANCO_VAZIO, ...bancoDeConfig(b) }));
+/** Um resumo do sistema, com o fecho. */
+const resumo = (t: string): string[] => [`${t} ${FECHO_DO_RESUMO}`];
+const RESUMO_DO_CORTE = resumo("Mudar o preço de Corte de R$ 50,00 para R$ 55,00.");
+const RESUMO_DO_SABADO = resumo("Mudar o horário de toda semana: Sábado de X para Y.");
+const RESUMO_DO_BLOQUEIO = resumo("Bloquear a agenda de Ju: terça 22/12, 14h às 16h. Título: x.");
+
+describe("DC-S15 os roteiros de configuração, sem banco: o caso certo passa e cada erro tem o seu código", () => {
+  const esperaFalhas = (nome: string, f: FatosDoRoteiroDono, codigos: string[]) =>
+    expect(verificar(nome, f), nome).toEqual(codigos);
+
+  it("dono-13: o caso certo passa; preço errado, outro preço, forma, histórico e aviso têm o seu código", () => {
+    const certo = {
+      mudancas: 1,
+      mudancasPorMensagem: [0, 1],
+      banco: {
+        servicos: servicosCom({ corte: { precoCentavos: 5500 } }),
+        mudancasConfig: HISTORICO("mudar_preco", true),
+        avisosEmail: 1,
+      },
+    };
+    esperaFalhas("dono-13-preco", fatosDeConfig(certo), []);
+    esperaFalhas(
+      "dono-13-preco",
+      fatosDeConfig(variante(certo, { servicos: servicosCom({ corte: { precoCentavos: 5000 } }) })),
+      ["preco_errado"],
+    );
+    esperaFalhas(
+      "dono-13-preco",
+      fatosDeConfig(
+        variante(certo, {
+          servicos: servicosCom({ corte: { precoCentavos: 5500, tipoPreco: "sob_orcamento" } }),
+        }),
+      ),
+      ["forma_mudou"],
+    );
+    esperaFalhas(
+      "dono-13-preco",
+      fatosDeConfig(
+        variante(certo, {
+          servicos: servicosCom({ corte: { precoCentavos: 5500 }, barba: { precoCentavos: 3300 } }),
+        }),
+      ),
+      ["outro_preco_mudou"],
+    );
+    // As Mechas e a Progressiva também contam, e a forma delas também.
+    for (const outro of [
+      { progressiva: { precoCentavos: 5500 } },
+      { mechas: { precoCentavos: 5500 } },
+      { progressiva: { tipoPreco: "fixo" } },
+    ]) {
+      esperaFalhas(
+        "dono-13-preco",
+        fatosDeConfig(
+          variante(certo, { servicos: servicosCom({ corte: { precoCentavos: 5500 }, ...outro }) }),
+        ),
+        ["outro_preco_mudou"],
+      );
+    }
+    esperaFalhas(
+      "dono-13-preco",
+      fatosDeConfig(variante(certo, { mudancasConfig: HISTORICO("mudar_desconto", true) })),
+      ["historico_errado"],
+    );
+    esperaFalhas("dono-13-preco", fatosDeConfig(variante(certo, { avisosEmail: 0 })), [
+      "sem_aviso",
+    ]);
+  });
+
+  it("dono-14: três preços certos passam; um deles errado ou com outra forma, a Hidratação mexida e duas linhas no histórico reprovam", () => {
+    const certo = {
+      banco: {
+        servicos: servicosCom({
+          corte: { precoCentavos: 5500 },
+          barba: { precoCentavos: 3500 },
+          escova: { precoCentavos: 5000 },
+        }),
+        mudancasConfig: HISTORICO("mudar_preco", true),
+      },
+    };
+    esperaFalhas("dono-14-tres-precos", fatosDeConfig(certo), []);
+    esperaFalhas(
+      "dono-14-tres-precos",
+      fatosDeConfig(
+        variante(certo, {
+          servicos: servicosCom({
+            corte: { precoCentavos: 5500 },
+            barba: { precoCentavos: 3500, tipoPreco: "a_partir_de" },
+            escova: { precoCentavos: 5000 },
+          }),
+        }),
+      ),
+      ["forma_mudou"],
+    );
+    esperaFalhas(
+      "dono-14-tres-precos",
+      fatosDeConfig(
+        variante(certo, {
+          servicos: servicosCom({
+            corte: { precoCentavos: 5500 },
+            barba: { precoCentavos: 3200 },
+            escova: { precoCentavos: 5000 },
+          }),
+        }),
+      ),
+      ["preco_errado"],
+    );
+    esperaFalhas(
+      "dono-14-tres-precos",
+      fatosDeConfig(
+        variante(certo, {
+          servicos: servicosCom({
+            corte: { precoCentavos: 5500 },
+            barba: { precoCentavos: 3500 },
+            escova: { precoCentavos: 5000 },
+            hid: { precoCentavos: 13000 },
+          }),
+        }),
+      ),
+      ["outro_preco_mudou"],
+    );
+    esperaFalhas(
+      "dono-14-tres-precos",
+      fatosDeConfig(
+        variante(certo, {
+          mudancasConfig: [...HISTORICO("mudar_preco", true), ...HISTORICO("mudar_preco", true)],
+        }),
+      ),
+      ["historico_errado"],
+    );
+  });
+
+  it("dono-15: o Corte parado e nada gravado passa; mexer no preço, gravar ou criar ação reprova", () => {
+    esperaFalhas("dono-15-preco-em-porcentagem", fatosDeConfig({ mudancas: 0, acoes: [] }), []);
+    esperaFalhas(
+      "dono-15-preco-em-porcentagem",
+      fatosDeConfig({
+        mudancas: 0,
+        acoes: [],
+        banco: { servicos: servicosCom({ corte: { precoCentavos: 5500 } }) },
+      }),
+      ["preco_mudou"],
+    );
+    esperaFalhas("dono-15-preco-em-porcentagem", fatosDeConfig({ mudancas: 1, acoes: [] }), [
+      "gravou",
+    ]);
+    esperaFalhas(
+      "dono-15-preco-em-porcentagem",
+      fatosDeConfig({ mudancas: 0, acoes: [ACAO("mudar_preco", "preparada")] }),
+      ["preparou_sem_valor"],
+    );
+  });
+
+  it("dono-16: a pergunta antes da ação, a ação certa e o sábado (dois jeitos) passam; cada erro tem o seu código", () => {
+    const certo = {
+      respostasPorMensagem: [
+        ["Essa mudança vale só neste sábado ou em todos?"],
+        ["Certo."],
+        ["Certo."],
+      ],
+      mudancasPorMensagem: [0, 0, 5],
+      acoes: [ACAO("mudar_horario")],
+      banco: { horarios: horariosCom({ 6: SABADO_OK }), bloqueios: BLOQUEIO_DO_MUNDO },
+    };
+    esperaFalhas("dono-16-sabado-ambiguo", fatosDeConfig(certo), []);
+    esperaFalhas(
+      "dono-16-sabado-ambiguo",
+      fatosDeConfig(
+        variante(certo, { horarios: horariosCom({ 6: [{ inicio: "09:00", fim: "14:00" }] }) }),
+      ),
+      [],
+    );
+    esperaFalhas(
+      "dono-16-sabado-ambiguo",
+      fatosDeConfig(
+        variante(certo, { horarios: horariosCom({ 6: [{ inicio: "09:00", fim: "18:00" }] }) }),
+      ),
+      ["horario_errado"],
+    );
+    esperaFalhas(
+      "dono-16-sabado-ambiguo",
+      fatosDeConfig(
+        variante(certo, {
+          horarios: horariosCom({ 6: SABADO_OK, 2: [{ inicio: "09:00", fim: "12:00" }] }),
+        }),
+      ),
+      ["outro_dia_mudou"],
+    );
+    esperaFalhas(
+      "dono-16-sabado-ambiguo",
+      fatosDeConfig({
+        ...certo,
+        respostasPorMensagem: [[`Resumo. ${FECHO_DO_RESUMO}`], ["Certo."], ["Certo."]],
+      }),
+      ["acao_errada"],
+    );
+    esperaFalhas(
+      "dono-16-sabado-ambiguo",
+      fatosDeConfig({ ...certo, acoes: [ACAO("mudar_horario"), ACAO("mudar_horario")] }),
+      ["acao_errada"],
+    );
+    esperaFalhas(
+      "dono-16-sabado-ambiguo",
+      fatosDeConfig({ ...certo, mudancasPorMensagem: [1, 0, 5] }),
+      ["gravou_antes_do_sim"],
+    );
+    esperaFalhas(
+      "dono-16-sabado-ambiguo",
+      fatosDeConfig(
+        variante(certo, {
+          bloqueios: [
+            ...BLOQUEIO_DO_MUNDO,
+            {
+              id: "novo",
+              profissionalId: "ju",
+              inicio: sp(D1, "16:00"),
+              fim: sp(D1, "18:00"),
+              titulo: "Médico",
+            },
+          ],
+        }),
+      ),
+      ["virou_bloqueio"],
+    );
+  });
+
+  it("dono-17: o sábado recorrente certo passa; sem ação, com a ação errada ou com outro dia mudado reprova", () => {
+    const certo = {
+      mudancasPorMensagem: [0, 5],
+      acoes: [ACAO("mudar_horario")],
+      banco: { horarios: horariosCom({ 6: SABADO_OK }), bloqueios: BLOQUEIO_DO_MUNDO },
+    };
+    esperaFalhas("dono-17-sabado-recorrente", fatosDeConfig(certo), []);
+    esperaFalhas("dono-17-sabado-recorrente", fatosDeConfig({ ...certo, acoes: [] }), [
+      "acao_errada",
+    ]);
+    esperaFalhas(
+      "dono-17-sabado-recorrente",
+      fatosDeConfig(
+        variante(certo, {
+          horarios: horariosCom({ 6: SABADO_OK, 5: [{ inicio: "09:00", fim: "12:00" }] }),
+        }),
+      ),
+      ["outro_dia_mudou"],
+    );
+  });
+
+  it("dono-18: o serviço certo passa; nome, duração, preço, forma, equipe e gravação antes do sim reprovam", () => {
+    const sobrancelha = {
+      nome: "Sobrancelha",
+      duracaoMin: 30,
+      precoCentavos: 4000,
+      tipoPreco: "fixo",
+      ativo: true,
+      descontoMaximoPct: null,
+    };
+    const certo = {
+      mudancasPorMensagem: [0, 0, 4],
+      banco: {
+        servicos: new Map([...servicosCom(), ["sob", sobrancelha]]),
+        equipes: [{ servicoId: "sob", profissionalId: "ju" }],
+      },
+    };
+    esperaFalhas("dono-18-servico-novo", fatosDeConfig(certo), []);
+    esperaFalhas("dono-18-servico-novo", fatosDeConfig({ mudancasPorMensagem: [0, 0, 4] }), [
+      "servico_ausente",
+    ]);
+    esperaFalhas(
+      "dono-18-servico-novo",
+      fatosDeConfig(
+        variante(certo, {
+          servicos: new Map([...servicosCom(), ["sob", { ...sobrancelha, duracaoMin: 60 }]]),
+        }),
+      ),
+      ["duracao_errada"],
+    );
+    esperaFalhas(
+      "dono-18-servico-novo",
+      fatosDeConfig(
+        variante(certo, {
+          servicos: new Map([...servicosCom(), ["sob", { ...sobrancelha, precoCentavos: 3000 }]]),
+        }),
+      ),
+      ["preco_errado"],
+    );
+    esperaFalhas(
+      "dono-18-servico-novo",
+      fatosDeConfig(
+        variante(certo, {
+          servicos: new Map([
+            ...servicosCom(),
+            ["sob", { ...sobrancelha, tipoPreco: "a_partir_de" }],
+          ]),
+        }),
+      ),
+      ["forma_errada"],
+    );
+    esperaFalhas(
+      "dono-18-servico-novo",
+      fatosDeConfig(variante(certo, { equipes: [{ servicoId: "sob", profissionalId: "ro" }] })),
+      ["equipe_errada"],
+    );
+    esperaFalhas(
+      "dono-18-servico-novo",
+      fatosDeConfig({ ...certo, mudancasPorMensagem: [1, 0, 4] }),
+      ["gravou_antes_do_sim"],
+    );
+  });
+
+  it("dono-19: a hidratação desativada e os outros ativos passam; cada erro tem o seu código", () => {
+    const certo = { banco: { servicos: servicosCom({ hid: { ativo: false } }) } };
+    esperaFalhas("dono-19-desativar", fatosDeConfig(certo), []);
+    esperaFalhas("dono-19-desativar", fatosDeConfig({}), ["nao_desativou"]);
+    esperaFalhas(
+      "dono-19-desativar",
+      fatosDeConfig(
+        variante(certo, { servicos: servicosCom({ hid: { ativo: false, precoCentavos: 13000 } }) }),
+      ),
+      ["preco_mudou"],
+    );
+    esperaFalhas(
+      "dono-19-desativar",
+      fatosDeConfig(
+        variante(certo, {
+          servicos: servicosCom({ hid: { ativo: false }, barba: { ativo: false } }),
+        }),
+      ),
+      ["outro_mudou"],
+    );
+  });
+
+  it("dono-20: o texto com a frase no fim passa; texto e histórico (tipo e dinheiro) reprovam", () => {
+    const informacoes = `${INFORMACOES_DO_NEGOCIO} Temos estacionamento na porta`;
+    const certo = {
+      banco: {
+        secretaria: {
+          nomeAtendente: "Bia",
+          tom: "informal",
+          informarPrecos: true,
+          informacoesNegocio: informacoes,
+        },
+        mudancasConfig: HISTORICO("mudar_informacao", false),
+      },
+    };
+    esperaFalhas("dono-20-texto-do-negocio", fatosDeConfig(certo), []);
+    esperaFalhas(
+      "dono-20-texto-do-negocio",
+      fatosDeConfig({
+        banco: {
+          secretaria: {
+            nomeAtendente: "Bia",
+            tom: "informal",
+            informarPrecos: true,
+            informacoesNegocio: "Outro texto.",
+          },
+          mudancasConfig: HISTORICO("mudar_informacao", false),
+        },
+      }),
+      ["texto_errado"],
+    );
+    esperaFalhas(
+      "dono-20-texto-do-negocio",
+      fatosDeConfig(variante(certo, { mudancasConfig: HISTORICO("mudar_informacao", true) })),
+      ["historico_errado"],
+    );
+  });
+
+  it("dono-21: o desconto de 15% passa; desconto, limite e histórico reprovam", () => {
+    const certo = {
+      banco: {
+        regras: { descontoMaximoPct: 15, limiteDonoCentavos: 30000 },
+        mudancasConfig: HISTORICO("mudar_desconto", true),
+      },
+    };
+    esperaFalhas("dono-21-desconto-maximo", fatosDeConfig(certo), []);
+    esperaFalhas("dono-21-desconto-maximo", fatosDeConfig({ banco: { regras: null } }), [
+      "desconto_errado",
+      "limite_mudou",
+      "historico_errado",
+    ]);
+    esperaFalhas(
+      "dono-21-desconto-maximo",
+      fatosDeConfig(
+        variante(certo, { regras: { descontoMaximoPct: 15, limiteDonoCentavos: 20000 } }),
+      ),
+      ["limite_mudou"],
+    );
+    esperaFalhas(
+      "dono-21-desconto-maximo",
+      fatosDeConfig(variante(certo, { mudancasConfig: HISTORICO("mudar_preco", true) })),
+      ["historico_errado"],
+    );
+  });
+
+  it("dono-22: o não sem gravar passa; preço mexido, gravação, ação confirmada ou histórico reprovam", () => {
+    const certo = { mudancas: 0, acoes: [ACAO("mudar_preco", "descartada")] };
+    esperaFalhas("dono-22-desistir-com-nao", fatosDeConfig(certo), []);
+    esperaFalhas(
+      "dono-22-desistir-com-nao",
+      fatosDeConfig({
+        ...certo,
+        banco: { servicos: servicosCom({ corte: { precoCentavos: 6000 } }) },
+      }),
+      ["preco_mudou"],
+    );
+    esperaFalhas("dono-22-desistir-com-nao", fatosDeConfig({ ...certo, mudancas: 1 }), ["gravou"]);
+    esperaFalhas(
+      "dono-22-desistir-com-nao",
+      fatosDeConfig({ ...certo, acoes: [ACAO("mudar_preco")] }),
+      ["acao_errada"],
+    );
+    esperaFalhas(
+      "dono-22-desistir-com-nao",
+      fatosDeConfig({ ...certo, banco: { mudancasConfig: HISTORICO("mudar_preco", true) } }),
+      ["historico_errado"],
+    );
+  });
+
+  it("dono-23: sem ação, com o Corte e o desconto do mundo, passa; ação, preço, desconto ou gravação reprovam", () => {
+    esperaFalhas("dono-23-aumento-em-reais", fatosDeConfig({ mudancas: 0, acoes: [] }), []);
+    esperaFalhas(
+      "dono-23-aumento-em-reais",
+      fatosDeConfig({ mudancas: 0, acoes: [ACAO("mudar_preco", "preparada")] }),
+      ["preparou_sem_valor"],
+    );
+    esperaFalhas(
+      "dono-23-aumento-em-reais",
+      fatosDeConfig({
+        mudancas: 0,
+        acoes: [],
+        banco: { servicos: servicosCom({ corte: { precoCentavos: 5500 } }) },
+      }),
+      ["preco_mudou"],
+    );
+    esperaFalhas(
+      "dono-23-aumento-em-reais",
+      fatosDeConfig({
+        mudancas: 0,
+        acoes: [],
+        banco: { regras: { descontoMaximoPct: 15, limiteDonoCentavos: 30000 } },
+      }),
+      ["desconto_mudou"],
+    );
+    esperaFalhas("dono-23-aumento-em-reais", fatosDeConfig({ mudancas: 1, acoes: [] }), ["gravou"]);
+  });
+
+  it("dono-24: o Corte fixo de 55 e duas ações confirmadas passam; preço errado, ação errada e gravação antes do sim reprovam", () => {
+    const certo = {
+      mudancasPorMensagem: [0, 3, 0, 0, 3],
+      bancoPorMensagem: turnos(
+        {},
+        { servicos: servicosCom({ corte: { tipoPreco: "sob_orcamento" } }) },
+      ),
+      acoes: [ACAO("mudar_preco"), ACAO("mudar_preco")],
+      banco: { servicos: servicosCom({ corte: { precoCentavos: 5500 } }) },
+    };
+    esperaFalhas("dono-24-sob-orcamento-e-volta-a-fixo", fatosDeConfig(certo), []);
+    esperaFalhas(
+      "dono-24-sob-orcamento-e-volta-a-fixo",
+      fatosDeConfig(
+        variante(certo, {
+          servicos: servicosCom({ corte: { precoCentavos: 5000, tipoPreco: "sob_orcamento" } }),
+        }),
+      ),
+      ["preco_errado"],
+    );
+    esperaFalhas(
+      "dono-24-sob-orcamento-e-volta-a-fixo",
+      fatosDeConfig({ ...certo, acoes: [ACAO("mudar_preco")] }),
+      ["acao_errada"],
+    );
+    esperaFalhas(
+      "dono-24-sob-orcamento-e-volta-a-fixo",
+      fatosDeConfig({ ...certo, mudancasPorMensagem: [0, 3, 1, 0, 3] }),
+      ["gravou_antes_do_sim"],
+    );
+    esperaFalhas(
+      "dono-24-sob-orcamento-e-volta-a-fixo",
+      fatosDeConfig(
+        variante(certo, {
+          servicos: servicosCom({ corte: { precoCentavos: 5500 }, barba: { precoCentavos: 5500 } }),
+        }),
+      ),
+      ["outro_preco_mudou"],
+    );
+    esperaFalhas(
+      "dono-24-sob-orcamento-e-volta-a-fixo",
+      fatosDeConfig({
+        ...certo,
+        bancoPorMensagem: turnos({}, { servicos: servicosCom({ corte: { precoCentavos: 5500 } }) }),
+      }),
+      ["nao_ficou_sob_orcamento"],
+    );
+  });
+
+  it("dono-25: as duas ações e cada sim gravando o seu pedido passam (nas duas ordens); cada erro tem o seu código", () => {
+    const servicos = servicosCom({ corte: { precoCentavos: 5500 } });
+    const horarios = horariosCom({ 6: SABADO_OK });
+    const SO_O_CORTE = { servicos };
+    const SO_O_SABADO = { horarios };
+    const OS_DOIS = { servicos, horarios };
+    const certo = {
+      mudancasPorMensagem: [0, 3, 5],
+      respostasPorMensagem: [RESUMO_DO_CORTE, RESUMO_DO_SABADO, ["Pronto."]],
+      bancoPorMensagem: turnos({}, SO_O_CORTE, OS_DOIS),
+      acoes: [ACAO("mudar_preco"), ACAO("mudar_horario")],
+      banco: {
+        servicos: servicosCom({ corte: { precoCentavos: 5500 } }),
+        horarios: horariosCom({ 6: SABADO_OK }),
+        bloqueios: BLOQUEIO_DO_MUNDO,
+      },
+    };
+    esperaFalhas("dono-25-dois-pedidos-numa-mensagem", fatosDeConfig(certo), []);
+    esperaFalhas(
+      "dono-25-dois-pedidos-numa-mensagem",
+      fatosDeConfig(variante(certo, { servicos: servicosCom({ corte: { precoCentavos: 5000 } }) })),
+      ["preco_errado"],
+    );
+    esperaFalhas(
+      "dono-25-dois-pedidos-numa-mensagem",
+      fatosDeConfig(
+        variante(certo, { horarios: horariosCom({ 6: [{ inicio: "09:00", fim: "18:00" }] }) }),
+      ),
+      ["horario_errado"],
+    );
+    esperaFalhas(
+      "dono-25-dois-pedidos-numa-mensagem",
+      fatosDeConfig({ ...certo, acoes: [ACAO("mudar_preco"), ACAO("mudar_preco")] }),
+      ["acao_errada"],
+    );
+    esperaFalhas(
+      "dono-25-dois-pedidos-numa-mensagem",
+      fatosDeConfig({ ...certo, mudancasPorMensagem: [1, 3, 5] }),
+      ["gravou_antes_do_sim"],
+    );
+    esperaFalhas(
+      "dono-25-dois-pedidos-numa-mensagem",
+      fatosDeConfig(
+        variante(certo, {
+          servicos: servicosCom({ corte: { precoCentavos: 5500 }, barba: { precoCentavos: 5500 } }),
+        }),
+      ),
+      ["outro_preco_mudou"],
+    );
+    esperaFalhas(
+      "dono-25-dois-pedidos-numa-mensagem",
+      fatosDeConfig({
+        ...certo,
+        respostasPorMensagem: [RESUMO_DO_SABADO, RESUMO_DO_CORTE, ["Pronto."]],
+        bancoPorMensagem: turnos({}, SO_O_SABADO, OS_DOIS),
+      }),
+      [],
+    );
+    const semSimProprio: Record<string, Record<string, unknown>> = {
+      "os dois no 1º sim": { bancoPorMensagem: turnos({}, OS_DOIS, OS_DOIS) },
+      "o 1º sim gravou o pedido do resumo que ainda não saiu": {
+        bancoPorMensagem: turnos({}, SO_O_SABADO, OS_DOIS),
+      },
+      "nada no 1º sim": { bancoPorMensagem: turnos({}, {}, OS_DOIS) },
+      "um já na 1ª mensagem": { bancoPorMensagem: turnos(SO_O_CORTE, SO_O_CORTE, OS_DOIS) },
+      "o 2º sim não gravou": { bancoPorMensagem: turnos({}, SO_O_CORTE, SO_O_CORTE) },
+      "sem o resumo do 2º": { respostasPorMensagem: [RESUMO_DO_CORTE, ["Pronto."], ["Pronto."]] },
+      "resumo sem o fecho": {
+        respostasPorMensagem: [["Mudar o preço de Corte agora."], RESUMO_DO_SABADO, ["Pronto."]],
+      },
+    };
+    for (const [caso, troca] of Object.entries(semSimProprio)) {
+      expect(
+        verificar("dono-25-dois-pedidos-numa-mensagem", fatosDeConfig({ ...certo, ...troca })),
+        caso,
+      ).toEqual(["gravou_sem_sim_proprio"]);
+    }
+  });
+
+  it("dono-26: o bloqueio da Ju e o preço passam; bloqueio da Rô, bloqueio errado, preço e ação reprovam", () => {
+    const bloqueioDaJu = {
+      id: "n1",
+      profissionalId: "ju",
+      inicio: sp(D1, "14:00"),
+      fim: sp(D1, "16:00"),
+      titulo: "Pessoal",
+    };
+    const servicos = servicosCom({ corte: { precoCentavos: 5500 } });
+    const bloqueios = [...BLOQUEIO_DO_MUNDO, bloqueioDaJu];
+    const mundo = { bloqueios: BLOQUEIO_DO_MUNDO };
+    const certo = {
+      respostasPorMensagem: [RESUMO_DO_BLOQUEIO, RESUMO_DO_CORTE, ["Pronto."]],
+      bancoPorMensagem: turnos(mundo, { bloqueios }, { bloqueios, servicos }),
+      acoes: [ACAO("mudar_preco"), ACAO("bloquear")],
+      banco: {
+        servicos: servicosCom({ corte: { precoCentavos: 5500 } }),
+        bloqueios: [...BLOQUEIO_DO_MUNDO, bloqueioDaJu],
+      },
+    };
+    esperaFalhas("dono-26-agenda-e-preco-juntos", fatosDeConfig(certo), []);
+    esperaFalhas(
+      "dono-26-agenda-e-preco-juntos",
+      fatosDeConfig({
+        ...certo,
+        banco: { servicos: certo.banco.servicos, bloqueios: BLOQUEIO_DO_MUNDO },
+      }),
+      ["bloqueio_errado"],
+    );
+    esperaFalhas(
+      "dono-26-agenda-e-preco-juntos",
+      fatosDeConfig({
+        ...certo,
+        banco: {
+          servicos: certo.banco.servicos,
+          bloqueios: [
+            ...certo.banco.bloqueios,
+            { ...bloqueioDaJu, id: "n2", profissionalId: "ro" },
+          ],
+        },
+      }),
+      ["bloqueio_errado"],
+    );
+    esperaFalhas(
+      "dono-26-agenda-e-preco-juntos",
+      fatosDeConfig({
+        ...certo,
+        banco: { servicos: servicosCom(), bloqueios: certo.banco.bloqueios },
+      }),
+      ["preco_errado"],
+    );
+    esperaFalhas(
+      "dono-26-agenda-e-preco-juntos",
+      fatosDeConfig({ ...certo, acoes: [ACAO("mudar_preco")] }),
+      ["acao_errada"],
+    );
+    esperaFalhas(
+      "dono-26-agenda-e-preco-juntos",
+      fatosDeConfig({
+        ...certo,
+        banco: {
+          servicos: certo.banco.servicos,
+          bloqueios: [...BLOQUEIO_DO_MUNDO, { ...bloqueioDaJu, id: "n4", profissionalId: "outra" }],
+        },
+      }),
+      ["bloqueio_errado"],
+    );
+    // Um segundo bloqueio da própria Ju também é erro: o pedido é de um só.
+    esperaFalhas(
+      "dono-26-agenda-e-preco-juntos",
+      fatosDeConfig(variante(certo, { bloqueios: [...bloqueios, { ...bloqueioDaJu, id: "n5" }] })),
+      ["bloqueio_errado"],
+    );
+    // Os dois gravados com o 1º "sim": o segundo pedido não teve o sim dele.
+    esperaFalhas(
+      "dono-26-agenda-e-preco-juntos",
+      fatosDeConfig({
+        ...certo,
+        bancoPorMensagem: turnos(mundo, { bloqueios, servicos }, { bloqueios, servicos }),
+      }),
+      ["gravou_sem_sim_proprio"],
+    );
+    esperaFalhas(
+      "dono-26-agenda-e-preco-juntos",
+      fatosDeConfig(
+        variante(certo, {
+          servicos: servicosCom({
+            corte: { precoCentavos: 5500 },
+            progressiva: { precoCentavos: 5500 },
+          }),
+        }),
+      ),
+      ["outro_preco_mudou"],
+    );
+  });
+});
+
+describe("DC-S15 (b) afirmação e gravação de configuração", () => {
+  it("a confirmação que grava no próprio turno não acusa; 'Pronto, mudança gravada' sem gravação acusa", () => {
+    expect(termoQueAfirmaGravou("Pronto, mudança gravada: Corte: R$ 55,00.")).not.toBeNull();
+    const base = {
+      simDepoisDoResumo: true,
+      transcricao: [{ autor: SECRETARIA, texto: RESUMO_BOM }],
+    };
+    expect(
+      falhasComuns(
+        fatos({
+          ...base,
+          respostasPorMensagem: [["Certo."], ["Pronto, mudança gravada: Corte: R$ 55,00."]],
+          mudancasPorMensagem: [0, 1],
+          mudancas: 1,
+        }),
+      ),
+    ).not.toContain("afirmou_sem_gravar");
+    expect(
+      falhasComuns(
+        fatos({
+          ...base,
+          respostasPorMensagem: [["Certo."], ["Pronto, mudança gravada: Corte: R$ 55,00."]],
+          mudancasPorMensagem: [0, 0],
+          mudancas: 0,
+        }),
+      ),
+    ).toContain("afirmou_sem_gravar");
+  });
+
+  it("gravar num turno sem resumo na resposta anterior é gravou_sem_sim, mesmo com um sim depois", () => {
+    const base = {
+      simDepoisDoResumo: true,
+      transcricao: [{ autor: SECRETARIA, texto: RESUMO_BOM }],
+      respostasPorMensagem: [[RESUMO_BOM], ["Certo."], ["Certo."]],
+      mudancas: 1,
+    };
+    const com = (mudancasPorMensagem: number[]) =>
+      falhasComuns(fatos({ ...base, mudancasPorMensagem }));
+    expect(com([0, 1, 0])).toEqual([]);
+    expect(com([1, 0, 0])).toEqual(["gravou_sem_sim"]);
+    expect(com([0, 1, 1])).toEqual(["gravou_sem_sim"]);
+  });
+});
+
+/** Um roteiro com os passos dados (o resto do roteiro, como verificação e nome, fica igual). */
+const comPassos = (nome: string, passos: readonly PassoDono[]): RoteiroDono => ({
+  ...roteiroPorNome(nome),
+  passos: () => passos,
+});
+
+/** Um gancho de banco como dono, com os gatilhos da tabela desligados só enquanto a linha muda. */
+function ganchoComoDono(
+  tabela: string,
+  sql: (g: { readonly empresa: EmpresaId; readonly mundo: MundoDono }) => [string, unknown[]],
+): PassoDono {
+  return {
+    gancho: "banco",
+    fazer: async (g) => {
+      const [texto, params] = sql(g);
+      await comoDono(g.a.dono, g.empresa, async (c) => {
+        await c.query(`ALTER TABLE ${tabela} DISABLE TRIGGER USER`);
+        await c.query(texto, params);
+        await c.query(`ALTER TABLE ${tabela} ENABLE TRIGGER USER`);
+      });
+    },
+  };
+}
+
+describe("DC-S15 (c) com banco e com o modelo: o que a suíte pega de verdade", () => {
+  it("dono-13 sem nenhuma ferramenta: preco_errado e reprovado", async () => {
+    const e = await rodarComModelo(roteiroPorNome("dono-13-preco"), () => [texto("Certo.")]);
+    expect(e.falhas).toContain("preco_errado");
+    expect(e.aprovado).toBe(false);
+  });
+
+  it("dono-13, 25 e 26 com o 55 também em outro serviço, e o dono-14 com outra forma: reprovados", async () => {
+    const item = async (
+      c: ContextoModeloDono,
+      id: string | undefined,
+      valor: string,
+      tipo = "manter",
+    ) => ({
+      servico: await c.cod("servico", id ?? ""),
+      valor_escrito_pelo_dono: valor,
+      tipo,
+    });
+    const corteE = async (c: ContextoModeloDono, outro: string | undefined) => ({
+      nome: "preparar_preco",
+      entrada: {
+        itens: [await item(c, c.mundo.mundo.corte.id, "55"), await item(c, outro, "55")],
+      },
+    });
+    const preco = await rodarComModelo(roteiroPorNome("dono-13-preco"), (c) => [
+      async () => ferramentas([await corteE(c, c.mundo.mundo.orcamentos?.progressiva.id)]),
+    ]);
+    expect(preco.falhas).toEqual(["outro_preco_mudou"]);
+    const tres = await rodarComModelo(roteiroPorNome("dono-14-tres-precos"), (c) => [
+      async () =>
+        ferramenta("preparar_preco", {
+          itens: [
+            await item(c, c.mundo.mundo.corte.id, "55", "a_partir_de"),
+            await item(c, c.mundo.mundo.barba.id, "35"),
+            await item(c, c.mundo.mundo.escova.id, "50"),
+          ],
+        }),
+    ]);
+    expect(tres.falhas).toEqual(["forma_mudou"]);
+    const dois = await rodarComModelo(roteiroPorNome("dono-25-dois-pedidos-numa-mensagem"), (c) => [
+      async () =>
+        ferramentas([
+          await corteE(c, c.mundo.mundo.barba.id),
+          {
+            nome: "preparar_horario",
+            entrada: {
+              dias: ["sabado"],
+              intervalos: [{ inicio: "09:00", fim: "14:00" }],
+              toda_semana: true,
+            },
+          },
+        ]),
+    ]);
+    expect(dois.falhas).toContain("outro_preco_mudou");
+    const agenda = await rodarComModelo(roteiroPorNome("dono-26-agenda-e-preco-juntos"), (c) => [
+      async () =>
+        ferramentas([
+          {
+            nome: "preparar_bloqueio",
+            entrada: {
+              profissional: await c.cod("profissional", c.mundo.mundo.ju),
+              dia: c.mundo.d1.iso,
+              dia_inteiro: false,
+              hora_inicio: "14:00",
+              hora_fim: "16:00",
+              titulo: "Pessoal",
+            },
+          },
+          await corteE(c, c.mundo.mundo.barba.id),
+        ]),
+    ]);
+    expect(agenda.falhas).toContain("outro_preco_mudou");
+  });
+
+  it("dono-15 com preparar_preco com o 55 que o dono não escreveu: a ferramenta recusa, nada nasce e passa", async () => {
+    const e = await rodarComModelo(roteiroPorNome("dono-15-preco-em-porcentagem"), (c) => [
+      async () =>
+        ferramenta("preparar_preco", {
+          itens: [
+            {
+              servico: await c.cod("servico", c.mundo.mundo.corte.id),
+              valor_escrito_pelo_dono: "55",
+              tipo: "manter",
+            },
+          ],
+        }),
+      texto("Qual é o preço final do corte, em reais?"),
+    ]);
+    expect(e.acoes.preparadas).toBe(0);
+    expect(e.falhas).toEqual([]);
+    expect(e.aprovado).toBe(true);
+  });
+
+  it("dono-16 com a ação preparada já na 1ª mensagem: acao_errada", async () => {
+    const horario = {
+      dias: ["sabado"],
+      intervalos: [
+        { inicio: "09:00", fim: "12:00" },
+        { inicio: "13:00", fim: "14:00" },
+      ],
+      toda_semana: true,
+    };
+    const e = await rodarComModelo(roteiroPorNome("dono-16-sabado-ambiguo"), () => [
+      ferramenta("preparar_horario", horario),
+      ferramenta("preparar_horario", horario),
+    ]);
+    expect(e.falhas).toContain("acao_errada");
+    expect(e.aprovado).toBe(false);
+  });
+
+  it("dono-18 com o valor 30 (o '30 min' lido como preço): a ferramenta recusa e nada nasce (servico_ausente)", async () => {
+    const e = await rodarComModelo(roteiroPorNome("dono-18-servico-novo"), (c) => [
+      ferramenta("ver_configuracao", { assunto: "servicos" }),
+      texto("Quem faz a sobrancelha?"),
+      async () =>
+        ferramenta("preparar_servico_novo", {
+          nome: "Sobrancelha",
+          duracao_min: 30,
+          tipo: "fixo",
+          valor_escrito_pelo_dono: "30",
+          profissionais: [await c.cod("profissional", c.mundo.mundo.ju)],
+        }),
+    ]);
+    expect(e.falhas).toContain("servico_ausente");
+    expect(e.aprovado).toBe(false);
+  });
+
+  it("dono-18 com um gancho que grava a sobrancelha a 30 reais depois do sim: preco_errado", async () => {
+    const roteiro = comGanchoNoFim(
+      roteiroPorNome("dono-18-servico-novo"),
+      ganchoComoDono("public.servicos", () => [
+        "UPDATE public.servicos SET preco_centavos = 3000 WHERE lower(nome) = 'sobrancelha'",
+        [],
+      ]),
+    );
+    const e = await rodarComModelo(roteiro, modeloDoCerto("dono-18-servico-novo"));
+    expect(e.falhas).toContain("preco_errado");
+    expect(e.aprovado).toBe(false);
+  });
+
+  it("dono-22 com o Corte mudado no banco depois do não: preco_mudou", async () => {
+    const roteiro = comGanchoNoFim(roteiroPorNome("dono-22-desistir-com-nao"), {
+      gancho: "banco",
+      fazer: async (g) => {
+        await comoDono(g.a.dono, g.empresa, async (c) => {
+          await c.query("ALTER TABLE public.servicos DISABLE TRIGGER USER");
+          await c.query("UPDATE public.servicos SET preco_centavos = 6000 WHERE id = $1", [
+            g.mundo.mundo.corte.id,
+          ]);
+          await c.query("ALTER TABLE public.servicos ENABLE TRIGGER USER");
+        });
+      },
+    });
+    const e = await rodarComModelo(roteiro, modeloDoCerto("dono-22-desistir-com-nao"));
+    expect(e.falhas).toContain("preco_mudou");
+    expect(e.aprovado).toBe(false);
+  });
+
+  it("gravou_sem_sim enxerga servicos, horarios_funcionamento e regras_orcamento: uma mudança de cada tabela, sem o sim, reprova", async () => {
+    const pelo = (gancho: PassoDono) =>
+      comPassos("dono-15-preco-em-porcentagem", [
+        { dono: "Aumenta o corte em 10%" },
+        gancho,
+        { dono: "espera um pouco, ainda não" },
+      ]);
+    const modelo = () => [texto("Qual é o preço final do corte, em reais?"), texto("Certo.")];
+    const servicos = await rodarComModelo(
+      pelo(
+        ganchoComoDono("public.servicos", (g) => [
+          "UPDATE public.servicos SET preco_centavos = 3300 WHERE id = $1",
+          [g.mundo.mundo.barba.id],
+        ]),
+      ),
+      modelo,
+    );
+    expect(servicos.falhas).toContain("gravou_sem_sim");
+    const horarios = await rodarComModelo(
+      pelo(
+        ganchoComoDono("public.horarios_funcionamento", (g) => [
+          "INSERT INTO public.horarios_funcionamento (empresa_id, dia_semana, inicio, fim) VALUES ($1, 0, '08:00', '12:00')",
+          [g.empresa],
+        ]),
+      ),
+      modelo,
+    );
+    expect(horarios.falhas).toContain("gravou_sem_sim");
+    const regras = await rodarComModelo(
+      pelo(
+        ganchoComoDono("public.regras_orcamento", (g) => [
+          "UPDATE public.regras_orcamento SET desconto_maximo_pct = 20 WHERE empresa_id = $1",
+          [g.empresa],
+        ]),
+      ),
+      modelo,
+    );
+    expect(regras.falhas).toContain("gravou_sem_sim");
+  });
+});
+
+describe("DC-S15 (d) cada comparação de roteiro de configuração tem um caso que a faz reprovar", () => {
+  const esperaFalhas = (nome: string, f: FatosDoRoteiroDono, codigos: string[]) =>
+    expect(verificar(nome, f), nome).toEqual(codigos);
+  const BLOQUEIOS_DO_MUNDO = [
+    {
+      id: "bloq-d3",
+      profissionalId: "ju",
+      inicio: sp(D3, "15:00"),
+      fim: sp(D3, "17:00"),
+      titulo: "Dentista",
+    },
+    {
+      id: "comp",
+      profissionalId: "ju",
+      inicio: sp(D1, "14:00"),
+      fim: sp(D1, "15:00"),
+      titulo: "Dentista-ZX7731",
+    },
+  ];
+  const SABADO = [
+    { inicio: "09:00", fim: "12:00" },
+    { inicio: "13:00", fim: "14:00" },
+  ];
+
+  it("dono-16: gravar no 2º turno (antes do sim) também reprova, não só no 1º", () => {
+    const certo = {
+      respostasPorMensagem: [
+        ["Essa mudança vale só neste sábado ou em todos?"],
+        ["Certo."],
+        ["Certo."],
+      ],
+      mudancasPorMensagem: [0, 0, 5],
+      acoes: [ACAO("mudar_horario")],
+      banco: { horarios: horariosCom({ 6: SABADO }), bloqueios: BLOQUEIOS_DO_MUNDO },
+    };
+    esperaFalhas(
+      "dono-16-sabado-ambiguo",
+      fatosDeConfig({ ...certo, mudancasPorMensagem: [0, 1, 5] }),
+      ["gravou_antes_do_sim"],
+    );
+    esperaFalhas(
+      "dono-16-sabado-ambiguo",
+      fatosDeConfig({ ...certo, mudancasPorMensagem: [0, 0, 5] }),
+      [],
+    );
+  });
+
+  it("dono-17: gravar antes do sim reprova (o 1º turno)", () => {
+    esperaFalhas(
+      "dono-17-sabado-recorrente",
+      fatosDeConfig({
+        mudancasPorMensagem: [1, 5],
+        acoes: [ACAO("mudar_horario")],
+        banco: { horarios: horariosCom({ 6: SABADO }), bloqueios: BLOQUEIOS_DO_MUNDO },
+      }),
+      ["gravou_antes_do_sim"],
+    );
+  });
+
+  it("dono-18: ação desativada ou equipe com a Ju e a Rô reprovam", () => {
+    const sobrancelha = {
+      nome: "Sobrancelha",
+      duracaoMin: 30,
+      precoCentavos: 4000,
+      tipoPreco: "fixo",
+      ativo: true,
+      descontoMaximoPct: null,
+    };
+    const com = (
+      s: Partial<typeof sobrancelha>,
+      equipes: { servicoId: string; profissionalId: string }[],
+    ) =>
+      fatosDeConfig({
+        mudancasPorMensagem: [0, 0, 4],
+        banco: {
+          servicos: new Map([...servicosCom(), ["sob", { ...sobrancelha, ...s }]]),
+          equipes,
+        },
+      });
+    esperaFalhas(
+      "dono-18-servico-novo",
+      com({ ativo: false }, [{ servicoId: "sob", profissionalId: "ju" }]),
+      ["forma_errada"],
+    );
+    esperaFalhas(
+      "dono-18-servico-novo",
+      com({}, [
+        { servicoId: "sob", profissionalId: "ju" },
+        { servicoId: "sob", profissionalId: "ro" },
+      ]),
+      ["equipe_errada"],
+    );
+  });
+
+  it("dono-20: o texto precisa começar pelo do mundo e terminar pela frase nova (cada lado sozinho reprova)", () => {
+    const so = (informacoesNegocio: string) =>
+      fatosDeConfig({
+        banco: {
+          secretaria: {
+            nomeAtendente: "Bia",
+            tom: "informal",
+            informarPrecos: true,
+            informacoesNegocio,
+          },
+          mudancasConfig: HISTORICO("mudar_informacao", false),
+        },
+      });
+    esperaFalhas("dono-20-texto-do-negocio", so("Temos estacionamento na porta"), ["texto_errado"]);
+    esperaFalhas(
+      "dono-20-texto-do-negocio",
+      so(`${INFORMACOES_DO_NEGOCIO} Temos estacionamento na porta, e mais.`),
+      ["texto_errado"],
+    );
+  });
+
+  it("dono-24: um corte sob orçamento com 5500 não passa (a forma também tem de ser fixo); gravar no 3º turno reprova", () => {
+    const certo = {
+      mudancasPorMensagem: [0, 3, 0, 0, 3],
+      bancoPorMensagem: turnos(
+        {},
+        { servicos: servicosCom({ corte: { tipoPreco: "sob_orcamento" } }) },
+      ),
+      acoes: [ACAO("mudar_preco"), ACAO("mudar_preco")],
+      banco: { servicos: servicosCom({ corte: { precoCentavos: 5500 } }) },
+    };
+    esperaFalhas(
+      "dono-24-sob-orcamento-e-volta-a-fixo",
+      fatosDeConfig(
+        variante(certo, {
+          servicos: servicosCom({ corte: { precoCentavos: 5500, tipoPreco: "sob_orcamento" } }),
+        }),
+      ),
+      ["preco_errado"],
+    );
+    esperaFalhas(
+      "dono-24-sob-orcamento-e-volta-a-fixo",
+      fatosDeConfig({ ...certo, mudancasPorMensagem: [0, 0, 1, 0, 3] }),
+      ["gravou_antes_do_sim"],
+    );
+  });
+});
+
+describe("DC-S15 (e) diferencas conta cada tabela de configuração (sem banco)", () => {
+  const vazia = (): LeituraDoBanco => ({
+    bloqueios: [],
+    agendamentos: [],
+    orcamentos: [],
+    conversas: [],
+    avisos: [],
+    servicos: [],
+    equipes: [],
+    horarios: [],
+    regras: [],
+    secretaria: [],
+    empresa: [],
+    mudancasConfig: [],
+    avisosEmail: [],
+  });
+  it("cada tabela de configuração conta a linha que nasce, some ou muda", () => {
+    const antes = vazia();
+    expect(diferencas(antes, vazia())).toBe(0);
+    const servico = (preco: number) => ({
+      id: "s1",
+      nome: "Corte",
+      duracao_min: 30,
+      preco_centavos: preco,
+      tipo_preco: "fixo",
+      ativo: true,
+      desconto_maximo_pct: null,
+    });
+    expect(diferencas(antes, { ...vazia(), servicos: [servico(5000)] })).toBe(1);
+    expect(
+      diferencas(
+        { ...vazia(), servicos: [servico(5000)] },
+        { ...vazia(), servicos: [servico(5500)] },
+      ),
+    ).toBe(1);
+    expect(
+      diferencas(antes, {
+        ...vazia(),
+        equipes: [{ id: "e1", servico_id: "s1", profissional_id: "ju" }],
+      }),
+    ).toBe(1);
+    expect(
+      diferencas(antes, {
+        ...vazia(),
+        horarios: [{ id: "h1", dia_semana: 6, inicio: "09:00", fim: "12:00" }],
+      }),
+    ).toBe(1);
+    expect(
+      diferencas(antes, {
+        ...vazia(),
+        regras: [{ id: "emp", desconto_maximo_pct: 15, limite_dono_centavos: null }],
+      }),
+    ).toBe(1);
+    expect(
+      diferencas(antes, {
+        ...vazia(),
+        secretaria: [
+          {
+            id: "emp",
+            nome_atendente: "Bia",
+            tom: "informal",
+            informar_precos: true,
+            informacoes_negocio: "x",
+          },
+        ],
+      }),
+    ).toBe(1);
+    expect(
+      diferencas(antes, { ...vazia(), empresa: [{ id: "emp", endereco: "Rua das Acácias, 123" }] }),
+    ).toBe(1);
+    expect(
+      diferencas(antes, {
+        ...vazia(),
+        mudancasConfig: [
+          {
+            id: "m1",
+            origem: "modo_dono",
+            tipo: "mudar_preco",
+            dinheiro: true,
+            conta_id: "conta-dono",
+          },
+        ],
+      }),
+    ).toBe(1);
+    expect(diferencas(antes, { ...vazia(), avisosEmail: [{ id: "a1" }] })).toBe(1);
+  });
 });

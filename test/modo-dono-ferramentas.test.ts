@@ -10,6 +10,8 @@ import {
   PADRAO_DO_CODIGO,
   VezPerdidaNoTurnoDono,
 } from "../src/modo-dono/ferramentas-dono.ts";
+import { MAX_FERRAMENTAS_ESTRITAS } from "../src/secretaria/modelo.ts";
+import { montarPedidoAnthropic } from "../src/secretaria/modelo-anthropic.ts";
 import {
   type Ambiente,
   abrirAmbiente,
@@ -34,7 +36,7 @@ import {
 import { semearPedido } from "./ajudantes/orcamentos.ts";
 import { contar, vezDe } from "./ajudantes/secretaria.ts";
 
-/** Fatia 2.1b, PR B: DB-F. As 14 ferramentas do dono, sobre o banco de verdade (R18, R19). */
+/** Fatia 2.1b, PR B: DB-F. As 22 ferramentas do dono, sobre o banco de verdade (R18, R19). */
 
 let a: Ambiente;
 let c: CenaDono;
@@ -141,8 +143,8 @@ async function agendar(hora: string, fim: string): Promise<string> {
 // R19: os nomes e as definições
 // ---------------------------------------------------------------------------------------------
 
-describe("DB-F1 as 14 ferramentas, com nomes fixos (R19)", () => {
-  it("os 14 nomes, na ordem", () => {
+describe("DB-F1 as 22 ferramentas, com nomes fixos (R19)", () => {
+  it("os 22 nomes, na ordem", () => {
     expect([...NOMES_FERRAMENTAS_DONO]).toEqual([
       "ver_agenda",
       "ver_horarios_livres",
@@ -158,22 +160,28 @@ describe("DB-F1 as 14 ferramentas, com nomes fixos (R19)", () => {
       "preparar_recusa",
       "preparar_liberacao",
       "pedir_reforco",
+      "ver_configuracao",
+      "preparar_preco",
+      "preparar_servico_novo",
+      "preparar_servico",
+      "preparar_horario",
+      "preparar_desconto",
+      "preparar_informacao",
+      "preparar_atendente",
     ]);
     expect(DEFINICOES_FERRAMENTAS_DONO.map((d) => d.name)).toEqual([...NOMES_FERRAMENTAS_DONO]);
   });
 
-  it("as que preparam são as 8 'preparar_'", () => {
+  it("as que preparam são as 15 'preparar_'", () => {
     expect([...NOMES_QUE_PREPARAM].sort()).toEqual(
       NOMES_FERRAMENTAS_DONO.filter((n) => n.startsWith("preparar_")).sort(),
     );
-    expect(NOMES_QUE_PREPARAM).toHaveLength(8);
+    expect(NOMES_QUE_PREPARAM).toHaveLength(15);
   });
 
-  it("nenhuma ferramenta toca em financeiro, clientes, telefones, preços ou configuração", () => {
+  it("nenhuma ferramenta toca em financeiro, clientes ou telefones", () => {
     for (const nome of NOMES_FERRAMENTAS_DONO) {
-      expect(nome).not.toMatch(
-        /financ|cliente|telefone|preco|config|desconto|caixa|receita|despesa|conta|empresa/u,
-      );
+      expect(nome).not.toMatch(/financ|cliente|telefone|caixa|receita|despesa|conta|empresa/u);
     }
   });
 
@@ -224,6 +232,32 @@ describe("DB-F1 as 14 ferramentas, com nomes fixos (R19)", () => {
     preparar_recusa: ["orcamento", "motivo"],
     preparar_liberacao: ["conversa"],
     pedir_reforco: ["motivo"],
+    ver_configuracao: ["assunto"],
+    preparar_preco: ["itens"],
+    preparar_servico_novo: [
+      "nome",
+      "duracao_min",
+      "tipo",
+      "valor_escrito_pelo_dono",
+      "profissionais",
+    ],
+    preparar_servico: ["servico", "novo_nome", "duracao_min", "situacao"],
+    preparar_horario: ["dias", "intervalos", "toda_semana"],
+    preparar_desconto: [
+      "alvo",
+      "servico",
+      "porcentagem_escrita_pelo_dono",
+      "limite_escrito_pelo_dono",
+      "sem_limite",
+    ],
+    preparar_informacao: ["modo", "trecho_atual", "texto_novo"],
+    preparar_atendente: ["nome", "tom", "endereco", "dizer_quanto_custa"],
+  };
+  // Os itens aninhados (`itens` de preparar_preco e `intervalos` de preparar_horario) também seguem a ordem
+  // declarada: `ordenar` não pode reordená-los em nenhum nível (anexo C da PR C).
+  const ORDEM_DOS_ITENS: Readonly<Record<string, readonly string[]>> = {
+    "preparar_preco.itens": ["servico", "valor_escrito_pelo_dono", "tipo"],
+    "preparar_horario.intervalos": ["inicio", "fim"],
   };
   const camposDe = (nome: string): string[] => {
     const def = DEFINICOES_FERRAMENTAS_DONO.find((d) => d.name === nome);
@@ -233,17 +267,48 @@ describe("DB-F1 as 14 ferramentas, com nomes fixos (R19)", () => {
     return Object.keys((def.input_schema as unknown as { properties: object }).properties);
   };
 
-  it("cada uma das 14 ferramentas tem os campos na ordem declarada", () => {
+  it("cada uma das 22 ferramentas tem os campos na ordem declarada", () => {
     expect(Object.keys(ORDEM_DOS_CAMPOS).sort()).toEqual([...NOMES_FERRAMENTAS_DONO].sort());
     for (const nome of NOMES_FERRAMENTAS_DONO) {
       expect(camposDe(nome), nome).toEqual([...(ORDEM_DOS_CAMPOS[nome] ?? [])]);
     }
   });
 
+  it("os itens de preparar_preco e os intervalos de preparar_horario seguem a ordem declarada", () => {
+    const camposDoItem = (nome: string, campo: string): string[] => {
+      const def = DEFINICOES_FERRAMENTAS_DONO.find((d) => d.name === nome);
+      const esquema = def?.input_schema as unknown as {
+        properties: Record<string, { items?: { properties?: object } }>;
+      };
+      return Object.keys(esquema.properties[campo]?.items?.properties ?? {});
+    };
+    expect(camposDoItem("preparar_preco", "itens")).toEqual([
+      ...(ORDEM_DOS_ITENS["preparar_preco.itens"] ?? []),
+    ]);
+    expect(camposDoItem("preparar_horario", "intervalos")).toEqual([
+      ...(ORDEM_DOS_ITENS["preparar_horario.intervalos"] ?? []),
+    ]);
+  });
+
   it("preparar_bloqueio: hora_inicio vem antes de hora_fim (com a ordem alfabética, 'hora_fim' nunca era escrito)", () => {
     const campos = camposDe("preparar_bloqueio");
     expect(campos.indexOf("hora_inicio")).toBeGreaterThanOrEqual(0);
     expect(campos.indexOf("hora_inicio")).toBeLessThan(campos.indexOf("hora_fim"));
+  });
+
+  // D88: sem `profissional` obrigatório, o modelo pula o campo e não volta a ele (medido: 7 de 7 falhas
+  // no Haiku). O Zod segue aceitando sem ele: "com um único profissional ativo" (mais abaixo).
+  it("preparar_bloqueio: a lista de obrigatórios no esquema da API é literal (D88)", () => {
+    const def = DEFINICOES_FERRAMENTAS_DONO.find((d) => d.name === "preparar_bloqueio");
+    if (def === undefined) {
+      throw new Error("sem a ferramenta preparar_bloqueio");
+    }
+    expect((def.input_schema as unknown as { required: string[] }).required).toEqual([
+      "profissional",
+      "dia",
+      "dia_inteiro",
+      "titulo",
+    ]);
   });
 
   it("preparar_aprovacao: valor_escrito_pelo_dono vem antes de validade_dias (com a ordem alfabética, 'validade_dias' sumia em 8 de 8)", () => {
@@ -275,21 +340,42 @@ describe("DB-F1 as 14 ferramentas, com nomes fixos (R19)", () => {
     }
   });
 
-  it("'valor' só existe em preparar_aprovacao, e como texto escrito pelo dono", () => {
-    const comValor = DEFINICOES_FERRAMENTAS_DONO.filter((d) =>
-      Object.keys((d.input_schema as unknown as { properties: object }).properties).some((k) =>
-        k.includes("valor"),
-      ),
-    );
-    expect(comValor.map((d) => d.name)).toEqual(["preparar_aprovacao"]);
-    const esquemaDaAprovacao = (comValor[0]?.input_schema ?? {}) as {
-      properties?: Record<string, unknown>;
+  it("'valor' só existe como valor_escrito_pelo_dono, texto, em preparar_aprovacao, nos itens de preparar_preco e em preparar_servico_novo", () => {
+    // Procura o campo em qualquer nível: no topo e dentro de `items` (o campo fica no item de preparar_preco).
+    const valoresDe = (esquema: unknown): Array<{ chave: string; tipo: unknown }> => {
+      const achados: Array<{ chave: string; tipo: unknown }> = [];
+      const visitar = (x: unknown): void => {
+        if (typeof x !== "object" || x === null) {
+          return;
+        }
+        const props = (x as { properties?: Record<string, unknown> }).properties;
+        if (props !== undefined) {
+          for (const [chave, sub] of Object.entries(props)) {
+            if (chave.includes("valor")) {
+              achados.push({ chave, tipo: (sub as { type?: unknown }).type });
+            }
+            visitar(sub);
+          }
+        }
+        const itens = (x as { items?: unknown }).items;
+        if (itens !== undefined) {
+          visitar(itens);
+        }
+      };
+      visitar(esquema);
+      return achados;
     };
-    const props = esquemaDaAprovacao.properties ?? {};
-    expect(Object.keys(props).filter((k) => k.includes("valor"))).toEqual([
-      "valor_escrito_pelo_dono",
-    ]);
-    expect(props.valor_escrito_pelo_dono).toMatchObject({ type: "string" });
+    const comValor = DEFINICOES_FERRAMENTAS_DONO.filter(
+      (d) => valoresDe(d.input_schema).length > 0,
+    );
+    expect(comValor.map((d) => d.name).sort()).toEqual(
+      ["preparar_aprovacao", "preparar_preco", "preparar_servico_novo"].sort(),
+    );
+    for (const d of comValor) {
+      expect(valoresDe(d.input_schema), d.name).toEqual([
+        { chave: "valor_escrito_pelo_dono", tipo: "string" },
+      ]);
+    }
   });
 
   it("o formato do código curto é o do banco: uma letra e 1 a 3 dígitos", () => {
@@ -329,10 +415,18 @@ const BASE_VALIDA: Record<string, Record<string, unknown>> = {
   preparar_recusa: { orcamento: "O1" },
   preparar_liberacao: { conversa: "C1" },
   pedir_reforco: { motivo: "estou em dúvida" },
+  ver_configuracao: { assunto: "servicos" },
+  preparar_preco: { itens: [{ servico: "S1", tipo: "manter" }] },
+  preparar_servico_novo: { nome: "Sobrancelha", duracao_min: 30, tipo: "fixo", profissionais: [] },
+  preparar_servico: { servico: "S1" },
+  preparar_horario: { dias: ["sabado"], intervalos: [], toda_semana: true },
+  preparar_desconto: { alvo: "geral" },
+  preparar_informacao: { modo: "acrescentar" },
+  preparar_atendente: {},
 };
 
 describe("DB-F2 entrada estrita: campo que não está na definição é recusado antes de qualquer efeito", () => {
-  it("a base cobre as 14", () => {
+  it("a base cobre as 22", () => {
     expect(Object.keys(BASE_VALIDA).sort()).toEqual([...NOMES_FERRAMENTAS_DONO].sort());
   });
 
@@ -398,7 +492,28 @@ describe("DB-F2 entrada estrita: campo que não está na definição é recusado
     }
   });
 
-  it("ferramenta fora das 14 é desconhecida: financeiro, clientes, telefones, preços, configuração", async () => {
+  // Rodada 3, 6.4 (N7): o Zod de dentro de `itens` e de `intervalos` também é estrito.
+  it("N7 · campo extra dentro de itens (preparar_preco) e de intervalos (preparar_horario) é entrada_invalida; nada preparado", async () => {
+    const preco = await rodar(
+      "preparar_preco",
+      { itens: [{ servico: "S1", tipo: "manter", valor_escrito_pelo_dono: "55", extra: 1 }] },
+      ["corte 55"],
+    );
+    expect(preco).toMatchObject({ erro: true, json: { erro: "entrada_invalida" } });
+    const horario = await rodar(
+      "preparar_horario",
+      {
+        dias: ["sabado"],
+        intervalos: [{ inicio: "09:00", fim: "14:00", extra: 1 }],
+        toda_semana: true,
+      },
+      ["todo sábado das 9 às 14"],
+    );
+    expect(horario).toMatchObject({ erro: true, json: { erro: "entrada_invalida" } });
+    expect(amb.turno.preparou).toBe(false);
+  });
+
+  it("ferramenta fora das 22 é desconhecida: financeiro, clientes, telefones, preços, configuração", async () => {
     for (const nome of [
       "ver_financeiro",
       "listar_clientes",
@@ -420,6 +535,18 @@ describe("DB-F2 entrada estrita: campo que não está na definição é recusado
       expect(r, nome).toMatchObject({ erro: true, json: { erro: "ferramenta_desconhecida" } });
     }
   });
+
+  // Rodada 2, 4.7: a recusa é o conteúdo exato (não só o título) e nada muda.
+  it.each(["ver_financeiro", "listar_clientes", "cadastrar_telefone"])(
+    "%s: a recusa diz ferramenta_desconhecida e nenhuma ação é aberta",
+    async (nome) => {
+      const antes = await contar(a, c.empresa, "acoes_dono", "1 = 1");
+      const r = await executarFerramentaDono(amb, nome, {});
+      expect(r.erro).toBe(true);
+      expect(r.conteudo).toBe(JSON.stringify({ erro: "ferramenta_desconhecida" }));
+      expect(await contar(a, c.empresa, "acoes_dono", "1 = 1")).toBe(antes);
+    },
+  );
 });
 
 // ---------------------------------------------------------------------------------------------
@@ -749,7 +876,7 @@ describe("DB-F6 um pedido por vez", () => {
       titulo: "B",
     });
     expect(segunda).toMatchObject({ erro: true, json: { erro: "um_pedido_por_vez" } });
-    expect(amb.turno).toEqual({ preparou: true, resumo });
+    expect(amb.turno).toEqual({ preparou: true, resumo, pedidoDeFora: true });
     expect(await acoesNoBanco()).toBe(1);
     const abertas = await contar(a, c.empresa, "acoes_dono", "estado = 'aberta'");
     expect(abertas).toBe(1);
@@ -1052,5 +1179,67 @@ describe("DB-F11 falhas inesperadas e vez perdida", () => {
       titulo: "",
     });
     expect(await contar(a, c.empresa, "mensagens_dono", "autor = 'secretaria'")).toBe(1);
+  });
+});
+
+// Rodada 2, 4.6 (D61): quais ferramentas vão em modo estrito. A API aceita no máximo 20 (medido).
+describe("DB-F9 ferramentas estritas e não estritas (rodada 2, 4.6)", () => {
+  it("MAX_FERRAMENTAS_ESTRITAS é 20", () => {
+    expect(MAX_FERRAMENTAS_ESTRITAS).toBe(20);
+  });
+
+  it("as definições estritas (sem estrita: false) são no máximo MAX_FERRAMENTAS_ESTRITAS", () => {
+    const estritas = DEFINICOES_FERRAMENTAS_DONO.filter((d) => d.estrita !== false);
+    expect(estritas.length).toBeLessThanOrEqual(MAX_FERRAMENTAS_ESTRITAS);
+  });
+
+  it("montarPedidoAnthropic com as 22: os 14 primeiros com strict true, as 8 novas com strict false, 22 nomes na ordem", () => {
+    const { corpo } = montarPedidoAnthropic({
+      modelo: "claude-haiku-5-5",
+      sistema: [{ texto: "parte fixa", cache: true }],
+      ferramentas: DEFINICOES_FERRAMENTAS_DONO,
+      mensagens: [{ papel: "user", blocos: [{ type: "text", text: "oi" }] }],
+      esforco: "low",
+      maxTokens: 1024,
+    });
+    const tools = corpo.tools as unknown as Array<Record<string, unknown>>;
+    expect(tools.map((t) => t.name)).toEqual([...NOMES_FERRAMENTAS_DONO]);
+    expect(tools.slice(0, 14).map((t) => t.strict)).toEqual(Array(14).fill(true));
+    expect(tools.slice(14).map((t) => t.strict)).toEqual(Array(8).fill(false));
+    for (const t of tools) {
+      expect(Object.keys(t).sort(), String(t.name)).toEqual([
+        "description",
+        "input_schema",
+        "name",
+        "strict",
+      ]);
+    }
+  });
+
+  it("os estritos são os 14 primeiros nomes, na ordem; as 8 novas têm estrita === false", () => {
+    const estritos = DEFINICOES_FERRAMENTAS_DONO.filter((d) => d.estrita !== false).map(
+      (d) => d.name,
+    );
+    expect(estritos).toEqual([
+      "ver_agenda",
+      "ver_horarios_livres",
+      "ver_servicos_e_equipe",
+      "ver_pendencias",
+      "resumo_do_dia",
+      "preparar_bloqueio",
+      "preparar_desbloqueio",
+      "preparar_marcacao",
+      "preparar_remarcacao",
+      "preparar_cancelamento",
+      "preparar_aprovacao",
+      "preparar_recusa",
+      "preparar_liberacao",
+      "pedir_reforco",
+    ]);
+    const novas = NOMES_FERRAMENTAS_DONO.slice(14);
+    expect(novas).toHaveLength(8);
+    for (const nome of novas) {
+      expect(DEFINICOES_FERRAMENTAS_DONO.find((d) => d.name === nome)?.estrita, nome).toBe(false);
+    }
   });
 });

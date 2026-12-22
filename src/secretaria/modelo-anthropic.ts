@@ -6,7 +6,7 @@
  * Regras do plano (7.2), conferidas nos tipos do SDK 1.22.0 e na documentação em 17/12/2026:
  *  - nunca se envia `temperature`, `top_p`, `top_k` nem `budget_tokens` (dão 400 nestes modelos);
  *  - raciocínio adaptativo (`thinking: {type: "adaptive"}`), esforço sempre explícito, ferramentas
- *    com `strict: true`, `tool_choice: auto` (forçar dá 400 no Sonnet) e sem streaming;
+ *    com `strict: true` (salvo as que a definição marca `estrita: false`), `tool_choice: auto` (forçar dá 400 no Sonnet) e sem streaming;
  *  - cache: uma marca no fim da parte fixa, outra no fim da parte da empresa e a marca automática
  *    da cauda (`cache_control` no topo do pedido);
  *  - `fallbacks: "default"` (beta `server-side-fallback-2026-07-01`) só nas chamadas ao Sonnet; o
@@ -186,7 +186,7 @@ export function montarPedidoAnthropic(pedido: PedidoModelo): { corpo: Parametros
       name: f.name,
       description: f.description,
       input_schema: f.input_schema as { type: "object" },
-      strict: true,
+      strict: f.estrita !== false,
     })),
     tool_choice: { type: "auto" },
     thinking:

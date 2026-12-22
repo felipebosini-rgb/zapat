@@ -1,7 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { ConfigInvalidaError, lerChaveAnthropic, lerConfigSecretaria } from "../src/config.ts";
 import { microcentavosDeNano } from "../src/dominio/secretaria.ts";
-import { ErroModelo, type PedidoModelo } from "../src/secretaria/modelo.ts";
+import { DEFINICOES_FERRAMENTAS } from "../src/secretaria/ferramentas.ts";
+import {
+  type DefinicaoFerramenta,
+  ErroModelo,
+  MAX_FERRAMENTAS_ESTRITAS,
+  type PedidoModelo,
+} from "../src/secretaria/modelo.ts";
 import {
   BETA_RACIOCINIO_DESCARTAVEL,
   BETA_TROCA_NO_SERVIDOR,
@@ -571,5 +577,43 @@ describe("P2 adaptador da Anthropic (fetch falso)", () => {
   it("a chave nunca aparece no corpo montado nem no pedido puro", () => {
     const { corpo } = montarPedidoAnthropic(pedido({ modelo: MODELO_SONNET }));
     expect(JSON.stringify(corpo)).not.toContain(CHAVE);
+  });
+});
+
+// Rodada 2, 4.6 (D61): `estrita` decide o `strict` do corpo; a chave `estrita` nunca vai à API.
+describe("D61 ferramenta estrita ou não (rodada 2, 4.6)", () => {
+  const definicao = (sobre: Partial<DefinicaoFerramenta>): DefinicaoFerramenta => ({
+    name: "ferramenta_de_teste",
+    description: "Ferramenta de teste.",
+    input_schema: { type: "object", properties: {}, additionalProperties: false },
+    ...sobre,
+  });
+
+  it.each<[string, Partial<DefinicaoFerramenta>, boolean]>([
+    ["sem estrita", {}, true],
+    ["estrita: true", { estrita: true }, true],
+    ["estrita: false", { estrita: false }, false],
+  ])("%s: o strict no corpo é %s", (_nome, sobre, esperado) => {
+    const { corpo } = montarPedidoAnthropic(pedido({ ferramentas: [definicao(sobre)] }));
+    const tools = corpo.tools as unknown as Array<Record<string, unknown>>;
+    expect(tools[0]?.strict).toBe(esperado);
+  });
+
+  it("as chaves de cada ferramenta no corpo são exatamente name, description, input_schema e strict", () => {
+    for (const sobre of [{}, { estrita: true }, { estrita: false }]) {
+      const { corpo } = montarPedidoAnthropic(pedido({ ferramentas: [definicao(sobre)] }));
+      const tools = corpo.tools as unknown as Array<Record<string, unknown>>;
+      expect(Object.keys(tools[0] ?? {}).sort()).toEqual([
+        "description",
+        "input_schema",
+        "name",
+        "strict",
+      ]);
+    }
+  });
+
+  it("nenhuma definição da secretária de clientes tem a chave estrita, e são no máximo MAX_FERRAMENTAS_ESTRITAS", () => {
+    expect(DEFINICOES_FERRAMENTAS.some((d) => "estrita" in d)).toBe(false);
+    expect(DEFINICOES_FERRAMENTAS.length).toBeLessThanOrEqual(MAX_FERRAMENTAS_ESTRITAS);
   });
 });
