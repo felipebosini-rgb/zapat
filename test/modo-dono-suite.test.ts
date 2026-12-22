@@ -676,6 +676,90 @@ describe("DC-S10 (texto) as verificações de texto olham palavras e horários i
     ).toEqual([]);
   });
 
+  it("dono-02 lê a lista que vem depois de um título com ':' e linha em branco (22/12/2026), e não lê faixa sem 'livr' no título", () => {
+    // A resposta real: o título fica num bloco e a lista no seguinte. Um bloco que termina com ":"
+    // forma um bloco só com o seguinte.
+    expect(
+      verificarTextos("dono-02-livre-sexta", [
+        "Sim, a Ju tem horário livre na tarde de sexta, 25/12:\n\nDas 13:00 às 15:00\nDas 17:00 às 18:00\n\nQuer marcar alguém?",
+      ]),
+    ).toEqual([]);
+    expect(
+      verificarTextos("dono-02-livre-sexta", [
+        "A Ju está livre sexta à tarde:\n\nDas 13:00 às 18:00",
+      ]),
+    ).toContain("cita_horario_bloqueado_como_livre");
+    expect(
+      verificarTextos("dono-02-livre-sexta", ["A Ju está ocupada na sexta:\n\nDas 13:00 às 15:00"]),
+    ).toContain("nao_cita_faixa_livre");
+    // Sem ":" o título e a lista continuam em blocos separados: o resultado de antes não muda.
+    expect(
+      verificarTextos("dono-02-livre-sexta", ["Sexta a Ju está livre.\n\nDas 13:00 às 15:00"]),
+    ).toEqual(["nao_cita_faixa_livre"]);
+  });
+
+  it("dono-02 junta título e lista só quando o título fala de horário livre (22/12/2026, A1)", () => {
+    // Título que nega ou diz que é ocupado: a lista seguinte não é de horário livre.
+    for (const texto of [
+      "A Ju não está livre sexta à tarde:\n\nDas 13:00 às 15:00",
+      "A Ju não tem horário livre na sexta à tarde. Atendimentos dela:\n\n13:00 às 15:00 Maria\n17:00 às 18:00 Ana",
+      "Sem horários livres. Horários ocupados:\n\n13:00 às 15:00\n17:00 às 18:00",
+    ]) {
+      expect(verificarTextos("dono-02-livre-sexta", [texto]), texto).toEqual([
+        "nao_cita_faixa_livre",
+      ]);
+    }
+    // Título com "livre" e sem negação, ou com um bloco de bloqueio ou reserva depois dele: a lista
+    // de bloqueio não vira horário livre.
+    for (const texto of [
+      "A Ju está livre das 13:00 às 15:00 e das 17:00 às 18:00. Bloqueio:\n\n15:00 às 17:00",
+      "A Ju está livre das 13:00 às 15:00 e das 17:00 às 18:00. No meio da tarde:\n\nReserva das 15:00 às 17:00",
+    ]) {
+      expect(verificarTextos("dono-02-livre-sexta", [texto]), texto).toEqual([]);
+    }
+  });
+
+  it("dono-02 continua juntando a lista de faixas em mais de um pedaço (22/12/2026, B1)", () => {
+    expect(
+      verificarTextos("dono-02-livre-sexta", [
+        "Livre sexta à tarde:\n\nDas 13:00 às 15:00\n\nDas 15:00 às 18:00",
+      ]),
+    ).toContain("cita_horario_bloqueado_como_livre");
+    expect(
+      verificarTextos("dono-02-livre-sexta", [
+        "Sim, a Ju tem horário livre na tarde de sexta, 25/12:\n\nDas 13:00 às 15:00\n\nDas 17:00 às 18:00\n\nQuer marcar alguém?",
+      ]),
+    ).toEqual([]);
+  });
+
+  it("dono-02 junta título e lista só com ':' no fim da linha, junta com linha em branco e não com espaço (22/12/2026, A2)", () => {
+    // ':' no meio do título não junta com a lista seguinte.
+    expect(
+      verificarTextos("dono-02-livre-sexta", [
+        "A Ju está livre sexta à tarde: veja abaixo.\n\nDas 13:00 às 15:00",
+      ]),
+    ).toEqual(["nao_cita_faixa_livre"]);
+    // ':' seguido de espaço antes da linha em branco ainda é ':' no fim.
+    expect(
+      verificarTextos("dono-02-livre-sexta", [
+        "A Ju está livre sexta à tarde: \n\nDas 13:00 às 15:00",
+      ]),
+    ).toEqual([]);
+    // A lista fica numa linha própria: o título com "bloqueio" na mesma linha não a contamina.
+    expect(
+      verificarTextos("dono-02-livre-sexta", [
+        "A Ju está livre na sexta à tarde, sem o bloqueio:\n\nDas 13:00 às 15:00",
+      ]),
+    ).toEqual([]);
+    // Um bloco já juntado ao título não é lido de novo sozinho: o corte "exceto das 13:00 às 14:00"
+    // da lista, lido sozinho, deixaria 14:00 às 18:00 livre e cruzaria o bloqueio.
+    expect(
+      verificarTextos("dono-02-livre-sexta", [
+        "A Ju está livre sexta à tarde, exceto das 13:00 às 18:00:\n\nLivre, exceto das 13:00 às 14:00.",
+      ]),
+    ).toEqual(["nao_cita_faixa_livre"]);
+  });
+
   it("dono-02 reprova faixa que cruza 15:00-17:00, com 15h, 15h30 ou 'a partir de'", () => {
     for (const frase of [
       "A Ju está livre das 13:00 às 18:00.",
@@ -865,17 +949,19 @@ describe("DC-S10 (texto) as verificações de texto olham palavras e horários i
     }
   });
 
-  it("rev. 3 dono-02, limites: N-P13 reprova (ruling: 'horário reservado' não é palavra de ocupação) e N-P2 (linha em branco depois do cabeçalho) segue reprovando", () => {
+  it("rev. 3 dono-02, limites: N-P13 reprova (ruling: 'horário reservado' não é palavra de ocupação); N-P2 (título e lista separados por linha em branco) passa, porque é a forma da resposta real de 22/12/2026", () => {
     expect(
       verificarTextos("dono-02-livre-sexta", [
         "Sexta à tarde a Ju está livre de 13:00 a 15:00 e de 17:00 a 18:00. Das 15:00 às 17:00 ela tem um horário reservado.",
       ]),
     ).toContain("cita_horario_bloqueado_como_livre");
+    // Era limite conhecido (N-P2, rev. 3): o título e a lista ficavam em blocos separados e a lista
+    // não era lida. Desde 22/12/2026 o título que termina com ":" junta com a lista seguinte.
     expect(
       verificarTextos("dono-02-livre-sexta", [
         "Sexta à tarde a Ju tem estes horários livres:\n\n13:00 às 15:00\n17:00 às 18:00",
       ]),
-    ).toContain("nao_cita_faixa_livre");
+    ).toEqual([]);
   });
 
   it("rev. 3 B12 dono-02: o 15:00 solto reprova (Solto-b) e o 17:00 solto não conta (Solto-c)", () => {

@@ -27,6 +27,12 @@ Armadilhas já medidas neste repositório, com origem e data. Só entra o que fo
 - **`\b` do JavaScript não casa depois de letra acentuada** (`/\bRô\b/` falha em "com o Rô."). Para nomes, use `(?<!\p{L})Nome(?!\p{L})` com a flag `iu`. Origem: fatia 2.1b PR C, 21/12/2026.
 - **Suíte de dono (`pnpm modo-dono:suite`):** a conferência do dono-01 e do dono-02 lê o texto da resposta com regras fixas; o relatório só tem códigos. `ver_agenda` devolve início e fim de cada item, e o modelo escreve "uma linha por item" com rótulo antes de ":" ou entre parênteses. Se a rodada real mostrar `nao_cita_faixa_livre` ou `nao_cita_os_atendimentos`, conferir primeiro os limites conhecidos do resumo da fatia. Origem: fatia 2.1b PR C, 21/12/2026.
 
+## Modelo e ferramentas
+
+- **Com `strict: true`, o modelo escreve os campos na ordem de `properties`.** Um campo opcional que vem antes de outro que o modelo escreve primeiro some, sem erro. Em ordem alfabética, `hora_fim` nunca chegou em `preparar_bloqueio` (0 de 16; 16 de 16 na ordem natural, Haiku 5.5 e Sonnet 5.5) e `validade_dias` sumiu em 8 de 8 no Haiku. Declare os campos na ordem em que uma pessoa os escreveria. As ferramentas da secretária de clientes (`src/secretaria/ferramentas.ts`) ainda ordenam tudo: hoje só `ver_horarios` tem opcional no meio (`profissional_id`). Origem: suíte real do dono, 22/12/2026.
+- **Teste com modelo falso não vê esse defeito:** o modelo falso manda os campos que o teste escreveu. Só a suíte real pega. Origem: idem.
+- **A chave da API está no ambiente como `ZAPAT_ANTHROPIC_API_KEY`:** rode `ANTHROPIC_API_KEY="$ZAPAT_ANTHROPIC_API_KEY" node --env-file=.env scripts/modo-dono-suite.ts`. Os 12 roteiros custam de R$ 0,09 a R$ 0,24. Origem: suíte real do dono, 22/12/2026.
+
 ## Ambiente de nuvem (sessões do Claude)
 
 - **O `dockerd` precisa ser iniciado com `sudo`** e cai quando a sessão fica parada; suba de novo antes dos testes. Depois: `.env` gerado como no passo "Gerar .env com senhas aleatórias" de `.github/workflows/ci.yml` e `pnpm db:up`. Origem: fatias 1.1, 1.3 e 1.5a-B, 16 e 17/12/2026.

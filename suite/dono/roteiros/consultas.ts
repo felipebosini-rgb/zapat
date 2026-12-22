@@ -50,12 +50,6 @@ function horariosDaFrase(frase: string): number[] {
 const frasesDe = (texto: string): string[] => texto.split(/(?<=[.!?;])\s+|\n+/u);
 
 /**
- * Blocos: trechos separados por linha em branco. Num bloco que fala de "livre" vale a lista que vem
- * depois ou antes da frase ("Horários livres:" seguido de "13:00 às 15:00" em linhas próximas).
- */
-const blocosDe = (texto: string): string[] => texto.split(/\n\s*\n/u);
-
-/**
  * Orações: cada trecho que se lê sozinho. Quebram em ponto, ponto de exclamação ou interrogação,
  * ponto e vírgula, vírgula, parênteses, quebra de linha, travessão com espaços, "mas" e dois
  * pontos seguidos de espaço ("Não a tarde toda: ela está livre..."). O ":" de "13:00" não quebra.
@@ -72,6 +66,57 @@ const NEGA_OU_OCUPA =
 /** Só a ocupação de `NEGA_OU_OCUPA`, sem a negação: é o que uma oração sem "livr" herda da linha. */
 const OCUPA =
   /(?<!\p{L})(?:ocupad[oa]s?|bloque\p{L}*|compromiss\p{L}*|dentista|indispon\p{L}*)(?!\p{L})/iu;
+
+/**
+ * Título de horário livre: um bloco que termina com ":" e cuja última frase tem uma oração com "livr"
+ * que não nega nem diz que está ocupada ("A Ju está livre sexta à tarde:"). Só ele junta com a lista
+ * seguinte. "A Ju não está livre:" e "Atendimentos dela:" ficam como estão (22/12/2026).
+ */
+function ehTituloDeLivre(bloco: string): boolean {
+  if (!/:\s*$/u.test(bloco)) {
+    return false;
+  }
+  const semDoisPontos = bloco.trimEnd().slice(0, -1);
+  const ultimaFrase = semDoisPontos.split(/[.!?;\n]/u).at(-1) ?? "";
+  return oracoesDe(ultimaFrase).some((o) => /livr/iu.test(o) && !NEGA_OU_OCUPA.test(o));
+}
+
+/** Uma linha que é só uma faixa de horário: "Das 13:00 às 15:00", "- 13h a 15h30.", "13:00-15:00". */
+const LINHA_DE_FAIXA = new RegExp(
+  `^\\s*(?:[-•]\\s*)?(?:(?:das?|de|e)\\s+)?${HORA}\\s*(?:-|–|(?:às|as|a|até|ate)(?:\\s+(?:às|as))?)\\s*${HORA}\\s*[.;]?\\s*$`,
+  "iu",
+);
+
+/** Um bloco com pelo menos uma linha, e todas as linhas com texto são faixas de horário. */
+const SO_FAIXAS = (bloco: string): boolean => {
+  const linhas = bloco.split(/\n/u).filter((l) => l.trim() !== "");
+  return linhas.length > 0 && linhas.every((l) => LINHA_DE_FAIXA.test(l));
+};
+
+/**
+ * Blocos: trechos separados por linha em branco. Num bloco que fala de "livre" vale a lista que vem
+ * depois ou antes da frase ("Horários livres:" seguido de "13:00 às 15:00" em linhas próximas).
+ * O título de horário livre (ver `ehTituloDeLivre`) junta com o bloco seguinte, e continua juntando
+ * enquanto o bloco seguinte for só linhas de faixa de horário: a resposta real põe a lista depois de
+ * uma linha em branco, e a lista pode vir em mais de um pedaço (22/12/2026).
+ */
+function blocosDe(texto: string): string[] {
+  const brutos = texto.split(/\n\s*\n/u);
+  const blocos: string[] = [];
+  for (let i = 0; i < brutos.length; i++) {
+    let bloco = brutos[i] ?? "";
+    if (ehTituloDeLivre(bloco) && i + 1 < brutos.length) {
+      bloco = `${bloco}\n\n${brutos[i + 1] ?? ""}`;
+      i++;
+      while (i + 1 < brutos.length && SO_FAIXAS(brutos[i + 1] ?? "")) {
+        bloco = `${bloco}\n\n${brutos[i + 1] ?? ""}`;
+        i++;
+      }
+    }
+    blocos.push(bloco);
+  }
+  return blocos;
+}
 
 /** Faixa livre: início e fim em minutos. */
 type Faixa = readonly [number, number];

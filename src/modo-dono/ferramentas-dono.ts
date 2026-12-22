@@ -37,17 +37,20 @@ import { conferirValorDoDono, type MotivoValorDoDono } from "./valor-do-dono.ts"
 // Definições (o que o modelo enxerga)
 // ---------------------------------------------------------------------------------------------
 
-/** Chaves em ordem alfabética em todos os níveis: o prefixo do cache nunca muda por acaso. */
-function ordenar<T>(valor: T): T {
+/**
+ * Chaves em ordem alfabética em todos os níveis (o prefixo do cache nunca muda por acaso), menos as
+ * chaves diretas de `properties`: com `strict`, o modelo escreve os campos na ordem declarada, e em
+ * ordem alfabética um campo opcional que vem antes de outro some (medido: `hora_fim`, `validade_dias`).
+ */
+function ordenar<T>(valor: T, ehMapaDePropriedades = false): T {
   if (Array.isArray(valor)) {
-    return valor.map(ordenar) as T;
+    return valor.map((item) => ordenar(item)) as T;
   }
   if (typeof valor === "object" && valor !== null) {
     const o = valor as Record<string, unknown>;
+    const chaves = ehMapaDePropriedades ? Object.keys(o) : Object.keys(o).sort();
     return Object.fromEntries(
-      Object.keys(o)
-        .sort()
-        .map((k) => [k, ordenar(o[k])]),
+      chaves.map((k) => [k, ordenar(o[k], !ehMapaDePropriedades && k === "properties")]),
     ) as T;
   }
   return valor;
@@ -281,8 +284,9 @@ const DEFINICOES_BRUTAS: readonly DefinicaoFerramenta[] = [
 ];
 
 /** As 14, em ordem fixa e com as chaves ordenadas. */
-export const DEFINICOES_FERRAMENTAS_DONO: readonly DefinicaoFerramenta[] =
-  DEFINICOES_BRUTAS.map(ordenar);
+export const DEFINICOES_FERRAMENTAS_DONO: readonly DefinicaoFerramenta[] = DEFINICOES_BRUTAS.map(
+  (d) => ordenar(d),
+);
 
 // ---------------------------------------------------------------------------------------------
 // Entradas (Zod, estrito)
