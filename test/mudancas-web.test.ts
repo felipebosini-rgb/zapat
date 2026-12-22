@@ -300,6 +300,8 @@ describe("HW: histórico e desfazer (PR B)", () => {
     expect(r.body).toContain(`href="${linkDesfazer(id)}"`);
     // A lista do histórico não é numerada: não recomeça a cada página.
     expect(r.body).not.toContain("<ol>");
+    // O selo é só da linha que desfaz outra (revisão 3, D2).
+    expect(r.body).not.toContain("Desfez uma mudança");
   });
 
   it("HW-4 página vazia: o texto de vazio e nenhum link de mudanças mais antigas", async () => {

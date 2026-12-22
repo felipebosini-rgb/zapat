@@ -265,8 +265,8 @@ describe("contas a pagar (avulsas) no balanço", () => {
       descricao: "Do mês",
       vencimento: fimDoMes(mesDe()),
     });
-    const paga = await semearContaAvulsa(a, c.empresa, { descricao: "Paga" });
-    await semearContaAvulsa(a, c.empresa, { descricao: "Cancelada", cancelada: true });
+    const paga = await semearContaAvulsa(a, c.empresa, { descricao: "Paga", vencimento: fimDoMes(mesDe()) });
+    await semearContaAvulsa(a, c.empresa, { descricao: "Cancelada", cancelada: true, vencimento: fimDoMes(mesDe()) });
     await semearContaAvulsa(a, c.empresa, { descricao: "Futura", vencimento: dia(mesDe(2), 1) });
     await ok(fin.pagarContaAvulsa(quem, { contaId: paga, forma: "pix" }));
     const b = await fin.balancoDoMes(quem);
