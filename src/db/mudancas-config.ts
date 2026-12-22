@@ -325,12 +325,16 @@ async function conferirEGravar(
     const divergencias: ItemMudanca[] = [];
     const idsEquipe = itens.flatMap((i) => (i.alvo === "servico_equipe" ? i.depois : []));
     if (idsEquipe.length > 0) {
-      const r = await tx.query<{ id: string }>(
-        "SELECT id FROM public.profissionais WHERE id = ANY($1::uuid[])",
+      const r = await tx.query<{ id: string; ativo: boolean }>(
+        "SELECT id, ativo FROM public.profissionais WHERE id = ANY($1::uuid[])",
         [idsEquipe],
       );
       if (new Set(r.rows.map((x) => x.id)).size !== new Set(idsEquipe).size) {
         return await recusar("nao_encontrado");
+      }
+      // D39: quem saiu da equipe depois do resumo não entra num serviço novo.
+      if (r.rows.some((x) => !x.ativo)) {
+        return await recusar("ja_alterado");
       }
     }
     // A linha da empresa (D14): por último entre as travas, só com horário ou endereço.

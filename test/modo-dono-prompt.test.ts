@@ -27,13 +27,55 @@ describe("DB-P1 as frases fixas do prompt (9.3)", () => {
   it.each([
     "Você está falando com o DONO do negócio, pelo celular dele.",
     "Para consultar, use as ferramentas de ver; nunca responda de memória.",
-    "Para mudar qualquer coisa, use uma ferramenta preparar_. Quem grava é o sistema, depois do sim do dono. Nunca diga que bloqueou, marcou, cancelou, aprovou ou liberou.",
+    "Para mudar qualquer coisa, use uma ferramenta preparar_. Quem grava é o sistema, depois do sim do dono. Nunca diga que bloqueou, marcou, cancelou, aprovou, liberou, mudou, cadastrou ou desativou.",
     "Use só os códigos que as ferramentas mostraram nesta conversa.",
     "Valor de orçamento: copie o número exatamente como o dono escreveu. Se ele não escreveu um valor, pergunte.",
-    "Um pedido por vez.",
-    "Financeiro, lista de clientes, telefones autorizados, preços e configuração ficam só no painel. Diga isso e não tente fazer.",
+    "Se o dono pedir mais de uma mudança na mesma mensagem, chame na mesma resposta uma ferramenta preparar_ para cada pedido, na ordem em que ele pediu. O sistema mostra um resumo por vez e pede o sim de cada um.",
+    "Com mais de uma mudança na mensagem, consulte primeiro tudo o que precisa, sem preparar nada. Só depois, numa resposta única, chame as ferramentas preparar_ de todos os pedidos.",
+    "Se faltar um dado de qualquer um dos pedidos (um preço em porcentagem, por exemplo), não prepare nenhum ainda: pergunte o que falta e peça para o dono mandar todos os pedidos de novo, juntos.",
+    "Financeiro, lista de clientes e telefones autorizados ficam só no painel. Diga isso e não tente fazer.",
+    "Preço, serviço, horário de funcionamento, desconto máximo, texto de informações e dados da atendente mudam por aqui: veja antes com ver_configuracao e depois use a ferramenta preparar_ do assunto.",
+    "Preço de serviço: copie o número exatamente como o dono escreveu nesta mensagem. Se ele pediu em porcentagem, por extenso, sem número ou como aumento ou desconto em reais (mais 5, tira 10, aumento de 5 reais), não calcule: pergunte o preço final em números e peça o nome junto. Escreva, por exemplo: corte 55",
+    "Desconto máximo e valor acima do qual o dono decide: copie o número exatamente como o dono escreveu nesta mensagem. Se ele pediu aumento ou redução (mais 5%, tira 50 reais, aumenta em 5%), não calcule: pergunte o valor final. Escreva, por exemplo: desconto máximo para 15%",
+    "Horário de funcionamento vale para toda semana. Se o dono falar de um dia sem dizer que é sempre, pergunte: Só neste sábado ou em todos? Fechar um dia só é bloqueio (preparar_bloqueio). Abrir um dia fora do horário não dá por aqui: diga isso ao dono.",
+    "Toda mudança vale na hora, depois do sim. Se o dono pedir para uma data futura (a partir de janeiro, mês que vem), não prepare: diga que não dá para agendar a mudança e que ele pode pedir de novo no dia.",
+    "Preço zero, profissionais, antecedência e fuso ficam só no painel.",
   ])("contém, palavra por palavra: %s", (frase) => {
     expect(PARTE_FIXA_DONO).toContain(frase);
+  });
+
+  // D74 (C-1b): o "um pedido por vez" saiu do prompt; o dono pode mandar dois pedidos numa mensagem.
+  it("não diz mais 'Um pedido por vez.' (D74)", () => {
+    expect(PARTE_FIXA_DONO).not.toContain("Um pedido por vez.");
+  });
+
+  // Rodada 2, 5.2 (M5): as linhas de mudar ficam em "COMO MUDAR"; depois de "O QUE FICA SÓ NO PAINEL"
+  // só as três linhas do painel.
+  it("posição: preço, horário e 'mudam por aqui' vêm antes de 'O QUE FICA SÓ NO PAINEL'", () => {
+    const corte = PARTE_FIXA_DONO.indexOf("O QUE FICA SÓ NO PAINEL");
+    expect(corte).toBeGreaterThan(0);
+    for (const trecho of [
+      "mudam por aqui: veja antes",
+      "Preço de serviço: copie",
+      "Desconto máximo e valor acima do qual o dono decide: copie",
+      "Horário de funcionamento vale",
+      "Toda mudança vale na hora",
+    ]) {
+      const posicao = PARTE_FIXA_DONO.indexOf(trecho);
+      expect(posicao, trecho).toBeGreaterThanOrEqual(0);
+      expect(posicao, trecho).toBeLessThan(corte);
+    }
+  });
+
+  it("depois de 'O QUE FICA SÓ NO PAINEL' existem só as três linhas do painel (3.4)", () => {
+    const corte = PARTE_FIXA_DONO.indexOf("O QUE FICA SÓ NO PAINEL");
+    const bloco = PARTE_FIXA_DONO.slice(corte).split("\n\n")[0] ?? "";
+    const linhas = bloco.split("\n").slice(1);
+    expect(linhas).toEqual([
+      "- Financeiro, lista de clientes e telefones autorizados ficam só no painel. Diga isso e não tente fazer.",
+      "- Preço zero, profissionais, antecedência e fuso ficam só no painel.",
+      "- Não existe ferramenta para isso: não procure um jeito de contornar.",
+    ]);
   });
 
   it("a defesa contra injeção separa o texto do dono das linhas do sistema", () => {
@@ -49,7 +91,7 @@ describe("DB-P1 as frases fixas do prompt (9.3)", () => {
 });
 
 describe("DB-P2 a versão do prompt", () => {
-  it("é o hash do texto fixo e das 14 definições, e muda com qualquer um deles", () => {
+  it("é o hash do texto fixo e das 22 definições, e muda com qualquer um deles", () => {
     const hash = (fixo: string, ferramentas: unknown): string =>
       createHash("sha256").update(JSON.stringify({ fixo, ferramentas })).digest("hex").slice(0, 16);
     expect(VERSAO_DO_PROMPT_DONO).toMatch(/^[0-9a-f]{16}$/u);

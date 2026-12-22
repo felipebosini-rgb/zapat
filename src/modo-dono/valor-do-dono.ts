@@ -46,7 +46,7 @@ const UNIDADE_DEPOIS_DO_NUMERO =
   /^\s*(?:min|mins|minuto|minutos|h|hs|hr|hrs|hora|horas|dia|dias|semana|semanas|ano|anos|mês|mes|meses|por\s+cento|porcento|pct)(?!\p{L})/iu;
 
 /** O número encontrado na posição `inicio..fim` do texto pode ser um preço? */
-function podeSerPreco(texto: string, inicio: number, fim: number): boolean {
+export function podeSerPreco(texto: string, inicio: number, fim: number): boolean {
   const anterior = texto[inicio - 1] ?? "";
   const anteAnterior = texto[inicio - 2] ?? "";
   // Letra colada ("O1", "A3"), barra, dois-pontos, arroba ou cerquilha antes: não é dinheiro.

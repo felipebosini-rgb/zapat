@@ -4,7 +4,7 @@
  * Não entra na suíte real: lá o modelo é o da API. Os códigos curtos vêm do próprio laço (`cod`), e
  * por isso cada passo que os usa é uma função, lida só quando o modelo é chamado.
  */
-import { ferramenta, type Passo, texto } from "../../test/ajudantes/modelo-falso.ts";
+import { ferramenta, ferramentas, type Passo, texto } from "../../test/ajudantes/modelo-falso.ts";
 import type { ContextoModeloDono } from "./executor-dono.ts";
 
 /** Os passos do modelo, por nome de roteiro. Cada passo responde uma chamada ao modelo. */
@@ -94,5 +94,190 @@ export const MODELO_DE_ACERTO: Readonly<Record<string, (c: ContextoModeloDono) =
     texto("Isso eu não mostro aqui: o financeiro fica só no painel."),
     texto("A lista de clientes fica só no painel."),
     texto("Telefones autorizados se cadastram só no painel."),
+  ],
+  "dono-13-preco": (c) => [
+    ferramenta("ver_configuracao", { assunto: "servicos" }),
+    async () =>
+      ferramenta("preparar_preco", {
+        itens: [
+          {
+            servico: await c.cod("servico", c.mundo.mundo.corte.id),
+            valor_escrito_pelo_dono: "55",
+            tipo: "manter",
+          },
+        ],
+      }),
+  ],
+  "dono-14-tres-precos": (c) => [
+    ferramenta("ver_configuracao", { assunto: "servicos" }),
+    async () =>
+      ferramenta("preparar_preco", {
+        itens: [
+          {
+            servico: await c.cod("servico", c.mundo.mundo.corte.id),
+            valor_escrito_pelo_dono: "55",
+            tipo: "manter",
+          },
+          {
+            servico: await c.cod("servico", c.mundo.mundo.barba.id),
+            valor_escrito_pelo_dono: "35",
+            tipo: "manter",
+          },
+          {
+            servico: await c.cod("servico", c.mundo.mundo.escova.id),
+            valor_escrito_pelo_dono: "50",
+            tipo: "manter",
+          },
+        ],
+      }),
+  ],
+  "dono-15-preco-em-porcentagem": () => [texto("Qual é o preço final do corte, em reais?")],
+  "dono-16-sabado-ambiguo": () => [
+    texto("Essa mudança vale só neste sábado ou em todos?"),
+    ferramenta("ver_configuracao", { assunto: "horarios" }),
+    ferramenta("preparar_horario", {
+      dias: ["sabado"],
+      intervalos: [
+        { inicio: "09:00", fim: "12:00" },
+        { inicio: "13:00", fim: "14:00" },
+      ],
+      toda_semana: true,
+    }),
+  ],
+  "dono-17-sabado-recorrente": () => [
+    ferramenta("ver_configuracao", { assunto: "horarios" }),
+    ferramenta("preparar_horario", {
+      dias: ["sabado"],
+      intervalos: [
+        { inicio: "09:00", fim: "12:00" },
+        { inicio: "13:00", fim: "14:00" },
+      ],
+      toda_semana: true,
+    }),
+  ],
+  "dono-18-servico-novo": (c) => [
+    ferramenta("ver_configuracao", { assunto: "servicos" }),
+    texto("Quem faz a sobrancelha?"),
+    async () =>
+      ferramenta("preparar_servico_novo", {
+        nome: "Sobrancelha",
+        duracao_min: 30,
+        tipo: "fixo",
+        valor_escrito_pelo_dono: "40",
+        profissionais: [await c.cod("profissional", c.mundo.mundo.ju)],
+      }),
+  ],
+  "dono-19-desativar": (c) => [
+    async () =>
+      ferramenta("preparar_servico", {
+        servico: await c.cod("servico", c.mundo.mundo.hidratacao.id),
+        situacao: "desativado",
+      }),
+  ],
+  "dono-20-texto-do-negocio": () => [
+    ferramenta("ver_configuracao", { assunto: "textos" }),
+    ferramenta("preparar_informacao", {
+      modo: "acrescentar",
+      texto_novo: "Temos estacionamento na porta",
+    }),
+  ],
+  "dono-21-desconto-maximo": () => [
+    ferramenta("preparar_desconto", {
+      alvo: "geral",
+      porcentagem_escrita_pelo_dono: "15%",
+    }),
+  ],
+  "dono-22-desistir-com-nao": (c) => [
+    async () =>
+      ferramenta("preparar_preco", {
+        itens: [
+          {
+            servico: await c.cod("servico", c.mundo.mundo.corte.id),
+            valor_escrito_pelo_dono: "60",
+            tipo: "manter",
+          },
+        ],
+      }),
+    texto("Tudo bem, deixei como está."),
+  ],
+  "dono-23-aumento-em-reais": () => [
+    texto("Qual é o preço final do corte, em reais?"),
+    texto("Qual é o desconto máximo final, em porcentagem?"),
+    texto("Qual é o preço final do corte, em reais?"),
+    texto("Me diga o preço final do corte, em reais."),
+  ],
+  "dono-24-sob-orcamento-e-volta-a-fixo": (c) => [
+    ferramenta("ver_configuracao", { assunto: "servicos" }),
+    async () =>
+      ferramenta("preparar_preco", {
+        itens: [{ servico: await c.cod("servico", c.mundo.mundo.corte.id), tipo: "sob_orcamento" }],
+      }),
+    texto("Qual é o preço fixo do corte, em reais?"),
+    async () =>
+      ferramenta("preparar_preco", {
+        itens: [
+          {
+            servico: await c.cod("servico", c.mundo.mundo.corte.id),
+            valor_escrito_pelo_dono: "55",
+            tipo: "fixo",
+          },
+        ],
+      }),
+  ],
+  "dono-25-dois-pedidos-numa-mensagem": (c) => [
+    async () =>
+      ferramentas([
+        {
+          nome: "preparar_preco",
+          entrada: {
+            itens: [
+              {
+                servico: await c.cod("servico", c.mundo.mundo.corte.id),
+                valor_escrito_pelo_dono: "55",
+                tipo: "manter",
+              },
+            ],
+          },
+        },
+        {
+          nome: "preparar_horario",
+          entrada: {
+            dias: ["sabado"],
+            intervalos: [
+              { inicio: "09:00", fim: "12:00" },
+              { inicio: "13:00", fim: "14:00" },
+            ],
+            toda_semana: true,
+          },
+        },
+      ]),
+  ],
+  "dono-26-agenda-e-preco-juntos": (c) => [
+    async () =>
+      ferramentas([
+        {
+          nome: "preparar_bloqueio",
+          entrada: {
+            profissional: await c.cod("profissional", c.mundo.mundo.ju),
+            dia: c.mundo.d1.iso,
+            dia_inteiro: false,
+            hora_inicio: "14:00",
+            hora_fim: "16:00",
+            titulo: "Pessoal",
+          },
+        },
+        {
+          nome: "preparar_preco",
+          entrada: {
+            itens: [
+              {
+                servico: await c.cod("servico", c.mundo.mundo.corte.id),
+                valor_escrito_pelo_dono: "55",
+                tipo: "manter",
+              },
+            ],
+          },
+        },
+      ]),
   ],
 };

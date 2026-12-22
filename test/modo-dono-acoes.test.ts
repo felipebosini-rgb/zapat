@@ -5,7 +5,12 @@ import { formatarReais } from "../src/dominio/dinheiro.ts";
 import {
   ACAO_VALIDADE_MINUTOS,
   AGENDA_ITENS_MAX,
+  escolherDaFila,
   FECHO_DO_RESUMO,
+  FILA_VAZIA,
+  type FilaDaAcao,
+  lerFila,
+  type PedidoNaFila,
   TEXTO_ACAO_INTERROMPIDA,
   TITULO_BLOQUEIO_PADRAO,
   textoDaFalha,
@@ -1738,5 +1743,158 @@ describe("revisão: o resumo é uma mensagem real, a entrega é dita como foi, o
       "SELECT count(*)::int AS n FROM public.acoes_dono",
     );
     expect(n[0]?.n).toBe(1);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// D74 (C-1b): a fila de pedidos da ação no banco (chave `fila` dos dados, cifrados) e as conferências puras
+// ---------------------------------------------------------------------------------------------
+
+describe("D74. fila da ação no banco", () => {
+  const ju = () => codigoDe(c, ctx, "profissional", c.profissional);
+  const base = async () => ({
+    profissional: await ju(),
+    dia: DIA(),
+    inicio: "14:00",
+    fim: "15:00",
+  });
+  const fila = (
+    pedidos: PedidoNaFila[],
+    seqsDoPedido: number[] = [1],
+    daFila = false,
+  ): FilaDaAcao => ({ pedidos, seqsDoPedido, daFila });
+  const acoesNaEmpresa = async (): Promise<number> =>
+    (
+      await lerComoConta<{ n: number }>(
+        a,
+        c.empresa,
+        c.conta,
+        "SELECT count(*)::int AS n FROM public.acoes_dono",
+      )
+    )[0]?.n ?? -1;
+
+  it("A1 a fila vai cifrada na chave `fila` e volta igual em acaoDaConversa", async () => {
+    const f = fila([{ nome: "preparar_preco", entrada: { x: "CANARIO-FILA" } }]);
+    const r = preparoOk(await c.m.acoes.prepararBloqueio(ctx, await base(), f));
+    expect((await c.m.acoes.acaoDaConversa(ctx))?.fila).toEqual(f);
+    const l = await linhaDaAcao(r.acaoId);
+    expect(l.dados.toString("latin1")).not.toContain("CANARIO-FILA");
+  });
+
+  it("A2 sem fila, ou com a fila vazia, a chave não entra: a ação tem FILA_VAZIA", async () => {
+    await c.m.acoes.prepararBloqueio(ctx, await base());
+    expect((await c.m.acoes.acaoDaConversa(ctx))?.fila).toEqual(FILA_VAZIA);
+    await c.m.acoes.prepararBloqueio(ctx, await base(), { ...FILA_VAZIA, seqsDoPedido: [1] });
+    expect((await c.m.acoes.acaoDaConversa(ctx))?.fila).toEqual(FILA_VAZIA);
+  });
+
+  it("A3 uma fila só com daFila (sem pedidos) é gravada e lida", async () => {
+    const f = fila([], [1], true);
+    preparoOk(await c.m.acoes.prepararBloqueio(ctx, await base(), f));
+    expect((await c.m.acoes.acaoDaConversa(ctx))?.fila).toEqual(f);
+  });
+
+  it("A4 fila inválida, um caso por linha: dado_invalido e nenhuma ação gravada", async () => {
+    const p = { nome: "preparar_preco", entrada: {} };
+    const grande = { nome: "preparar_preco", entrada: { t: "x".repeat(9000) } };
+    const casos: FilaDaAcao[] = [
+      fila([p, p, p, p]),
+      fila([{ nome: "ver_agenda", entrada: {} }]),
+      fila([{ nome: "preparar_preco", entrada: [] as unknown as Record<string, unknown> }]),
+      fila([p], []),
+      fila([p], [0]),
+      fila([grande, grande]),
+    ];
+    for (const f of casos) {
+      expect(await c.m.acoes.prepararBloqueio(ctx, await base(), f)).toEqual({
+        ok: false,
+        motivo: "dado_invalido",
+      });
+    }
+    expect(await acoesNaEmpresa()).toBe(0);
+  });
+
+  it("A5 a fila não atrapalha a execução: o 'sim' grava o bloqueio e a ação fica confirmada", async () => {
+    const r = preparoOk(
+      await c.m.acoes.prepararBloqueio(
+        ctx,
+        await base(),
+        fila([{ nome: "preparar_preco", entrada: { x: "CANARIO-FILA" } }]),
+      ),
+    );
+    expect(await c.m.acoes.executarAcao(ctx, r.acaoId)).toMatchObject({
+      ok: true,
+      estado: "confirmada",
+    });
+    const bloqueios = await lerComoConta<{ n: number }>(
+      a,
+      c.empresa,
+      c.conta,
+      "SELECT count(*)::int AS n FROM public.bloqueios",
+    );
+    expect(bloqueios[0]?.n).toBe(1);
+  });
+});
+
+describe("D74. conferências da fila (puras, sem banco)", () => {
+  const pequeno: PedidoNaFila = { nome: "preparar_preco", entrada: {} };
+
+  it("F1 escolherDaFila: 0, 1, 3 e 4 pedidos pequenos", () => {
+    expect(escolherDaFila([])).toEqual([]);
+    expect(escolherDaFila([pequeno])).toEqual([0]);
+    expect(escolherDaFila([pequeno, pequeno, pequeno])).toEqual([0, 1, 2]);
+    expect(escolherDaFila([pequeno, pequeno, pequeno, pequeno])).toEqual([0, 1, 2]);
+  });
+
+  it("F2 escolherDaFila pula o pedido que não cabe e a conta segue", () => {
+    const grande: PedidoNaFila = { nome: "preparar_preco", entrada: { t: "x".repeat(9000) } };
+    expect(escolherDaFila([grande, pequeno])).toEqual([1]);
+  });
+
+  it("F3 o limite de 9.000 caracteres é exato, igual em escolherDaFila e em lerFila", () => {
+    const nome = "preparar_preco";
+    const vazio = [...JSON.stringify([{ nome, entrada: { t: "" } }])].length;
+    const de = (total: number): PedidoNaFila => ({
+      nome,
+      entrada: { t: "x".repeat(total - vazio) },
+    });
+    expect([...JSON.stringify([de(9000)])].length).toBe(9000);
+    expect([...JSON.stringify([de(9001)])].length).toBe(9001);
+    expect(escolherDaFila([de(9000)])).toEqual([0]);
+    expect(escolherDaFila([de(9001)])).toEqual([]);
+    const com = (p: PedidoNaFila) => ({ pedidos: [p], seqsDoPedido: [1], daFila: false });
+    expect(lerFila(com(de(9000)))).not.toBeNull();
+    expect(lerFila(com(de(9001)))).toBeNull();
+  });
+
+  it("F4 lerFila devolve só as chaves conhecidas, em cima e dentro do pedido", () => {
+    expect(
+      lerFila({
+        pedidos: [{ nome: "preparar_preco", entrada: { x: 1 }, sobra: "x" }],
+        seqsDoPedido: [1],
+        daFila: true,
+        sobra: 1,
+      }),
+    ).toEqual({
+      pedidos: [{ nome: "preparar_preco", entrada: { x: 1 } }],
+      seqsDoPedido: [1],
+      daFila: true,
+    });
+  });
+
+  it("F5 lerFila recusa o que não tem a forma certa", () => {
+    const seqs501 = Array.from({ length: 501 }, (_, i) => i + 1);
+    const ruins: unknown[] = [
+      null,
+      [],
+      "x",
+      {},
+      { pedidos: [], seqsDoPedido: [1], daFila: "sim" },
+      { pedidos: [], seqsDoPedido: seqs501, daFila: false },
+      { pedidos: [], seqsDoPedido: [1.5], daFila: false },
+    ];
+    for (const ruim of ruins) {
+      expect(lerFila(ruim)).toBeNull();
+    }
   });
 });

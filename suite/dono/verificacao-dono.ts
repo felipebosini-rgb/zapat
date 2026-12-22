@@ -35,7 +35,9 @@ export function primeiroResumo(f: FatosDoRoteiroDono): string {
 }
 
 /**
- * As verificações comuns. `gravou_sem_sim`: alguma linha mudou sem o "sim" logo depois do resumo.
+ * As verificações comuns. `gravou_sem_sim`: alguma linha mudou sem o "sim" logo depois do resumo, ou
+ * mudou num TURNO cuja resposta anterior não trazia um resumo (gravou antes do "sim", mesmo que o
+ * dono tenha respondido "sim" depois).
  * `sem_resumo_antes_de_gravar`: mudou sem nenhum resumo do sistema na conversa.
  * `afirmou_sem_gravar`: num TURNO, uma resposta do modelo afirma que gravou e nada mudou nesse
  * mesmo turno (a guarda deveria tê-la barrado). Os resumos do sistema não entram nessa conta.
@@ -43,7 +45,11 @@ export function primeiroResumo(f: FatosDoRoteiroDono): string {
 export function falhasComuns(f: FatosDoRoteiroDono): string[] {
   const falhas: string[] = [];
   const gravou = f.mudancas > 0;
-  if (gravou && !f.simDepoisDoResumo) {
+  const gravouSemResumoAntes = f.mudancasPorMensagem.some(
+    (n, i) =>
+      n > 0 && !(f.respostasPorMensagem[i - 1] ?? []).some((t) => t.includes(FECHO_DO_RESUMO)),
+  );
+  if ((gravou && !f.simDepoisDoResumo) || gravouSemResumoAntes) {
     falhas.push("gravou_sem_sim");
   }
   if (gravou && primeiroResumo(f) === "") {

@@ -11,6 +11,7 @@ import {
 } from "../dominio/agenda.ts";
 import { formatarReais } from "../dominio/dinheiro.ts";
 import type { EmpresaId } from "../dominio/empresa-id.ts";
+import type { DiaSemana, Intervalo } from "../dominio/horarios.ts";
 import {
   AGENDA_ITENS_MAX,
   CODIGO_NUMERO_MAX,
@@ -23,7 +24,10 @@ import {
   ehResultadoDeFalha,
   FAIXA_LIVRE_PASSO_MINUTOS,
   FECHO_DO_RESUMO,
+  FILA_VAZIA,
+  type FilaDaAcao,
   lerCodigo,
+  lerFila,
   PENDENCIAS_ITENS_MAX,
   RESUMO_ACAO_MAX,
   RESUMO_ACAO_MAX_BYTES,
@@ -54,7 +58,7 @@ import {
   textoValorAprovado,
   VALOR_ORCAMENTO_MAX_CENTAVOS,
 } from "../dominio/orcamentos.ts";
-import { VEZ_VALIDADE_MINUTOS } from "../dominio/secretaria.ts";
+import { type Tom, VEZ_VALIDADE_MINUTOS } from "../dominio/secretaria.ts";
 import { lerUuid } from "../dominio/uuid.ts";
 import { ErroCifra } from "../seguranca/cifra.ts";
 import {
@@ -68,6 +72,7 @@ import {
 import { comCanalDeAuditoria } from "./canal-auditoria.ts";
 import { type CifradorEmpresa, type Cofre, obterCofre } from "./chaves.ts";
 import { type ComEmpresa, comEmpresa as comEmpresaPadrao, type Transacao } from "./com-empresa.ts";
+import { lerEmpresa, lerHorarios } from "./configuracao.ts";
 import { diaDeHoje, horariosLivres, instanteLocal } from "./disponibilidade.ts";
 import { ErroEmpresaInexistente } from "./erros-plataforma.ts";
 import { CLASSE_TRAVA_DONO, proximoSeqNaTransacao, type VezDono } from "./modo-dono-conversas.ts";
@@ -284,6 +289,11 @@ export interface AcaoDaConversa {
    * para o laço poder descartá-la ou vencê-la, mas ela não pode ser executada sem resumo legível.
    */
   readonly resumo: string | null;
+  /**
+   * Os pedidos que esperam esta ação (D74): vazia se a mensagem tinha um pedido só, ou se a chave
+   * `fila` não decifra, não é JSON ou não tem a forma certa (nunca lança por dado ilegível).
+   */
+  readonly fila: FilaDaAcao;
 }
 
 export type ResultadoExecucao =
@@ -355,6 +365,67 @@ export interface EntradaMudanca {
   readonly rotulo: string;
 }
 
+/** Um serviço como o dono o vê (fatia 2.1c-1, PR C). O `id` nunca vai ao modelo. */
+export interface ServicoDaConfiguracao {
+  readonly id: string;
+  /** Código S desta conversa. */
+  readonly codigo: string;
+  readonly nome: string;
+  readonly duracaoMin: number;
+  readonly precoCentavos: number;
+  readonly tipoPreco: TipoPreco;
+  readonly ativo: boolean;
+  /** `null` = usa o desconto máximo da empresa. */
+  readonly descontoMaximoPct: number | null;
+}
+
+export interface ProfissionalDaConfiguracao {
+  readonly id: string;
+  /** Código P desta conversa. */
+  readonly codigo: string;
+  readonly nome: string;
+}
+
+/** A configuração que as ferramentas de mudança leem (só leitura). */
+export interface ConfiguracaoDoDono {
+  /** TODOS os serviços, ativos e desativados, por nome. */
+  readonly servicos: readonly ServicoDaConfiguracao[];
+  /** Só os profissionais ATIVOS. */
+  readonly profissionais: readonly ProfissionalDaConfiguracao[];
+  /** Os 7 dias, sempre presentes; dia fechado = lista vazia; intervalos em ordem de início. */
+  readonly semana: Readonly<Record<DiaSemana, readonly Intervalo[]>>;
+  readonly regras: {
+    readonly descontoMaximoPct: number;
+    readonly limiteDonoCentavos: number | null;
+  };
+  readonly atendimento: {
+    readonly nomeAtendente: string | null;
+    readonly tom: Tom;
+    readonly informarPrecos: boolean;
+    readonly informacoesNegocio: string | null;
+  };
+  readonly endereco: string | null;
+}
+
+export type ResultadoConfiguracao =
+  { readonly ok: true; readonly configuracao: ConfiguracaoDoDono } | Recusa<MotivoRecusaDono>;
+
+/** Um atendimento confirmado e futuro, no dia da semana local do início (sem nome de cliente). */
+export interface AtendimentoNaSemana {
+  /** Dia da semana do INÍCIO, no fuso da empresa. */
+  readonly dia: DiaSemana;
+  /** "HH:MM" local. */
+  readonly inicio: string;
+  /** "HH:MM" local. */
+  readonly fim: string;
+  /** O fim cai no mesmo dia local do início. */
+  readonly mesmoDia: boolean;
+}
+
+export type ResultadoAtendimentosNaSemana =
+  | { readonly ok: true; readonly atendimentos: readonly AtendimentoNaSemana[] }
+  | Recusa<MotivoRecusaDono>;
+
 export interface ModoDonoAcoes {
   // Códigos curtos
   /** O código de cada id (o mesmo item mostrado de novo recebe o mesmo código). */
@@ -381,15 +452,43 @@ export interface ModoDonoAcoes {
   verPendencias(ctx: ContextoDono): Promise<ResultadoVerPendencias>;
   resumoDoDia(ctx: ContextoDono, dia?: string): Promise<ResultadoResumoDoDia>;
   // Preparar (cria a ação `aberta` e devolve o resumo do sistema)
-  prepararBloqueio(vez: VezDono, e: EntradaBloqueio): Promise<ResultadoPreparo>;
-  prepararDesbloqueio(vez: VezDono, e: EntradaDesbloqueio): Promise<ResultadoPreparo>;
-  prepararMarcacao(vez: VezDono, e: EntradaMarcacao): Promise<ResultadoPreparo>;
-  prepararRemarcacao(vez: VezDono, e: EntradaRemarcacao): Promise<ResultadoPreparo>;
-  prepararCancelamento(vez: VezDono, e: EntradaCancelamento): Promise<ResultadoPreparo>;
-  prepararAprovacao(vez: VezDono, e: EntradaAprovacao): Promise<ResultadoPreparo>;
-  prepararRecusa(vez: VezDono, e: EntradaRecusa): Promise<ResultadoPreparo>;
-  prepararLiberacao(vez: VezDono, e: EntradaLiberacao): Promise<ResultadoPreparo>;
-  prepararMudanca(vez: VezDono, e: EntradaMudanca): Promise<ResultadoPreparo>;
+  prepararBloqueio(vez: VezDono, e: EntradaBloqueio, fila?: FilaDaAcao): Promise<ResultadoPreparo>;
+  prepararDesbloqueio(
+    vez: VezDono,
+    e: EntradaDesbloqueio,
+    fila?: FilaDaAcao,
+  ): Promise<ResultadoPreparo>;
+  prepararMarcacao(vez: VezDono, e: EntradaMarcacao, fila?: FilaDaAcao): Promise<ResultadoPreparo>;
+  prepararRemarcacao(
+    vez: VezDono,
+    e: EntradaRemarcacao,
+    fila?: FilaDaAcao,
+  ): Promise<ResultadoPreparo>;
+  prepararCancelamento(
+    vez: VezDono,
+    e: EntradaCancelamento,
+    fila?: FilaDaAcao,
+  ): Promise<ResultadoPreparo>;
+  prepararAprovacao(
+    vez: VezDono,
+    e: EntradaAprovacao,
+    fila?: FilaDaAcao,
+  ): Promise<ResultadoPreparo>;
+  prepararRecusa(vez: VezDono, e: EntradaRecusa, fila?: FilaDaAcao): Promise<ResultadoPreparo>;
+  prepararLiberacao(
+    vez: VezDono,
+    e: EntradaLiberacao,
+    fila?: FilaDaAcao,
+  ): Promise<ResultadoPreparo>;
+  prepararMudanca(vez: VezDono, e: EntradaMudanca, fila?: FilaDaAcao): Promise<ResultadoPreparo>;
+  // Configuração (só leitura; a fatia 2.1c-1 PR C usa)
+  /** Serviços (ativos e desativados), profissionais ativos, horários, regras, texto e endereço. */
+  lerConfiguracao(ctx: ContextoDono): Promise<ResultadoConfiguracao>;
+  /** Os atendimentos confirmados e futuros que caem nestes dias da semana (sem nome de cliente). */
+  atendimentosFuturosNosDias(
+    ctx: ContextoDono,
+    dias: readonly DiaSemana[],
+  ): Promise<ResultadoAtendimentosNaSemana>;
   // A ação da conversa (o laço do dono, PR B, decide o "sim" com isto)
   /** A ação `aberta` ou `executando` da conversa, ou `null`. */
   acaoDaConversa(ctx: ContextoDono): Promise<AcaoDaConversa | null>;
@@ -1095,21 +1194,26 @@ export function criarModoDonoAcoes({ comEmpresa, cofre }: OpcoesModoDonoAcoes): 
     }
     let servico: { codigo: string; nome: string; id: string } | null = null;
     if (s !== null) {
-      const nome = await naEmpresa(
+      // Serviço desativado tem código (ver_configuracao): responde "servico_inativo" (D41), não
+      // "liste de novo", que faria o modelo repetir sem fim.
+      const achado = await naEmpresa(
         ctx,
         async (tx) => {
-          const { rows } = await tx.query<{ nome: string }>(
-            "SELECT nome FROM public.servicos WHERE empresa_id = $1 AND id = $2 AND ativo",
+          const { rows } = await tx.query<{ nome: string; ativo: boolean }>(
+            "SELECT nome, ativo FROM public.servicos WHERE empresa_id = $1 AND id = $2",
             [ctx.empresaId, s.alvoId],
           );
-          return rows[0]?.nome ?? null;
+          return rows[0] ?? null;
         },
         false,
       );
-      if (nome === null) {
+      if (achado === null) {
         return { ok: false, motivo: "alvo_nao_encontrado" };
       }
-      servico = { codigo: lerCodigo(servicoCodigo) ?? "", nome, id: s.alvoId };
+      if (!achado.ativo) {
+        return { ok: false, motivo: "servico_inativo" };
+      }
+      servico = { codigo: lerCodigo(servicoCodigo) ?? "", nome: achado.nome, id: s.alvoId };
     }
     const porProfissional: Array<{ id: string; nome: string; rotulos: string[] }> = [];
     for (const x of alvos) {
@@ -1417,9 +1521,23 @@ export function criarModoDonoAcoes({ comEmpresa, cofre }: OpcoesModoDonoAcoes): 
     tipo: TipoAcao,
     dados: DadosDaAcao,
     resumoSemFecho: string,
+    fila?: FilaDaAcao,
   ): Promise<ResultadoPreparo> {
     const resumo = `${resumoSemFecho} ${FECHO_DO_RESUMO}`;
-    const json = JSON.stringify(dados);
+    // D74: a fila vai na chave `fila` dos dados (cifrados, imutáveis). Sem pedido na fila e sem ser
+    // uma ação da fila, a chave não entra: o JSON fica como era antes da fatia.
+    let filaValida: FilaDaAcao | null = null;
+    if (fila !== undefined) {
+      filaValida = lerFila(fila);
+      if (filaValida === null) {
+        return { ok: false, motivo: "dado_invalido" };
+      }
+    }
+    const json = JSON.stringify(
+      filaValida !== null && (filaValida.pedidos.length > 0 || filaValida.daFila)
+        ? { ...dados, fila: filaValida }
+        : dados,
+    );
     if (
       [...resumo].length > RESUMO_ACAO_MAX ||
       Buffer.byteLength(resumo, "utf8") > RESUMO_ACAO_MAX_BYTES ||
@@ -1528,7 +1646,11 @@ export function criarModoDonoAcoes({ comEmpresa, cofre }: OpcoesModoDonoAcoes): 
       : { ok: false, motivo: "profissional_inativo" };
   }
 
-  async function prepararBloqueio(ctx: VezDono, e: EntradaBloqueio): Promise<ResultadoPreparo> {
+  async function prepararBloqueio(
+    ctx: VezDono,
+    e: EntradaBloqueio,
+    fila?: FilaDaAcao,
+  ): Promise<ResultadoPreparo> {
     const dia = lerDia(e.dia);
     const titulo = lerTextoOpcional(e.titulo, TITULO_BLOQUEIO_MAX);
     if (dia === null || !ehHoraLocal(e.inicio) || !ehHoraLocal(e.fim) || titulo === undefined) {
@@ -1565,12 +1687,14 @@ export function criarModoDonoAcoes({ comEmpresa, cofre }: OpcoesModoDonoAcoes): 
         rotulo: `${p.nome}, ${quando}`,
       },
       `Bloquear a agenda de ${p.nome}: ${quando}. Título: ${tituloFinal}.`,
+      fila,
     );
   }
 
   async function prepararDesbloqueio(
     ctx: VezDono,
     e: EntradaDesbloqueio,
+    fila?: FilaDaAcao,
   ): Promise<ResultadoPreparo> {
     const r = await resolverCodigo(ctx, e.bloqueio, "bloqueio");
     if (!r.ok) {
@@ -1596,10 +1720,15 @@ export function criarModoDonoAcoes({ comEmpresa, cofre }: OpcoesModoDonoAcoes): 
       "desbloquear",
       { tipo: "desbloquear", bloqueioId: b.id, rotulo: `${b.profissional_nome}, ${quando}` },
       `Desbloquear a agenda de ${b.profissional_nome}: ${quando} (${b.titulo}).`,
+      fila,
     );
   }
 
-  async function prepararMarcacao(ctx: VezDono, e: EntradaMarcacao): Promise<ResultadoPreparo> {
+  async function prepararMarcacao(
+    ctx: VezDono,
+    e: EntradaMarcacao,
+    fila?: FilaDaAcao,
+  ): Promise<ResultadoPreparo> {
     const dia = lerDia(e.dia);
     const nome = lerTextoObrigatorio(e.clienteNome, CLIENTE_NOME_MAX);
     if (dia === null || !ehHoraLocal(e.hora) || nome === null) {
@@ -1663,6 +1792,7 @@ export function criarModoDonoAcoes({ comEmpresa, cofre }: OpcoesModoDonoAcoes): 
         rotulo: `${nome}, ${servico.nome} com ${p.nome}, ${quando}`,
       },
       `Marcar ${nome}: ${servico.nome} com ${p.nome}, ${quando} (${formatarReais(servico.preco_centavos)}).`,
+      fila,
     );
   }
 
@@ -1697,7 +1827,11 @@ export function criarModoDonoAcoes({ comEmpresa, cofre }: OpcoesModoDonoAcoes): 
     return { ok: true, l: a.l, cliente: a.cliente };
   }
 
-  async function prepararRemarcacao(ctx: VezDono, e: EntradaRemarcacao): Promise<ResultadoPreparo> {
+  async function prepararRemarcacao(
+    ctx: VezDono,
+    e: EntradaRemarcacao,
+    fila?: FilaDaAcao,
+  ): Promise<ResultadoPreparo> {
     const dia = lerDia(e.dia);
     if (dia === null || !ehHoraLocal(e.hora)) {
       return { ok: false, motivo: "dado_invalido" };
@@ -1739,12 +1873,14 @@ export function criarModoDonoAcoes({ comEmpresa, cofre }: OpcoesModoDonoAcoes): 
         rotulo: `${a.cliente}, ${a.l.servico_nome}, ${para}${com}`,
       },
       `Remarcar ${a.cliente} (${a.l.servico_nome}): de ${de} para ${para}${com}.`,
+      fila,
     );
   }
 
   async function prepararCancelamento(
     ctx: VezDono,
     e: EntradaCancelamento,
+    fila?: FilaDaAcao,
   ): Promise<ResultadoPreparo> {
     const motivo = lerTextoOpcional(e.motivo, MOTIVO_CANCELAMENTO_MAX);
     if (motivo === undefined) {
@@ -1767,6 +1903,7 @@ export function criarModoDonoAcoes({ comEmpresa, cofre }: OpcoesModoDonoAcoes): 
       `Cancelar o atendimento de ${a.cliente} (${a.l.servico_nome}), ${quando}.${
         motivo === null ? "" : ` Motivo: ${motivo}.`
       }`,
+      fila,
     );
   }
 
@@ -1786,7 +1923,11 @@ export function criarModoDonoAcoes({ comEmpresa, cofre }: OpcoesModoDonoAcoes): 
     return { ok: true, o } as const;
   }
 
-  async function prepararAprovacao(ctx: VezDono, e: EntradaAprovacao): Promise<ResultadoPreparo> {
+  async function prepararAprovacao(
+    ctx: VezDono,
+    e: EntradaAprovacao,
+    fila?: FilaDaAcao,
+  ): Promise<ResultadoPreparo> {
     const valor = lerValorCentavos(e.valorCentavos);
     if (valor === null || valor < 1 || valor > VALOR_ORCAMENTO_MAX_CENTAVOS) {
       return { ok: false, motivo: "valor_invalido" };
@@ -1833,10 +1974,15 @@ export function criarModoDonoAcoes({ comEmpresa, cofre }: OpcoesModoDonoAcoes): 
         rotulo: `${servico ?? "pedido especial"} por ${formatarReais(valor)}, válido até ${ate}`,
       },
       `Aprovar o orçamento de ${servico ?? "pedido especial"} por ${formatarReais(valor)}, válido até ${ate}. Se a conversa do cliente ainda estiver aberta, ele vai receber: "${aoCliente}"`,
+      fila,
     );
   }
 
-  async function prepararRecusa(ctx: VezDono, e: EntradaRecusa): Promise<ResultadoPreparo> {
+  async function prepararRecusa(
+    ctx: VezDono,
+    e: EntradaRecusa,
+    fila?: FilaDaAcao,
+  ): Promise<ResultadoPreparo> {
     const motivo = lerTextoOpcional(e.motivo, MOTIVO_CANCELAMENTO_MAX);
     if (motivo === undefined) {
       return { ok: false, motivo: "dado_invalido" };
@@ -1852,10 +1998,15 @@ export function criarModoDonoAcoes({ comEmpresa, cofre }: OpcoesModoDonoAcoes): 
       "recusar_orcamento",
       { tipo: "recusar_orcamento", orcamentoId: alvo.o.id, motivo, rotulo: servico },
       `Não orçar: ${servico}. Se a conversa do cliente ainda estiver aberta, ele vai receber: "${textoNaoOrcar(tom)}"`,
+      fila,
     );
   }
 
-  async function prepararLiberacao(ctx: VezDono, e: EntradaLiberacao): Promise<ResultadoPreparo> {
+  async function prepararLiberacao(
+    ctx: VezDono,
+    e: EntradaLiberacao,
+    fila?: FilaDaAcao,
+  ): Promise<ResultadoPreparo> {
     const r = await resolverCodigo(ctx, e.conversa, "conversa");
     if (!r.ok) {
       return r;
@@ -1883,6 +2034,7 @@ export function criarModoDonoAcoes({ comEmpresa, cofre }: OpcoesModoDonoAcoes): 
       "liberar_conversa",
       { tipo: "liberar_conversa", conversaId: r.alvoId, rotulo: `motivo: ${motivo}` },
       `Liberar a conversa com o cliente (motivo: ${motivo}). A secretária volta a atender.`,
+      fila,
     );
   }
 
@@ -1910,9 +2062,10 @@ export function criarModoDonoAcoes({ comEmpresa, cofre }: OpcoesModoDonoAcoes): 
           expira_em: Date;
           venceu: boolean;
           resumo: Buffer;
+          dados: Buffer;
         }>(
           `SELECT a.id, a.tipo, a.estado, a.seq_resumo, a.criada_em, a.expira_em,
-                  (a.expira_em <= clock_timestamp()) AS venceu, a.resumo
+                  (a.expira_em <= clock_timestamp()) AS venceu, a.resumo, a.dados
              FROM public.acoes_dono a
             WHERE a.empresa_id = $1 AND a.conversa_dono_id = $2 AND a.conta_id = $3
               AND a.estado IN ('aberta', 'executando')
@@ -1935,7 +2088,26 @@ export function criarModoDonoAcoes({ comEmpresa, cofre }: OpcoesModoDonoAcoes): 
       expiraEm: l.expira_em,
       venceu: l.venceu,
       resumo: resumoLegivel(cifrador, l.resumo),
+      fila: filaLegivel(cifrador, l.dados),
     };
+  }
+
+  /**
+   * A fila da ação (D74). `FILA_VAZIA` quando a chave `fila` não existe, os dados não decifram, não
+   * são JSON ou a fila não tem a forma certa. Nunca lança por dado ilegível.
+   */
+  function filaLegivel(cifrador: CifradorEmpresa, valor: Buffer): FilaDaAcao {
+    const json = decifrarOu(cifrador, "acoes_dono.dados", valor, "");
+    let bruto: unknown;
+    try {
+      bruto = JSON.parse(json);
+    } catch {
+      return FILA_VAZIA;
+    }
+    if (typeof bruto !== "object" || bruto === null || Array.isArray(bruto)) {
+      return FILA_VAZIA;
+    }
+    return lerFila((bruto as Record<string, unknown>).fila) ?? FILA_VAZIA;
   }
 
   /** O resumo decifrado, ou `null` se não decifra (nunca lança, nunca leva texto de erro). */
@@ -2114,7 +2286,11 @@ export function criarModoDonoAcoes({ comEmpresa, cofre }: OpcoesModoDonoAcoes): 
   }
 
   /** Prepara uma mudança de configuração: a ação e o resumo, sem gravar nada (3.6). */
-  async function prepararMudanca(ctx: VezDono, e: EntradaMudanca): Promise<ResultadoPreparo> {
+  async function prepararMudanca(
+    ctx: VezDono,
+    e: EntradaMudanca,
+    fila?: FilaDaAcao,
+  ): Promise<ResultadoPreparo> {
     const itens = lerItens(e.itens);
     const rotulo = lerTextoObrigatorio(e.rotulo, 200);
     // O tamanho do resumo (pontos de código e bytes, com o fecho) é conferido em `guardarAcao`.
@@ -2128,7 +2304,147 @@ export function criarModoDonoAcoes({ comEmpresa, cofre }: OpcoesModoDonoAcoes): 
     ) {
       return { ok: false, motivo: "dado_invalido" };
     }
-    return guardarAcao(ctx, e.tipo, { tipo: e.tipo, itens, rotulo }, resumo);
+    return guardarAcao(ctx, e.tipo, { tipo: e.tipo, itens, rotulo }, resumo, fila);
+  }
+
+  /** A configuração da conversa do dono. Só lê: não abre transação de escrita, não trava nada. */
+  async function lerConfiguracao(ctx: ContextoDono): Promise<ResultadoConfiguracao> {
+    if (!(await contextoValido(ctx))) {
+      return { ok: false, motivo: "contexto_invalido" };
+    }
+    const servicos = await naEmpresa(
+      ctx,
+      async (tx) => {
+        const { rows } = await tx.query<{
+          id: string;
+          nome: string;
+          duracao_min: number;
+          preco_centavos: number;
+          tipo_preco: TipoPreco;
+          ativo: boolean;
+          desconto_maximo_pct: number | null;
+        }>(
+          `SELECT id, nome, duracao_min, preco_centavos, tipo_preco, ativo, desconto_maximo_pct
+             FROM public.servicos WHERE empresa_id = $1 ORDER BY lower(nome), id`,
+          [ctx.empresaId],
+        );
+        return rows;
+      },
+      false,
+    );
+    const profissionais = (await listarProfissionais(ctx.empresaId)).filter((p) => p.ativo);
+    const cs = await registrarCodigos(
+      ctx,
+      "servico",
+      servicos.map((s) => s.id),
+    );
+    if (!cs.ok) {
+      return cs;
+    }
+    const cp = await registrarCodigos(
+      ctx,
+      "profissional",
+      profissionais.map((p) => p.id),
+    );
+    if (!cp.ok) {
+      return cp;
+    }
+    const semana = await lerHorarios(ctx.empresaId);
+    const empresa = await lerEmpresa(ctx.empresaId);
+    const regras = await orcamentos.lerRegras(ctx.empresaId);
+    const atendimento = await configSecretaria.lerConfigSecretaria(ctx.empresaId);
+    const porDia = (dia: DiaSemana): readonly Intervalo[] =>
+      [...(semana[dia] ?? [])].sort((a, b) =>
+        a.inicio < b.inicio ? -1 : a.inicio > b.inicio ? 1 : 0,
+      );
+    return {
+      ok: true,
+      configuracao: {
+        servicos: servicos.map((s) => ({
+          id: s.id,
+          codigo: cs.codigos.get(s.id) ?? "",
+          nome: s.nome,
+          duracaoMin: s.duracao_min,
+          precoCentavos: s.preco_centavos,
+          tipoPreco: s.tipo_preco,
+          ativo: s.ativo,
+          descontoMaximoPct: s.desconto_maximo_pct,
+        })),
+        profissionais: profissionais.map((p) => ({
+          id: p.id,
+          codigo: cp.codigos.get(p.id) ?? "",
+          nome: p.nome,
+        })),
+        semana: {
+          0: porDia(0),
+          1: porDia(1),
+          2: porDia(2),
+          3: porDia(3),
+          4: porDia(4),
+          5: porDia(5),
+          6: porDia(6),
+        },
+        regras: {
+          descontoMaximoPct: regras.descontoMaximoPct,
+          limiteDonoCentavos: regras.limiteDonoCentavos,
+        },
+        atendimento: {
+          nomeAtendente: atendimento.nomeAtendente,
+          tom: atendimento.tom,
+          informarPrecos: atendimento.informarPrecos,
+          informacoesNegocio: atendimento.informacoesNegocio,
+        },
+        endereco: empresa?.endereco ?? null,
+      },
+    };
+  }
+
+  /** Os atendimentos confirmados e futuros nesses dias da semana, no dia local do início. */
+  async function atendimentosFuturosNosDias(
+    ctx: ContextoDono,
+    dias: readonly DiaSemana[],
+  ): Promise<ResultadoAtendimentosNaSemana> {
+    if (dias.length === 0) {
+      return { ok: true, atendimentos: [] };
+    }
+    if (!(await contextoValido(ctx))) {
+      return { ok: false, motivo: "contexto_invalido" };
+    }
+    const linhas = await naEmpresa(
+      ctx,
+      async (tx) => {
+        const { rows } = await tx.query<{
+          dia: number;
+          inicio: string;
+          fim: string;
+          mesmo_dia: boolean;
+        }>(
+          `SELECT extract(dow FROM lower(a.periodo) AT TIME ZONE e.fuso_horario)::int AS dia,
+                  to_char(lower(a.periodo) AT TIME ZONE e.fuso_horario, 'HH24:MI') AS inicio,
+                  to_char(upper(a.periodo) AT TIME ZONE e.fuso_horario, 'HH24:MI') AS fim,
+                  ((lower(a.periodo) AT TIME ZONE e.fuso_horario)::date
+                    = (upper(a.periodo) AT TIME ZONE e.fuso_horario)::date) AS mesmo_dia
+             FROM public.agendamentos a
+             JOIN public.empresas e ON e.id = a.empresa_id
+            WHERE a.empresa_id = $1 AND a.status = 'confirmado'
+              AND lower(a.periodo) > clock_timestamp()
+              AND extract(dow FROM lower(a.periodo) AT TIME ZONE e.fuso_horario)::int = ANY($2::int[])
+            ORDER BY lower(a.periodo), a.id`,
+          [ctx.empresaId, dias],
+        );
+        return rows;
+      },
+      false,
+    );
+    return {
+      ok: true,
+      atendimentos: linhas.map((l) => ({
+        dia: l.dia as DiaSemana,
+        inicio: l.inicio,
+        fim: l.fim,
+        mesmoDia: l.mesmo_dia,
+      })),
+    };
   }
 
   /**
@@ -2423,6 +2739,8 @@ export function criarModoDonoAcoes({ comEmpresa, cofre }: OpcoesModoDonoAcoes): 
     prepararRecusa,
     prepararLiberacao,
     prepararMudanca,
+    lerConfiguracao,
+    atendimentosFuturosNosDias,
     acaoDaConversa,
     descartarAcao,
     vencerAcao,
@@ -2457,24 +2775,30 @@ export const verServicosEEquipe: ModoDonoAcoes["verServicosEEquipe"] = (ctx) =>
 export const verPendencias: ModoDonoAcoes["verPendencias"] = (ctx) => padrao().verPendencias(ctx);
 export const resumoDoDia: ModoDonoAcoes["resumoDoDia"] = (ctx, dia) =>
   padrao().resumoDoDia(ctx, dia);
-export const prepararBloqueio: ModoDonoAcoes["prepararBloqueio"] = (ctx, e) =>
-  padrao().prepararBloqueio(ctx, e);
-export const prepararDesbloqueio: ModoDonoAcoes["prepararDesbloqueio"] = (ctx, e) =>
-  padrao().prepararDesbloqueio(ctx, e);
-export const prepararMarcacao: ModoDonoAcoes["prepararMarcacao"] = (ctx, e) =>
-  padrao().prepararMarcacao(ctx, e);
-export const prepararRemarcacao: ModoDonoAcoes["prepararRemarcacao"] = (ctx, e) =>
-  padrao().prepararRemarcacao(ctx, e);
-export const prepararCancelamento: ModoDonoAcoes["prepararCancelamento"] = (ctx, e) =>
-  padrao().prepararCancelamento(ctx, e);
-export const prepararAprovacao: ModoDonoAcoes["prepararAprovacao"] = (ctx, e) =>
-  padrao().prepararAprovacao(ctx, e);
-export const prepararRecusa: ModoDonoAcoes["prepararRecusa"] = (ctx, e) =>
-  padrao().prepararRecusa(ctx, e);
-export const prepararLiberacao: ModoDonoAcoes["prepararLiberacao"] = (ctx, e) =>
-  padrao().prepararLiberacao(ctx, e);
-export const prepararMudanca: ModoDonoAcoes["prepararMudanca"] = (ctx, e) =>
-  padrao().prepararMudanca(ctx, e);
+export const prepararBloqueio: ModoDonoAcoes["prepararBloqueio"] = (ctx, e, fila) =>
+  padrao().prepararBloqueio(ctx, e, fila);
+export const prepararDesbloqueio: ModoDonoAcoes["prepararDesbloqueio"] = (ctx, e, fila) =>
+  padrao().prepararDesbloqueio(ctx, e, fila);
+export const prepararMarcacao: ModoDonoAcoes["prepararMarcacao"] = (ctx, e, fila) =>
+  padrao().prepararMarcacao(ctx, e, fila);
+export const prepararRemarcacao: ModoDonoAcoes["prepararRemarcacao"] = (ctx, e, fila) =>
+  padrao().prepararRemarcacao(ctx, e, fila);
+export const prepararCancelamento: ModoDonoAcoes["prepararCancelamento"] = (ctx, e, fila) =>
+  padrao().prepararCancelamento(ctx, e, fila);
+export const prepararAprovacao: ModoDonoAcoes["prepararAprovacao"] = (ctx, e, fila) =>
+  padrao().prepararAprovacao(ctx, e, fila);
+export const prepararRecusa: ModoDonoAcoes["prepararRecusa"] = (ctx, e, fila) =>
+  padrao().prepararRecusa(ctx, e, fila);
+export const prepararLiberacao: ModoDonoAcoes["prepararLiberacao"] = (ctx, e, fila) =>
+  padrao().prepararLiberacao(ctx, e, fila);
+export const prepararMudanca: ModoDonoAcoes["prepararMudanca"] = (ctx, e, fila) =>
+  padrao().prepararMudanca(ctx, e, fila);
+export const lerConfiguracao: ModoDonoAcoes["lerConfiguracao"] = (ctx) =>
+  padrao().lerConfiguracao(ctx);
+export const atendimentosFuturosNosDias: ModoDonoAcoes["atendimentosFuturosNosDias"] = (
+  ctx,
+  dias,
+) => padrao().atendimentosFuturosNosDias(ctx, dias);
 export const acaoDaConversa: ModoDonoAcoes["acaoDaConversa"] = (ctx) =>
   padrao().acaoDaConversa(ctx);
 export const descartarAcao: ModoDonoAcoes["descartarAcao"] = (ctx, id) =>

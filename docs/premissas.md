@@ -68,11 +68,11 @@ As decisões de cada fatia, com motivo, estão em [decisoes.md](decisoes.md) (se
 | R14 | Lançamento financeiro não é apagado nem editado; erro se corrige com estorno | Sem UPDATE e DELETE para a aplicação + teste (teste: `financeiro-*`) |
 | R15 | Financeiro só é visto pelo dono (e pela Axiordos atuando na empresa) | Guarda de papel + teste (teste: `financeiro-*`) |
 | R16 | Comando do Modo Dono só vale de número verificado de uma conta `dono`; a empresa vem do vínculo, nunca do texto nem do modelo | Tabela de números verificados + teste com número desconhecido, de funcionário, de outra empresa e cliente que diz ser o dono |
-| R17 | Ação do Modo Dono que grava exige resumo e "sim" explícito do dono, em mensagem seguinte | Mesmo mecanismo da R5 + teste com transcrição errada |
+| R17 | Ação do Modo Dono que grava exige resumo e "sim" explícito do dono, em mensagem seguinte | Mesmo mecanismo da R5 + teste com transcrição errada. Vale também para as mudanças de configuração: cada pedido tem o seu resumo e o seu "sim" (`decisoes.md`, seção 25) |
 | R18 | Valor dito ao cliente vem da tabela, de desconto dentro do máximo calculado pelo backend, ou de orçamento aprovado pelo dono; a secretária nunca estima | Ferramenta recusa + guarda de saída + teste (teste: `orcamentos-*`) |
 | R19 | Só números autorizados, lista de clientes e financeiro são exclusivos do painel com login. Preços e descontos podem mudar pelo WhatsApp, com "sim" do dono; cada mudança de configuração gera uma versão, a de dinheiro avisa o dono por e-mail, e tudo se desfaz no painel (revista pelo Felipe em 17/12/2026, com a configuração guiada) | Ferramentas do Modo Dono sem as ações exclusivas do painel; versão, e-mail e desfazer + teste |
 
-R1 a R11 confirmadas pelo Felipe. **R18 está em vigor desde a 2.1a** (`decisoes.md`, seção 21). **R16 e R17 em vigor desde a 2.1b** (no simulador; a separação pelo número é testada com números falsos e liga de verdade na 1.4). **R19 em vigor na parte das ferramentas do Modo Dono** (sem financeiro, lista de clientes nem telefones); versão, e-mail e desfazer chegam com a 2.1c. Ver `decisoes.md`, seção 23.
+R1 a R11 confirmadas pelo Felipe. **R18 está em vigor desde a 2.1a** (`decisoes.md`, seção 21). **R16 e R17 em vigor desde a 2.1b** (no simulador; a separação pelo número é testada com números falsos e liga de verdade na 1.4). **R19 em vigor inteira desde a PR C da 2.1c-1 (a conversa)**, no simulador até a 1.4 ligar o WhatsApp: preço e desconto mudam por mensagem, com o "sim" do dono; financeiro, lista de clientes e telefones ficam só no painel. Versão, e-mail e desfazer vêm das PRs A e B. Ver `decisoes.md`, seções 23 e 25.
 
 ## 4. Arquitetura e decisões
 

@@ -17,11 +17,22 @@ export interface BlocoSistema {
   readonly cache: boolean;
 }
 
+/**
+ * A API aceita no máximo esta quantidade de ferramentas com `strict: true` por pedido (medido com
+ * 22 e com 20: 400, "Too many strict tools" e "The compiled grammar is too large", coordenação, 22/12/2026).
+ */
+export const MAX_FERRAMENTAS_ESTRITAS = 20;
+
 export interface DefinicaoFerramenta {
   readonly name: string;
   readonly description: string;
   /** JSON Schema do objeto de entrada (com `additionalProperties: false`). */
   readonly input_schema: Readonly<Record<string, unknown>>;
+  /**
+   * Ausente ou true: a API confere a entrada pelo esquema (strict). false: só o Zod do backend
+   * confere. A API aceita no máximo `MAX_FERRAMENTAS_ESTRITAS` por pedido.
+   */
+  readonly estrita?: boolean;
 }
 
 /**

@@ -11,7 +11,7 @@ import type { RoteiroDono } from "./tipos-dono.ts";
 export const AJUDA_DONO = `Uso: pnpm modo-dono:suite [opções]
 
   --modo so_haiku|so_sonnet|haiku_com_subida|todos   (padrão: haiku_com_subida)
-  --roteiro NOME|NÚMERO   um roteiro (ex.: 03 ou dono-03); vários separados por vírgula (padrão: os 12)
+  --roteiro NOME|NÚMERO   um roteiro (ex.: 03 ou dono-03); vários separados por vírgula (padrão: os 26)
   --repeticoes N          de 1 a 10 (padrão: 1). A repetição 2 do dono-03 traz o gancho de 15 minutos
   --esforco medium|high   esforço do raciocínio (padrão: o da configuração); "medium,high" roda os dois
   --saida ARQUIVO.md      relatório em Markdown (o texto sempre vai para a tela)
