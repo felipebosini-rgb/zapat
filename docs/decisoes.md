@@ -6,6 +6,12 @@ As seções mantêm a numeração que tinham dentro do `premissas.md` até 21/12
 
 Daqui em diante, cada decisão nova registra: a decisão, as alternativas descartadas, quem decidiu e a data.
 
+## Equipe de programação (22/12/2026)
+
+| Tema | Decisão | Motivo |
+| --- | --- | --- |
+| Equipe igual em todos os projetos | O Opus alto revisa também o plano, antes de ele ir ao Felipe; testes e documentação são do Haiku alto. O resto do fluxo de 21/12 continua. Descartados: Fable revisando dinheiro, Sonnet testando e documentando. Quem decidiu: Felipe | Uma regra só para todos os projetos |
+
 ## 9. Decisões do briefing
 
 Todas as perguntas do briefing foram respondidas pelo Felipe.
