@@ -2,7 +2,12 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { contarMarcacoesDoLinkHoje } from "../../db/link-resumo.ts";
 import { ErroSemPermissao, type LinkDaEmpresa } from "../../db/plataforma.ts";
 import { avisoOk, botao, caixaSimples, formulario } from "../formularios.ts";
-import { empresaDaConfiguracao, exigirConfigurador, sessaoDaRequisicao } from "../guardas.ts";
+import {
+  empresaDaConfiguracao,
+  exigirConfigurador,
+  sessaoDaRequisicao,
+  temaDaRequisicao,
+} from "../guardas.ts";
 import { type HtmlSeguro, html } from "../html.ts";
 import { paginaErro, renderizarPagina } from "../layout.ts";
 import { navegacaoDoPainel } from "../navegacao.ts";
@@ -65,6 +70,7 @@ export function registrarLinkPainel(app: FastifyInstance): void {
     const csrf = csrfParaFormulario(req, reply, config);
     return reply.type("text/html; charset=utf-8").send(
       renderizarPagina({
+        tema: temaDaRequisicao(req),
         titulo: p.titulo,
         sobretitulo: "Configuração",
         area: sessao.papel === "admin_axiordos" ? "Administração" : "Painel",

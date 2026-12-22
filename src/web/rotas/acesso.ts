@@ -1,5 +1,6 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
+import { TEMA_PADRAO } from "../../dominio/aparencia.ts";
 import { normalizarEmail, parseEmail } from "../../dominio/email.ts";
 import type { Papel } from "../../dominio/papel.ts";
 import { senhaParaConferir, validarSenha } from "../../dominio/senha.ts";
@@ -62,7 +63,7 @@ ${campoTexto({ nome: "senha", rotulo: "Senha", tipo: "password", autocomplete: "
 ${botao("Entrar")}`,
   })}
 <p class="pn-links"><a href="/esqueci-senha">Esqueci minha senha</a></p></div>`;
-  return renderizarPagina({ titulo: "Entrar", sobretitulo: "Painel", conteudo });
+  return renderizarPagina({ tema: TEMA_PADRAO, titulo: "Entrar", sobretitulo: "Painel", conteudo });
 }
 
 function paginaEsqueci(csrf: string) {
@@ -75,11 +76,17 @@ ${botao("Enviar link")}`,
     },
   )}
 <p class="pn-links"><a href="/entrar">Voltar para entrar</a></p></div>`;
-  return renderizarPagina({ titulo: "Esqueci minha senha", sobretitulo: "Painel", conteudo });
+  return renderizarPagina({
+    tema: TEMA_PADRAO,
+    titulo: "Esqueci minha senha",
+    sobretitulo: "Painel",
+    conteudo,
+  });
 }
 
 function paginaLinkInvalido(mensagem: string) {
   return renderizarPagina({
+    tema: TEMA_PADRAO,
     titulo: "Link inválido",
     sobretitulo: "Nova senha",
     conteudo: html`<div class="ax-cartao">${avisoErro(mensagem)}<p class="pn-links"><a href="/esqueci-senha">Pedir um novo link</a></p></div>`,
@@ -102,7 +109,12 @@ ${campoTexto({ nome: "senha", rotulo: "Nova senha", tipo: "password", autocomple
 ${campoTexto({ nome: "confirmacao", rotulo: "Repita a nova senha", tipo: "password", autocomplete: "new-password", ...(op.erroConfirmacao ? { erro: op.erroConfirmacao } : {}) })}
 ${botao("Salvar nova senha")}`,
   })}</div>`;
-  return renderizarPagina({ titulo: "Nova senha", sobretitulo: "Painel", conteudo });
+  return renderizarPagina({
+    tema: TEMA_PADRAO,
+    titulo: "Nova senha",
+    sobretitulo: "Painel",
+    conteudo,
+  });
 }
 
 function enviarHtml(reply: FastifyReply, status: number, pagina: string): FastifyReply {
@@ -226,6 +238,7 @@ export function registrarAcesso(app: FastifyInstance): void {
         reply,
         400,
         renderizarPagina({
+          tema: TEMA_PADRAO,
           titulo: "Esqueci minha senha",
           sobretitulo: "Painel",
           conteudo: html`<div class="ax-cartao">${avisoErro("Informe o e-mail.")}${formulario({ acao: "/esqueci-senha", csrf, filhos: html`${campoTexto({ nome: "email", rotulo: "E-mail", tipo: "email", autocomplete: "email", foco: true })}${botao("Enviar link")}` })}</div>`,
@@ -241,6 +254,7 @@ export function registrarAcesso(app: FastifyInstance): void {
       reply,
       200,
       renderizarPagina({
+        tema: TEMA_PADRAO,
         titulo: "Verifique seu e-mail",
         sobretitulo: "Painel",
         conteudo: html`<div class="ax-cartao">${avisoOk(MENSAGEM_ESQUECI)}<p class="pn-links"><a href="/entrar">Voltar para entrar</a></p></div>`,
@@ -292,6 +306,7 @@ export function registrarAcesso(app: FastifyInstance): void {
       reply,
       200,
       renderizarPagina({
+        tema: TEMA_PADRAO,
         titulo: "Senha salva",
         sobretitulo: "Nova senha",
         conteudo: html`<div class="ax-cartao">${avisoOk("Pronto. A sua senha foi salva.")}<p class="pn-links"><a href="/entrar">Entrar com a nova senha</a></p></div>`,

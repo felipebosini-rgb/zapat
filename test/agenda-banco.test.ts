@@ -137,7 +137,9 @@ describe("catálogo da agenda", () => {
     expect(await colunas("public.agendamentos")).toEqual(["motivo_cancelamento", "status"]);
     expect(await colunas("public.empresas")).toEqual([
       "antecedencia_min",
+      "cor_principal",
       "endereco",
+      "estilo",
       "fuso_horario",
       "id",
       "nome",

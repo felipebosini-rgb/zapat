@@ -1,4 +1,5 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import { temaDaEmpresa } from "../../db/aparencia.ts";
 import {
   cancelarPeloLink,
   type GestaoDoAgendamento,
@@ -20,6 +21,7 @@ import {
   LIMITE_FUTUROS_LINK_POR_TELEFONE,
   lerTextoObrigatorio,
 } from "../../dominio/agenda.ts";
+import type { Tema } from "../../dominio/aparencia.ts";
 import { formatarReais } from "../../dominio/dinheiro.ts";
 import type { EmpresaId } from "../../dominio/empresa-id.ts";
 import { normalizarTelefone } from "../../dominio/telefone.ts";
@@ -138,8 +140,8 @@ function muitosPedidos(reply: FastifyReply, esperarSegundos: number): FastifyRep
     .send(paginaErro(429, "Muitos pedidos", "Aguarde alguns minutos e tente de novo."));
 }
 
-function paginaDoNegocio(nome: string, sobre: string, conteudo: HtmlSeguro): string {
-  return renderizarPaginaPublica({ negocio: nome, sobre, conteudo });
+function paginaDoNegocio(nome: string, tema: Tema, sobre: string, conteudo: HtmlSeguro): string {
+  return renderizarPaginaPublica({ negocio: nome, sobre, conteudo, tema });
 }
 
 /** Endereço da grade pública (com o que já foi escolhido e validado). */
@@ -297,10 +299,12 @@ export function registrarLinkMarcacao(
   async function comNegocio(
     reply: FastifyReply,
     link: Link,
-    fn: (negocio: string) => FastifyReply | Promise<FastifyReply>,
+    fn: (negocio: string, tema: Tema) => FastifyReply | Promise<FastifyReply>,
   ): Promise<FastifyReply> {
     const negocio = await nomeDaEmpresa(link.empresaId);
-    return negocio === null ? naoEncontrada(reply) : fn(negocio);
+    return negocio === null
+      ? naoEncontrada(reply)
+      : fn(negocio, await temaDaEmpresa(link.empresaId));
   }
 
   // -------------------------------------------------------------------------------------------
@@ -311,6 +315,7 @@ export function registrarLinkMarcacao(
   function recusaNeutra(
     reply: FastifyReply,
     negocio: string,
+    tema: Tema,
     link: Link,
     e: Escolhido,
   ): FastifyReply {
@@ -319,6 +324,7 @@ export function registrarLinkMarcacao(
       409,
       paginaDoNegocio(
         negocio,
+        tema,
         "Agendamento",
         html`${avisoErro(NEUTRA_MARCAR)}
 <p class="pn-links"><a href="${urlDaGrade(link.codigo, comoEscolha(e))}">Escolher outro horário</a></p>`,
@@ -380,7 +386,7 @@ ${entrada({ nome: "whatsapp", rotulo: "Seu WhatsApp, com DDD", tipo: "tel", valo
   app.get(
     "/agendar/:codigo/marcar",
     rota({ marcacao: false }, async (req, reply, link) =>
-      comNegocio(reply, link, async (negocio) => {
+      comNegocio(reply, link, async (negocio, tema) => {
         const e = await lerEscolha(link, {
           servico: textoDaQuery(req.query, "servico"),
           profissional: textoDaQuery(req.query, "profissional"),
@@ -403,6 +409,7 @@ ${entrada({ nome: "whatsapp", rotulo: "Seu WhatsApp, com DDD", tipo: "tel", valo
             200,
             paginaDoNegocio(
               negocio,
+              tema,
               "Agendamento",
               html`<div class="ax-aviso erro" role="alert">${NEUTRA_REVISAO}</div>
 <p class="pn-links"><a href="${urlDaGrade(link.codigo, comoEscolha(e))}">Ver outros horários</a></p>`,
@@ -414,6 +421,7 @@ ${entrada({ nome: "whatsapp", rotulo: "Seu WhatsApp, com DDD", tipo: "tel", valo
           200,
           paginaDoNegocio(
             negocio,
+            tema,
             "Confirme seu agendamento",
             formularioDeMarcar({
               negocio,
@@ -441,7 +449,7 @@ ${entrada({ nome: "whatsapp", rotulo: "Seu WhatsApp, com DDD", tipo: "tel", valo
     "/agendar/:codigo/marcar",
     { config: { semTokenCsrf: true } },
     rota({ marcacao: true }, async (req, reply, link) =>
-      comNegocio(reply, link, async (negocio) => {
+      comNegocio(reply, link, async (negocio, tema) => {
         const corpo = req.body;
         const e = await lerEscolha(link, {
           servico: campo(corpo, "servico"),
@@ -450,11 +458,11 @@ ${entrada({ nome: "whatsapp", rotulo: "Seu WhatsApp, com DDD", tipo: "tel", valo
         });
         // Isca preenchida ou id que não vale: a recusa neutra, igual à de qualquer outro motivo.
         if (campo(corpo, "site") !== "" || e.servico === null || e.profissional === null) {
-          return recusaNeutra(reply, negocio, link, e);
+          return recusaNeutra(reply, negocio, tema, link, e);
         }
         const inicio = lerInicio(campo(corpo, "inicio"));
         if (inicio === null) {
-          return recusaNeutra(reply, negocio, link, e);
+          return recusaNeutra(reply, negocio, tema, link, e);
         }
 
         const nome = lerTextoObrigatorio(campo(corpo, "nome"), CLIENTE_NOME_MAX);
@@ -464,13 +472,14 @@ ${entrada({ nome: "whatsapp", rotulo: "Seu WhatsApp, com DDD", tipo: "tel", valo
           // Para qualquer outro, a recusa neutra: o 400 nunca revela mais do que a grade pública.
           const horario = await acharHorarioLivre(link, e, e.servico.id, inicio);
           if (horario === null || e.dia === null) {
-            return recusaNeutra(reply, negocio, link, e);
+            return recusaNeutra(reply, negocio, tema, link, e);
           }
           return pagina(
             reply,
             400,
             paginaDoNegocio(
               negocio,
+              tema,
               "Confirme seu agendamento",
               formularioDeMarcar({
                 negocio,
@@ -511,7 +520,7 @@ ${entrada({ nome: "whatsapp", rotulo: "Seu WhatsApp, com DDD", tipo: "tel", valo
           pedido,
         );
         if (!resultado.ok) {
-          return recusaNeutra(reply, negocio, link, e);
+          return recusaNeutra(reply, negocio, tema, link, e);
         }
         return reply.redirect(`${urlDaGestao(link.codigo, resultado.token)}?confirmado=1`, 303);
       }),
@@ -539,7 +548,7 @@ ${entrada({ nome: "whatsapp", rotulo: "Seu WhatsApp, com DDD", tipo: "tel", valo
       if (g === null) {
         return naoEncontrada(reply);
       }
-      return comNegocio(reply, link, (negocio) => {
+      return comNegocio(reply, link, (negocio, tema) => {
         const gestao = urlDaGestao(link.codigo, token);
         const enderecoCompleto = `${req.server.painel.config.painelUrlBase}${gestao}`;
         const consulta = req.query as Record<string, unknown> | null | undefined;
@@ -584,7 +593,7 @@ ${resumoDaGestao(g)}
             conteudo = html`<div class="ax-cartao"><p class="ax-intro">Este agendamento foi remarcado.</p><p class="ax-nota">Use o link novo que apareceu na remarcação, ou fale com o estabelecimento.</p></div>`;
             break;
         }
-        return pagina(reply, 200, paginaDoNegocio(negocio, "Seu agendamento", conteudo));
+        return pagina(reply, 200, paginaDoNegocio(negocio, tema, "Seu agendamento", conteudo));
       });
     }),
   );
@@ -605,12 +614,13 @@ ${resumoDaGestao(g)}
       if (g.estado !== "ativo") {
         return reply.redirect(gestao, 303);
       }
-      return comNegocio(reply, link, (negocio) =>
+      return comNegocio(reply, link, (negocio, tema) =>
         pagina(
           reply,
           200,
           paginaDoNegocio(
             negocio,
+            tema,
             "Cancelar agendamento",
             html`<div class="ax-cartao">
 <p class="ax-intro">Cancelar este agendamento?</p>
@@ -637,12 +647,13 @@ ${resumoDaGestao(g)}
       if (r === "ok") {
         return reply.redirect(gestao, 303);
       }
-      return comNegocio(reply, link, (negocio) =>
+      return comNegocio(reply, link, (negocio, tema) =>
         pagina(
           reply,
           409,
           paginaDoNegocio(
             negocio,
+            tema,
             "Cancelar agendamento",
             html`${avisoErro(
               r === "fora_do_prazo"
@@ -679,12 +690,18 @@ ${resumoDaGestao(g)}
   }
 
   /** Aviso comum: não dá para remarcar por aqui (serviço desativado ou com outra duração). */
-  function semRemarcacao(reply: FastifyReply, negocio: string, gestao: string): FastifyReply {
+  function semRemarcacao(
+    reply: FastifyReply,
+    negocio: string,
+    tema: Tema,
+    gestao: string,
+  ): FastifyReply {
     return pagina(
       reply,
       200,
       paginaDoNegocio(
         negocio,
+        tema,
         "Remarcar agendamento",
         html`<div class="ax-cartao"><p class="ax-intro">Não é possível remarcar por aqui.</p><p class="ax-nota">${FALE_COM_O_ESTABELECIMENTO}</p><p class="pn-links"><a href="${gestao}">Voltar</a></p></div>`,
       ),
@@ -713,7 +730,7 @@ ${resumoDaGestao(g)}
       if (g.estado !== "ativo") {
         return reply.redirect(gestao, 303);
       }
-      return comNegocio(reply, link, async (negocio) => {
+      return comNegocio(reply, link, async (negocio, tema) => {
         // O profissional começa no atual do agendamento; o cliente pode trocar.
         const pedido = textoDaQuery(req.query, "profissional");
         const e = await lerEscolha(link, {
@@ -722,7 +739,7 @@ ${resumoDaGestao(g)}
           dia: textoDaQuery(req.query, "dia"),
         });
         if (!remarcavel(e, g)) {
-          return semRemarcacao(reply, negocio, gestao);
+          return semRemarcacao(reply, negocio, tema, gestao);
         }
         const url = urlDaRemarcacao(link.codigo, token);
         const indiceDoDia = e.dia === null ? -1 : e.dias.indexOf(e.dia);
@@ -806,6 +823,7 @@ ${resumoDaGestao(g)}
           200,
           paginaDoNegocio(
             negocio,
+            tema,
             "Remarcar agendamento",
             html`<p class="pn-pub-aviso" role="note">Toque num horário livre para remarcar.</p>
 ${blocos}`,
@@ -827,14 +845,14 @@ ${blocos}`,
       if (g.estado !== "ativo") {
         return reply.redirect(gestao, 303);
       }
-      return comNegocio(reply, link, async (negocio) => {
+      return comNegocio(reply, link, async (negocio, tema) => {
         const e = await lerEscolha(link, {
           servico: g.servicoId,
           profissional: textoDaQuery(req.query, "profissional"),
           dia: textoDaQuery(req.query, "dia"),
         });
         if (!remarcavel(e, g)) {
-          return semRemarcacao(reply, negocio, gestao);
+          return semRemarcacao(reply, negocio, tema, gestao);
         }
         const voltar = urlDaRemarcacao(
           link.codigo,
@@ -855,6 +873,7 @@ ${blocos}`,
             200,
             paginaDoNegocio(
               negocio,
+              tema,
               "Remarcar agendamento",
               html`<div class="ax-aviso erro" role="alert">${NEUTRA_REVISAO}</div>
 <p class="pn-links"><a href="${voltar}">Ver outros horários</a></p>`,
@@ -866,6 +885,7 @@ ${blocos}`,
           200,
           paginaDoNegocio(
             negocio,
+            tema,
             "Confirme a remarcação",
             html`<p class="pn-pub-aviso" role="note">Confira e confirme a remarcação.</p>
 ${bloco(1, "De", resumoDaGestao(g))}
@@ -918,8 +938,9 @@ ${bloco(
         ...(e.profissional === null ? {} : { profissional: e.profissional.id }),
         ...(e.dia === null ? {} : { dia: e.dia }),
       });
-      const negocioOuNada = async (fn: (negocio: string) => FastifyReply): Promise<FastifyReply> =>
-        comNegocio(reply, link, fn);
+      const negocioOuNada = async (
+        fn: (negocio: string, tema: Tema) => FastifyReply,
+      ): Promise<FastifyReply> => comNegocio(reply, link, fn);
 
       const r =
         e.profissional === null || inicio === null
@@ -937,12 +958,13 @@ ${bloco(
       if (r.ok) {
         return reply.redirect(`${urlDaGestao(link.codigo, r.token)}?remarcado=1`, 303);
       }
-      return negocioOuNada((negocio) =>
+      return negocioOuNada((negocio, tema) =>
         pagina(
           reply,
           409,
           paginaDoNegocio(
             negocio,
+            tema,
             "Remarcar agendamento",
             r.motivo === "indisponivel"
               ? html`${avisoErro(NEUTRA_REMARCAR)}

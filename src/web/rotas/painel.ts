@@ -7,7 +7,7 @@ import { contarAvisos } from "../../db/secretaria-painel.ts";
 import type { EmpresaId } from "../../dominio/empresa-id.ts";
 import { botao, formulario } from "../formularios.ts";
 import { solicitanteDaRequisicao } from "../guarda-financeiro.ts";
-import { exigirSessao, sessaoDaRequisicao } from "../guardas.ts";
+import { exigirSessao, sessaoDaRequisicao, temaDaRequisicao } from "../guardas.ts";
 import { type HtmlSeguro, html } from "../html.ts";
 import { renderizarPagina } from "../layout.ts";
 import { navegacaoDoPainel } from "../navegacao.ts";
@@ -204,6 +204,7 @@ ${linksDeConfiguracao()}</div>`;
 
     return reply.type("text/html; charset=utf-8").send(
       renderizarPagina({
+        tema: temaDaRequisicao(req),
         titulo,
         sobretitulo: sessao.papel === "admin_axiordos" ? "Empresa em atuação" : "Painel",
         area: sessao.papel === "admin_axiordos" ? "Administração" : "Painel",

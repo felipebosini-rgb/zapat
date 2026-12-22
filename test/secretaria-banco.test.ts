@@ -313,7 +313,9 @@ describe("S1. catálogo: as 7 tabelas novas, privilégios, triggers, CHECK e fun
     );
     expect(alteraveis.rows.map((r) => r.coluna)).toEqual([
       "antecedencia_min",
+      "cor_principal",
       "endereco",
+      "estilo",
       "fuso_horario",
       "id",
       "nome",

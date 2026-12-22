@@ -85,6 +85,7 @@ Premissas, seção 13. Migrações `20261219000001_agenda_preparo` e `2026121900
 - **`btree_gist`** (extensão "trusted", criada pelo `zapat_owner` em `public`): necessária para comparar `uuid` com `=` dentro da restrição de exclusão. O preparo dos testes faz `DROP SCHEMA public CASCADE`, que leva a extensão junto; a migração a recria (testado: o `global-setup` roda quantas vezes for preciso).
 - **Fuso válido:** trigger `app.validar_fuso()` em `empresas` (`BEFORE INSERT OR UPDATE OF fuso_horario`) confere `pg_timezone_names` e recusa com `fuso_invalido` (SQLSTATE `22023`).
 - **`empresas.antecedencia_min`:** inteiro de 0 a 10080, padrão 60, com `GRANT UPDATE (antecedencia_min)` ao app.
+- **`empresas.estilo` e `empresas.cor_principal`** (migração `20270101000001_aparencia`, fatia A1): `estilo` é `firme` ou `delicado` (padrão `firme`); `cor_principal` é `#rrggbb` minúsculo ou nula (nula = cor padrão do estilo). Ambas com CHECK e `GRANT UPDATE (estilo, cor_principal)` ao app. A auditoria pega as colunas sozinha (`to_jsonb`). Formato e derivação da paleta: `src/dominio/aparencia.ts`.
 - **`app.exigir_ator()`:** trigger que recusa INSERT, UPDATE e DELETE sem `app.ator_id` (`ator_obrigatorio`, `42501`; UUID inválido também falha). Ligado só nas 4 tabelas novas: nas antigas mudaria testes e o fluxo `plataforma.criar_empresa`. Quem grava nessas tabelas **precisa** usar `comEmpresa(..., { atorId })`; no teste, o dono do banco também.
 
 ### Tabelas

@@ -1,4 +1,5 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import { temaDaEmpresa } from "../../db/aparencia.ts";
 import {
   diasDoLink,
   gradeDoDia,
@@ -208,6 +209,7 @@ async function montarPagina(
 
   return renderizarPaginaPublica({
     negocio: nome,
+    tema: await temaDaEmpresa(d.empresaId),
     sobre: "Horários disponíveis",
     conteudo: html`<p class="pn-pub-aviso" role="note">${d.marcavel ? AVISO_MARCAVEL : AVISO_FIXO}</p>
 ${blocos}`,
