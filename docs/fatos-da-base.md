@@ -6,7 +6,7 @@ Armadilhas já medidas neste repositório, com origem e data. Só entra o que fo
 
 - **JIT desligado no pool do app.** As funções de tabela têm custo estimado alto e o JIT custava ~600 ms numa consulta de ~6 ms. Por isso `src/db/pool.ts` abre toda conexão com `-c jit=off`. Origem: fatia 1.3b, 16/12/2026; medida registrada no comentário do pool.
 - **Número de migração colide entre fatias feitas em paralelo.** Duas fatias criaram a mesma data de migração; a do pedido do financeiro foi renumerada para `20261227000001`. Antes de criar migração, olhar a última em `db/migracoes/` na `main` atualizada, e lembrar que o branch `modulo-funcionarios` precisa renumerar a dele para depois da última da `main`. Origem: fatias 2.1a e 2.5b-1, 17/12/2026.
-- **Teste de impasse com pares de transações não basta.** A mudança por mensagem travava a empresa antes do serviço e só dava `40P01` com três operações juntas (19 em 250 rodadas); os testes de duas passavam. Por isso o MP-K8 roda uma carga misturada. Origem: fatia 2.1c-1 PR A, 21/12/2026.
+- **Teste de impasse com pares de transações não basta.** A mudança por mensagem travava a empresa antes do serviço e só dava `40P01` com três operações juntas (19 em 250 rodadas); os testes de duas passavam. A carga misturada (MP-K8) não acusou o esquema antigo em 822 rodadas medidas (3 execuções); quem o acusa são MP-K6b, MP-K9 e MP-T1. Origem: fatia 2.1c-1 PR A, 21/12/2026.
 - **`INSERT ... ON CONFLICT DO NOTHING` espera a transação que está alterando aquela linha.** Um teste de trava pode passar por causa dessa espera, sem provar o `FOR NO KEY UPDATE` que vem depois. Origem: fatia 2.1c-1 PR A, 21/12/2026.
 
 ## Testes

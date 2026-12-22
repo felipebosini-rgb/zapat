@@ -848,9 +848,9 @@ Classe de trava consultiva **`7306`** (mudanças e desfazer da empresa, `mudanca
 6. a linha de `empresas`, `FOR NO KEY UPDATE`, **só quando há item `horario` ou `empresa`**: por último, e só então horário e endereço são lidos;
 7. conferência, gravação, histórico e avisos.
 
-Por que a linha da empresa fica por último e com `FOR NO KEY UPDATE` (ruling D1, revisto na revisão 1 com carga medida): quem salva um serviço no painel segura a linha do serviço e, na auditoria, ainda toca a linha da empresa (a conferência de chave estrangeira). Se nós segurássemos a empresa enquanto esperamos o serviço, cada um espera o outro (`40P01`, 19 casos em 250 rodadas com o esquema anterior). Segurando a empresa só no fim, o círculo não fecha. `FOR NO KEY UPDATE` não barra a conferência de FK do painel e continua excluindo quem deve esperar: `substituirHorarios` e `salvarEmpresa` (`FOR UPDATE`), a agenda e a secretária (`FOR SHARE`) e outra mudança ou desfazer (a trava 1). Quem segura o serviço, as regras ou a secretária nunca espera pela empresa de graça.
+Por que a linha da empresa fica por último e com `FOR NO KEY UPDATE` (ruling D1, revisto na revisão 1 com carga medida): quem salva um serviço no painel segura a linha do serviço e, na auditoria, ainda toca a linha da empresa (a conferência de chave estrangeira). Se nós segurássemos a empresa enquanto esperamos o serviço, cada um espera o outro (`40P01`, 19 casos em 250 rodadas com o esquema anterior). Segurando a empresa só no fim, o círculo não fecha. `FOR NO KEY UPDATE` não barra a conferência de FK do painel e continua excluindo quem deve esperar: `substituirHorarios` e `salvarEmpresa` (`FOR UPDATE`), a agenda e a secretária (`FOR SHARE`) e outra mudança ou desfazer (a trava 1). Uma mudança de tom com endereço segura a secretária e espera a empresa: é a ordem certa (serviços, regras, secretária, empresa), e é ela que deixa a conta fechar sem ciclo.
 
-Efeito no painel: uma mudança de horário aberta segura `FOR SHARE` da empresa (a agenda espera); uma mudança de preço aberta não segura a empresa; a inserção em `public.auditoria` nunca espera nenhuma das duas (MP-K6a e MP-K6b). Carga (MP-K8): rodadas de salvar empresa, horários, serviço e regras do painel com aplicar e desfazer juntos, nenhum `40P01`: 150 rodadas (o teto do teste) em cerca de 13 s, sem erro nenhum. Não há outra trava (nem consultiva, nem `FOR UPDATE` em profissional).
+Efeito no painel: uma mudança de horário aberta segura `FOR SHARE` da empresa (a agenda espera); uma mudança de preço aberta não segura a empresa; a inserção em `public.auditoria` nunca espera nenhuma das duas (MP-K6a e MP-K6b). Carga (MP-K8, 16 conexões, até 40 s): cada rodada lê o preço e o sábado do banco antes de preparar, e o painel (salvar empresa duas vezes, horários, serviço, regras do serviço e regras do painel) grava o que já está lá, enquanto aplicar e desfazer rodam junto. Medido no esquema atual: 267 rodadas, 134 preços gravados e 133 desfeitos, nenhum erro. Medido no esquema antigo (empresa `FOR UPDATE` primeiro, sem a trava 7306), em três execuções de 259 a 283 rodadas: nenhum `40P01` (0 de 822). Por isso quem protege o esquema são MP-K6b, MP-K9 e MP-T1, que falham com o esquema antigo (medido); o MP-K8 é carga de apoio. Não há outra trava (nem consultiva, nem `FOR UPDATE` em profissional).
 
 ### Comparar antes de gravar
 
@@ -866,6 +866,7 @@ Limite conhecido: duas trocas de nome cruzadas na mesma mudança (A vira B e B v
 - Compara só o que vai gravar. Divergência: `ja_alterado` com a lista do que mudou depois (antes = o que a mudança deixou, depois = o que está no banco).
 - Serviço criado é desativado (`ativo = false`), nunca apagado, e o vínculo com a equipe fica; a equipe não é comparada nem desfeita. Se o serviço foi editado no painel, as edições ficam (ruling D4).
 - Desfazer não grava aviso de e-mail. Todos os itens voltam ou nenhum.
+- Preço zero que não existia (P1, D19): depois de conferir, o item que muda a forma (`tipoPreco`) sem trazer `precoCentavos` recusa com `preco_zerado` se o preço no banco é 0 e a forma que volta não é `sob_orcamento`. Nada é gravado, nem os outros itens da lista. Com `precoCentavos` no item (0 incluído, D13) o desfazer segue. `aplicar` nunca devolve `preco_zerado` (o D15 recusa antes, com `dado_invalido`).
 
 ### "Sim" e estado final na mesma transação
 
@@ -882,7 +883,12 @@ Limite conhecido: duas trocas de nome cruzadas na mesma mudança (A vira B e B v
 ### Para a PR B
 
 - O envio de e-mail lê o endereço só por `app.donos_da_empresa()`, nunca por `avisos_email.conta_id` direto (`avisos_email.conta_id` não tem conferência no banco de que a conta é da empresa).
+- A tela do desfazer explica `preco_zerado` e manda ajustar o preço no painel: o desfazer não cria R$ 0,00 (P1, D19).
 - O desfazer não confere papel: a rota usa `exigirConfigurador`, com teste. Quem desfaz por funcionário ou por conta de outra empresa é recusado pela rota, não pelo módulo.
+
+### Para a PR C
+
+- `prepararMudanca` aceita uma troca que o D15 sempre recusa (um serviço a R$ 0,00 com forma fixa ou a partir de): o dono lê o resumo, diz "sim" e recebe "os dados não valem mais". A ferramenta deve conferir antes e pedir o preço (sugestão 1 da revisão 2).
 
 ### Para testes
 

@@ -1008,3 +1008,83 @@ describe("MP-D9 (rodada 2, C5) id do serviço e mudar_servico só com serviço e
     expect(tipoAceitaItens("mudar_servico", [criadoSoCampos])).toBe(false);
   });
 });
+
+describe("MP-D10b (T4) um campo a mais, em cada tipo, recusa", () => {
+  it("mudar_desconto: descontoMaximoPct e precoCentavos juntos no serviço são recusados", () => {
+    expect(
+      tipoAceitaItens("mudar_desconto", [
+        corte(
+          { descontoMaximoPct: 10, precoCentavos: 5000 },
+          { descontoMaximoPct: 15, precoCentavos: 5500 },
+        ),
+      ]),
+    ).toBe(false);
+  });
+
+  it("mudar_preco: o preço com um nome no mesmo item é recusado", () => {
+    expect(
+      tipoAceitaItens("mudar_preco", [
+        corte({ precoCentavos: 5000, nome: "Corte" }, { precoCentavos: 5500, nome: "Corte" }),
+      ]),
+    ).toBe(false);
+  });
+
+  it("criar_servico: um item de horário a mais, com o serviço novo e a equipe, é recusado", () => {
+    const equipe = {
+      alvo: "servico_equipe",
+      id: ID1,
+      nome: "Sobrancelha",
+      antes: [],
+      depois: [ID3],
+      nomes: ["Ju"],
+    } as ItemMudanca;
+    expect(
+      tipoAceitaItens("criar_servico", [
+        criado("Sobrancelha", {}),
+        equipe,
+        horario(6, [], [{ inicio: "09:00", fim: "12:00" }]),
+      ]),
+    ).toBe(false);
+  });
+
+  it("mudar_servico: a duração com o preço no mesmo item é recusada", () => {
+    expect(
+      tipoAceitaItens("mudar_servico", [
+        corte({ duracaoMin: 30, precoCentavos: 5000 }, { duracaoMin: 45, precoCentavos: 5500 }),
+      ]),
+    ).toBe(false);
+  });
+
+  it("mudar_horario: um item de serviço junto com o horário é recusado", () => {
+    expect(
+      tipoAceitaItens("mudar_horario", [
+        horario(6, [], [{ inicio: "09:00", fim: "12:00" }]),
+        corte({ precoCentavos: 5000 }, { precoCentavos: 5500 }),
+      ]),
+    ).toBe(false);
+  });
+
+  it("mudar_informacao: as informações do negócio com o tom no mesmo item são recusadas", () => {
+    expect(
+      tipoAceitaItens("mudar_informacao", [
+        {
+          alvo: "secretaria",
+          antes: { informacoesNegocio: "a", tom: "informal" },
+          depois: { informacoesNegocio: "b", tom: "formal" },
+        } as ItemMudanca,
+      ]),
+    ).toBe(false);
+  });
+
+  it("mudar_atendimento: o tom com as informações do negócio no mesmo item é recusado", () => {
+    expect(
+      tipoAceitaItens("mudar_atendimento", [
+        {
+          alvo: "secretaria",
+          antes: { tom: "informal", informacoesNegocio: "a" },
+          depois: { tom: "formal", informacoesNegocio: "b" },
+        } as ItemMudanca,
+      ]),
+    ).toBe(false);
+  });
+});

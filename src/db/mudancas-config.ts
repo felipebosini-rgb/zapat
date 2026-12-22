@@ -69,7 +69,12 @@ export type ResultadoDesfazer =
   | { readonly ok: false; readonly motivo: "ja_alterado"; readonly atual: LinhaDaMudanca[] }
   | {
       readonly ok: false;
-      readonly motivo: "ja_desfeita" | "nao_e_mudanca" | "nome_repetido" | "nao_encontrado";
+      readonly motivo:
+        | "ja_desfeita"
+        | "nao_e_mudanca"
+        | "nome_repetido"
+        | "nao_encontrado"
+        | "preco_zerado";
     };
 
 export interface CursorDeMudancas {
@@ -104,7 +109,12 @@ type Conferencia =
   | { readonly ok: true }
   | {
       readonly ok: false;
-      readonly motivo: "ja_alterado" | "nao_encontrado" | "nome_repetido" | "dado_invalido";
+      readonly motivo:
+        | "ja_alterado"
+        | "nao_encontrado"
+        | "nome_repetido"
+        | "dado_invalido"
+        | "preco_zerado";
       readonly divergencias: readonly ItemMudanca[];
     };
 
@@ -232,7 +242,7 @@ async function conferirEGravar(
   await travarMudancasDaEmpresa(tx, empresaId);
   await tx.query("SAVEPOINT mudancas_itens");
   const recusar = async (
-    motivo: "ja_alterado" | "nao_encontrado" | "nome_repetido" | "dado_invalido",
+    motivo: "ja_alterado" | "nao_encontrado" | "nome_repetido" | "dado_invalido" | "preco_zerado",
     divergencias: readonly ItemMudanca[] = [],
   ): Promise<Conferencia> => {
     await tx.query("ROLLBACK TO SAVEPOINT mudancas_itens");
@@ -240,7 +250,7 @@ async function conferirEGravar(
   };
 
   try {
-    // Passo 3: serviços com `antes`, numa consulta só, em ordem de id.
+    // Serviços com `antes`, numa consulta só, em ordem de id (a primeira trava de linha).
     const idsServico = itens.flatMap((i) =>
       i.alvo === "servico" && i.antes !== null ? [i.id] : [],
     );
@@ -256,7 +266,7 @@ async function conferirEGravar(
       }
     }
 
-    // Passos 4 e 5: as linhas padrão de regras e de secretaria, se o item as usa.
+    // Regras e secretária: as linhas padrão (se faltam) e depois travadas, se o item as usa.
     const temRegras = itens.some((i) => i.alvo === "regras");
     const temSecretaria = itens.some((i) => i.alvo === "secretaria");
     if (temRegras) {
@@ -301,7 +311,7 @@ async function conferirEGravar(
         return await recusar("nao_encontrado");
       }
     }
-    // Passo 3 (D14): a linha da empresa, por último entre as travas, só com horário ou endereço.
+    // A linha da empresa (D14): por último entre as travas, só com horário ou endereço.
     // Horário e endereço são lidos depois dela.
     if (itens.some((i) => i.alvo === "horario" || i.alvo === "empresa")) {
       if (!(await travarLinhaDaEmpresa(tx, empresaId))) {
@@ -411,6 +421,26 @@ async function conferirEGravar(
     }
     if (divergencias.length > 0) {
       return await recusar("ja_alterado", divergencias);
+    }
+    // P1 (D19), só no desfazer e depois de conferir: o item que muda a forma sem trazer preço
+    // deixaria a R$ 0,00 um serviço cujo preço nunca foi zero nessa forma. Com `precoCentavos` no
+    // item (0 incluído, D13) o desfazer segue. `aplicar` não chega aqui (D15 cuida dele).
+    if (!aplicando) {
+      for (const item of itens) {
+        if (item.alvo !== "servico" || item.antes === null) {
+          continue;
+        }
+        const depois = item.depois as CamposServico;
+        const linha = servicos.get(item.id);
+        if (
+          "tipoPreco" in depois &&
+          !("precoCentavos" in depois) &&
+          linha?.preco_centavos === 0 &&
+          depois.tipoPreco !== "sob_orcamento"
+        ) {
+          return await recusar("preco_zerado");
+        }
+      }
     }
 
     // Gravação: serviços (atualiza e cria), depois vínculos, horários, regras, secretaria, empresa.
@@ -601,8 +631,13 @@ export function criarMudancasConfig({ comEmpresa }: OpcoesMudancasConfig): Mudan
       ) {
         return { ok: false, motivo: "dado_invalido" };
       }
+      // Passo 2: a rotina de 3.3 (travas, conferência, gravação).
       const conferido = await conferirEGravar(tx, p.empresaId, itens, true);
       if (!conferido.ok) {
+        if (conferido.motivo === "preco_zerado") {
+          // Só o desfazer recusa por preço zero (P1); aqui a conferência não devolve isso.
+          throw new ErroMudancas("erro_interno");
+        }
         return { ok: false, motivo: conferido.motivo };
       }
       // Passo 3: o nome do autor e os donos ativos (para os avisos).

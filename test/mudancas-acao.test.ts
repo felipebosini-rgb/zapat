@@ -27,6 +27,7 @@ import {
   fecharAmbiente,
   limparTudo,
   pidDe,
+  semearProfissional,
   semearServico,
 } from "./ajudantes/agenda.ts";
 import {
@@ -219,10 +220,6 @@ const comQuedaDepoisDoCommit: ComEmpresa = async <T>(
 };
 
 /**
- * Queda depois do COMMIT com a releitura atrasada (sonda S4): a primeira leitura da ação vê
- * `executando` mesmo com o COMMIT já feito. As outras leituras e as transações são reais.
- */
-/**
  * Um `Transacao` que, logo depois de uma consulta cujo texto contém `casa`, roda `depois` e espera
  * 300 ms: a janela entre a leitura e a gravação da mudança (MP-K5d, MP-K5e). Com a trava certa, o
  * painel fica preso até o COMMIT da mudança; sem ela, o painel grava dentro da janela.
@@ -240,6 +237,10 @@ function comGancho(tx: Transacao, casa: string, depois: () => void): Transacao {
   } as unknown as Transacao;
 }
 
+/**
+ * Queda depois do COMMIT com a releitura atrasada (sonda S4): a primeira leitura da ação vê
+ * `executando` mesmo com o COMMIT já feito. As outras leituras e as transações são reais.
+ */
 function comLeituraAtrasada(): ComEmpresa {
   let leituras = 0;
   return async <T>(
@@ -1012,6 +1013,54 @@ describe("MP-K: concorrência", () => {
     expect(r).toEqual({ sharePassou: true, auditoriaEsperou: false });
   });
 
+  it("MP-K6c (sugestão 2) mudança de preço aberta trava a linha do serviço sem bloquear a FK: um vínculo novo do mesmo serviço não espera", async () => {
+    const m = await mundo();
+    const outro = await semearProfissional(a, m.c.empresa, { nome: "Profissional de teste K6c" });
+    const p = await preparar(m, precoCorte(5000, 5500, m.c));
+    await painel(m, "UPDATE public.acoes_dono SET estado = 'executando' WHERE id = $1", [p.acaoId]);
+    const mudancas = criarMudancasConfig({ comEmpresa: a.comEmpresa });
+    const gate = adiado();
+    const segurando = comCanalDeAuditoria("modo_dono", () =>
+      a.comEmpresa(
+        m.c.empresa,
+        async (tx) => {
+          await mudancas.aplicar(tx, {
+            empresaId: m.c.empresa,
+            contaId: m.c.conta,
+            acaoId: p.acaoId,
+            tipo: "mudar_preco",
+            itens: precoCorte(5000, 5500, m.c).itens as ItemMudanca[],
+            resumo: RESUMO,
+          });
+          await gate.promessa;
+        },
+        { atorId: m.c.conta },
+      ),
+    );
+    await new Promise((r) => setTimeout(r, 200));
+    let vinculoEsperou = false;
+    const vinculo = comoDonoAtor(a.dono, m.c.empresa, m.c.conta, (q) =>
+      q.query(
+        "INSERT INTO public.profissionais_servicos (empresa_id, profissional_id, servico_id) VALUES ($1, $2, $3)",
+        [m.c.empresa, outro, m.c.servico],
+      ),
+    );
+    await Promise.race([
+      vinculo,
+      new Promise((_, rejeita) =>
+        setTimeout(() => {
+          vinculoEsperou = true;
+          rejeita(new Error("vínculo esperou"));
+        }, 2000),
+      ),
+    ]).catch(() => undefined);
+    gate.liberar();
+    await segurando;
+    await vinculo;
+    expect(vinculoEsperou).toBe(false);
+    expect(await preco(m)).toBe(5500);
+  });
+
   it("MP-K7 serviço novo com equipe enquanto o painel segura o profissional: espera e termina ok depois do COMMIT", async () => {
     const m = await mundo();
     const novo = randomUUID();
@@ -1158,6 +1207,54 @@ describe("MP-K: concorrência", () => {
     ).toEqual([{ tom: "informal" }]);
   });
 
+  it("MP-K5e (T2) o painel grava o endereço entre a leitura e a gravação da mudança: o gravado pelo painel, por último, fica", async () => {
+    const m = await mundo();
+    await painel(m, "UPDATE public.empresas SET endereco = 'Rua A, 1' WHERE id = $1", [
+      m.c.empresa,
+    ]);
+    const itens = [
+      { alvo: "empresa", antes: { endereco: "Rua A, 1" }, depois: { endereco: "Rua msg, 9" } },
+    ] as ItemMudanca[];
+    const p = await preparar(m, {
+      tipo: "mudar_atendimento",
+      itens,
+      resumo: "Endereço",
+      rotulo: "Endereço",
+    });
+    await painel(m, "UPDATE public.acoes_dono SET estado = 'executando' WHERE id = $1", [p.acaoId]);
+    const mudancas = criarMudancasConfig({ comEmpresa: a.comEmpresa });
+    const depoisDaLeitura: Promise<void>[] = [];
+    const r = await comCanalDeAuditoria("modo_dono", () =>
+      a.comEmpresa(
+        m.c.empresa,
+        (tx) =>
+          mudancas.aplicar(
+            comGancho(tx, "SELECT endereco FROM public.empresas", () => {
+              depoisDaLeitura.push(
+                painel(m, "UPDATE public.empresas SET endereco = 'Rua painel, 1' WHERE id = $1", [
+                  m.c.empresa,
+                ]),
+              );
+            }),
+            {
+              empresaId: m.c.empresa,
+              contaId: m.c.conta,
+              acaoId: p.acaoId,
+              tipo: "mudar_atendimento",
+              itens,
+              resumo: "Endereço",
+            },
+          ),
+        { atorId: m.c.conta },
+      ),
+    );
+    await Promise.all(depoisDaLeitura);
+    expect(r).toMatchObject({ ok: true });
+    expect(
+      await consulta(m, "SELECT endereco FROM public.empresas WHERE id = $1", [m.c.empresa]),
+    ).toEqual([{ endereco: "Rua painel, 1" }]);
+  });
+
   it("MP-T1 (D14, trava 1) a mudança espera a fila da empresa (trava 7306): quem a segura bloqueia o aplicar", async () => {
     const m = await mundo();
     const p = await preparar(m, precoCorte(5000, 5500, m.c));
@@ -1174,88 +1271,139 @@ describe("MP-K: concorrência", () => {
     expect(r).toMatchObject({ ok: true, estado: "confirmada" });
   });
 
-  it("MP-K8 (D14) carga: salvar empresa, horários, serviço e regras do painel, com aplicar e desfazer juntos, em rodadas: nenhum 40P01", async () => {
-    const m = await mundo();
-    const mudancas = criarMudancasConfig({ comEmpresa: a.comEmpresa });
-    const painelOrc = criarOrcamentosPainel({
-      comEmpresa: a.comEmpresa,
-      cofre: obterCofre(),
-      armazenamento: null,
-    });
-    const fim = Date.now() + 40_000;
-    let rodadas = 0;
-    const erros: string[] = [];
-    let anterior: string | null = null;
-    while (Date.now() < fim && rodadas < 150) {
-      rodadas += 1;
-      const par = rodadas % 2 === 0;
-      const p = await preparar(
-        m,
-        par
-          ? {
-              tipo: "mudar_horario",
-              itens: [
-                {
-                  alvo: "horario",
-                  dia: 6,
-                  antes: [{ inicio: "09:00", fim: par ? "12:00" : "13:00" }],
-                  depois: [{ inicio: "09:00", fim: par ? "13:00" : "12:00" }],
-                } as ItemMudanca,
-              ],
-              resumo: "Sábado",
-              rotulo: "Sábado",
-            }
-          : precoCorte(5000, 5500, m.c),
-      );
-      const semana = {
-        0: [{ inicio: "09:00", fim: "18:00" }],
-        1: [{ inicio: "09:00", fim: "18:00" }],
-        2: [{ inicio: "09:00", fim: "18:00" }],
-        3: [{ inicio: "09:00", fim: "18:00" }],
-        4: [{ inicio: "09:00", fim: "18:00" }],
-        5: [{ inicio: "09:00", fim: "18:00" }],
-        6: [{ inicio: "09:00", fim: rodadas % 2 === 0 ? "12:00" : "13:00" }],
-      };
-      const resultados: PromiseSettledResult<unknown>[] = await Promise.allSettled([
-        executar(m, p.acaoId),
-        anterior === null
-          ? Promise.resolve(null)
-          : mudancas.desfazer(m.c.empresa, m.c.conta, anterior),
-        salvarEmpresa(m.c.empresa, m.c.conta, {
-          nome: "Salão de teste",
-          endereco: rodadas % 2 === 0 ? "Rua A, 1" : "Rua B, 2",
-          fusoHorario: "America/Sao_Paulo",
-        }),
-        substituirHorarios(m.c.empresa, m.c.conta, semana),
-        alterarServico(m.c.empresa, m.c.conta, m.c.servico, {
-          nome: "Corte",
-          descricao: null,
-          duracaoMin: 30,
-          precoCentavos: rodadas % 2 === 0 ? 5000 : 5200,
-        }),
-        painelOrc.salvarRegras(m.c.empresa, m.c.conta, {
-          descontoMaximoPct: rodadas % 3,
-          limiteDonoCentavos: null,
-          validadeDias: 7,
-        }),
-      ]);
-      for (const r of resultados) {
-        if (r.status === "rejected") {
-          erros.push(String((r.reason as { code?: unknown } | null)?.code ?? "sem_codigo"));
+  it("MP-K8 (D14, T1) carga: salvar empresa (duas vezes), horários, serviço, regras do serviço e regras do painel, com aplicar e desfazer juntos; cada rodada lê o valor atual antes de preparar; nenhum 40P01, e um preço gravado e desfeito", async () => {
+    // Ambiente próprio com 16 conexões (T1): é com a concorrência alta que o impasse do esquema
+    // antigo aparece. Dentro de 40 s o laço roda o que couber; o caso inteiro fica abaixo de 60 s.
+    const b = await abrirAmbiente(16);
+    try {
+      const c = await cenaDono(b);
+      const m: Mundo = { c, ctx: await vezDono(c, await abrirConversaDono(c)) };
+      const mudancas = criarMudancasConfig({ comEmpresa: b.comEmpresa });
+      const painelOrc = criarOrcamentosPainel({
+        comEmpresa: b.comEmpresa,
+        cofre: obterCofre(),
+        armazenamento: null,
+      });
+      const sabado = () =>
+        consulta<{ inicio: string; fim: string }>(
+          m,
+          `SELECT to_char(inicio, 'HH24:MI') AS inicio, to_char(fim, 'HH24:MI') AS fim
+             FROM public.horarios_funcionamento WHERE dia_semana = 6 ORDER BY inicio`,
+        );
+      const fimLaco = Date.now() + 40_000;
+      let rodadas = 0;
+      let precoGravado = 0;
+      let precoDesfeito = 0;
+      const erros: string[] = [];
+      let anterior: { readonly id: string; readonly preco: boolean } | null = null;
+      while (Date.now() < fimLaco && rodadas < 1000) {
+        rodadas += 1;
+        const par = rodadas % 2 === 0;
+        // T1: o `antes` é o que está no banco agora (o painel mexe no preço e no sábado a cada
+        // rodada, e a mensagem chega com o valor que já mudou).
+        const precoAtual = await preco(m);
+        const novoPreco = precoAtual === 5500 ? 5000 : 5500;
+        const sabadoAtual = await sabado();
+        const fimSabado = sabadoAtual[0]?.fim === "12:00" ? "13:00" : "12:00";
+        const p = await preparar(
+          m,
+          par
+            ? {
+                tipo: "mudar_horario",
+                itens: [
+                  {
+                    alvo: "horario",
+                    dia: 6,
+                    antes: sabadoAtual,
+                    depois: [{ inicio: "09:00", fim: fimSabado }],
+                  } as ItemMudanca,
+                ],
+                resumo: "Sábado",
+                rotulo: "Sábado",
+              }
+            : precoCorte(precoAtual, novoPreco, m.c),
+        );
+        // O painel grava o que já está no banco (sábado e preço lidos agora): trava e escreve as
+        // linhas do jeito que o painel faz, sem mudar o valor que a mudança lê como `antes`. Assim
+        // a mudança só diverge do painel quando o painel grava por último (e isso é o certo).
+        const semana = {
+          0: [{ inicio: "09:00", fim: "18:00" }],
+          1: [{ inicio: "09:00", fim: "18:00" }],
+          2: [{ inicio: "09:00", fim: "18:00" }],
+          3: [{ inicio: "09:00", fim: "18:00" }],
+          4: [{ inicio: "09:00", fim: "18:00" }],
+          5: [{ inicio: "09:00", fim: "18:00" }],
+          6: [{ inicio: "09:00", fim: sabadoAtual[0]?.fim ?? "12:00" }],
+        };
+        const resultados = await Promise.allSettled([
+          executar(m, p.acaoId),
+          anterior === null
+            ? Promise.resolve(null)
+            : mudancas.desfazer(m.c.empresa, m.c.conta, anterior.id),
+          salvarEmpresa(m.c.empresa, m.c.conta, {
+            nome: "Salão de teste",
+            endereco: par ? "Rua A, 1" : "Rua B, 2",
+            fusoHorario: "America/Sao_Paulo",
+          }),
+          salvarEmpresa(m.c.empresa, m.c.conta, {
+            nome: "Salão de teste",
+            endereco: par ? "Rua B, 2" : "Rua A, 1",
+            fusoHorario: "America/Sao_Paulo",
+          }),
+          substituirHorarios(m.c.empresa, m.c.conta, semana),
+          alterarServico(m.c.empresa, m.c.conta, m.c.servico, {
+            nome: "Corte",
+            descricao: null,
+            duracaoMin: 30,
+            precoCentavos: precoAtual,
+          }),
+          painelOrc.salvarRegrasDoServico(m.c.empresa, m.c.conta, m.c.servico, {
+            tipoPreco: "fixo",
+            descontoMaximoPct: null,
+            perguntas: [],
+          }),
+          painelOrc.salvarRegras(m.c.empresa, m.c.conta, {
+            descontoMaximoPct: rodadas % 3,
+            limiteDonoCentavos: null,
+            validadeDias: 7,
+          }),
+        ]);
+        for (const r of resultados) {
+          if (r.status === "rejected") {
+            erros.push(String((r.reason as { code?: unknown } | null)?.code ?? "sem_codigo"));
+          }
+        }
+        const desfeita = resultados[1];
+        if (anterior?.preco && desfeita?.status === "fulfilled" && desfeita.value?.ok) {
+          precoDesfeito += 1;
+        }
+        const exec = resultados[0] as
+          | PromiseSettledResult<{ ok: boolean; estado?: string; alvoId?: string | null }>
+          | undefined;
+        if (
+          exec?.status === "fulfilled" &&
+          exec.value.ok &&
+          exec.value.estado === "confirmada" &&
+          exec.value.alvoId
+        ) {
+          anterior = { id: exec.value.alvoId, preco: !par };
+          if (!par) {
+            precoGravado += 1;
+          }
+        } else {
+          anterior = null;
         }
       }
-      const exec = resultados[0] as
-        | PromiseSettledResult<{ ok: boolean; estado?: string; alvoId?: string | null }>
-        | undefined;
-      anterior =
-        exec?.status === "fulfilled" && exec.value.ok && exec.value.estado === "confirmada"
-          ? (exec.value.alvoId ?? null)
-          : null;
+      expect(erros.filter((codigo) => codigo === "40P01")).toEqual([]);
+      expect(erros).toEqual([]);
+      expect(rodadas).toBeGreaterThanOrEqual(10);
+      // O caso só prova o impasse se houve preço gravado e preço desfeito (não só horário).
+      expect(precoGravado).toBeGreaterThan(0);
+      expect(precoDesfeito).toBeGreaterThan(0);
+    } finally {
+      await fecharAmbiente(b);
     }
-    expect(erros.filter((c) => c === "40P01")).toEqual([]);
-    expect(erros).toEqual([]);
-    expect(rodadas).toBeGreaterThanOrEqual(10);
-  }, 120_000);
+  }, 60_000);
 
   it("MP-K9 (D14) painel segura a secretária e pede a empresa: o painel consegue, sem 40P01; a mudança termina ja_alterado", async () => {
     const m = await mundo();
