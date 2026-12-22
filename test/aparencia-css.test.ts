@@ -151,20 +151,22 @@ describe("A1.15 classificação geral: toda regra da folha segue o papel da cor"
   const blocos = blocosDas(folhas);
 
   it("sobre fundo --marca, a letra é --marca-sobre (ou a regra não mexe na letra)", () => {
-    const fundoMarca = blocos.filter(([, corpo]) => /(^|;)background:var\(--marca\)/.test(corpo));
+    const fundoMarca = blocos.filter(([, corpo]) => /(^|[;\s])background:var\(--marca\)/.test(corpo));
     expect(fundoMarca.length).toBeGreaterThan(0);
     for (const [seletor, corpo] of fundoMarca) {
-      expect(corpo, seletor).toContain("color:var(--marca-sobre)");
+      // A cor efetiva é a última declaração `color:` do bloco (a que o navegador aplica).
+      const cores = [...corpo.matchAll(/(?:^|[;\s])color:([^;]+)/g)].map((m) => m[1]);
+      expect(cores.at(-1), seletor).toBe("var(--marca-sobre)");
     }
   });
 
   it("nenhuma letra, fio, borda ou foco usa --marca nem --marca-sobre fora de fundo", () => {
     for (const [seletor, corpo] of blocos) {
-      if (/(^|;)background:var\(--marca\)/.test(corpo)) continue;
-      expect(corpo, seletor).not.toMatch(/(^|;)color:var\(--marca\)/);
+      if (/(^|[;\s])background:var\(--marca\)/.test(corpo)) continue;
+      expect(corpo, seletor).not.toMatch(/(^|[;\s])color:var\(--marca\)/);
       // Letra --marca-sobre só dentro de um fundo da marca (cartão, botão, barra, cabeçalho).
       if (!/ax-resultado|escuro|ax-botao|ax-cab|ax-barra/.test(seletor)) {
-        expect(corpo, seletor).not.toMatch(/(^|;)color:var\(--marca-sobre\)/);
+        expect(corpo, seletor).not.toMatch(/(^|[;\s])color:var\(--marca-sobre\)/);
       }
       expect(corpo, seletor).not.toMatch(
         /(outline|outline-color|border-color|border-left):[^;]*var\(--marca\)/,
@@ -175,7 +177,7 @@ describe("A1.15 classificação geral: toda regra da folha segue o papel da cor"
   it("a letra do cabeçalho vem de --cab-sobre (no Delicado o cabeçalho é claro)", () => {
     for (const [seletor, corpo] of blocos) {
       if (!seletor.includes("ax-cab")) continue;
-      expect(corpo, seletor).not.toMatch(/(^|;)color:var\(--marca/);
+      expect(corpo, seletor).not.toMatch(/(^|[;\s])color:var\(--marca/);
     }
   });
 });
