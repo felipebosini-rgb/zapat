@@ -383,6 +383,7 @@ Decisões técnicas do plano (as 12 perguntas, todas aprovadas como recomendado 
 | Suíte | Comando próprio (`pnpm modo-dono:suite`). Descartado: `--conjunto dono` | Não muda a lista fixa de conjuntos nem teste antigo |
 | Origem | Agendamento do Modo Dono com origem "painel", sem selo novo; a marca `modo_dono` fica só na auditoria | Sem estado novo na agenda |
 | Desconto de 100 % | O desconto de 100 % pela regra automática continua podendo dar R$ 0 nesta fatia; rever na 2.1c | Fora do escopo da 2.1b |
+| Ordem dos campos das ferramentas (22/12/2026, coordenação) | As chaves diretas de `properties` ficam na ordem declarada; o resto segue em ordem alfabética. Descartado: renomear os campos para a ordem alfabética coincidir com a natural (frágil: o próximo campo repete o defeito) | Medido na API real com `strict`: `hora_fim` nunca veio (0 de 16) e `validade_dias` sumiu (8 de 8); na ordem declarada, 16 de 16 e 8 de 8 |
 | Pronto quando | Como no briefing | Confirmado |
 
 ## 24. Quem paga as mensagens da Meta (21/12/2026)

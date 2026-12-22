@@ -177,18 +177,25 @@ describe("DB-F1 as 14 ferramentas, com nomes fixos (R19)", () => {
     }
   });
 
-  it("cada definição é um objeto estrito, com as chaves em ordem alfabética", () => {
+  it("cada definição é um objeto estrito, com as chaves em ordem alfabética (menos os campos de properties, que seguem a ordem declarada)", () => {
     for (const d of DEFINICOES_FERRAMENTAS_DONO) {
       const e = d.input_schema as { type: string; additionalProperties: boolean };
       expect(e.type, d.name).toBe("object");
       expect(e.additionalProperties, d.name).toBe(false);
-      const ordenado = (x: unknown): void => {
+      // `mapa` marca as chaves diretas de `properties`: essas não são ordenadas (ver `ordenar`).
+      const ordenado = (x: unknown, mapa = false): void => {
         if (Array.isArray(x)) {
-          x.forEach(ordenado);
+          for (const item of x) {
+            ordenado(item);
+          }
         } else if (typeof x === "object" && x !== null) {
           const chaves = Object.keys(x);
-          expect(chaves, d.name).toEqual([...chaves].sort());
-          Object.values(x).forEach(ordenado);
+          if (!mapa) {
+            expect(chaves, d.name).toEqual([...chaves].sort());
+          }
+          for (const [k, v] of Object.entries(x)) {
+            ordenado(v, !mapa && k === "properties");
+          }
         }
       };
       ordenado(d);
@@ -197,6 +204,52 @@ describe("DB-F1 as 14 ferramentas, com nomes fixos (R19)", () => {
         expect(props, d.name).toContain(obrigatoria);
       }
     }
+  });
+
+  // Defeito medido na API real (22/12/2026, 8 pedidos por caso): com as chaves em ordem alfabética,
+  // o campo opcional que vinha antes na ordem alfabética não era escrito. Por isso a ordem é a
+  // declarada, e cada caso abaixo é um campo que o modelo precisa escrever na ordem certa.
+  const ORDEM_DOS_CAMPOS: Readonly<Record<string, readonly string[]>> = {
+    ver_agenda: ["dia", "profissional"],
+    ver_horarios_livres: ["dia", "profissional", "servico"],
+    ver_servicos_e_equipe: [],
+    ver_pendencias: [],
+    resumo_do_dia: ["dia"],
+    preparar_bloqueio: ["profissional", "dia", "dia_inteiro", "hora_inicio", "hora_fim", "titulo"],
+    preparar_desbloqueio: ["bloqueio"],
+    preparar_marcacao: ["servico", "profissional", "dia", "hora", "nome_cliente"],
+    preparar_remarcacao: ["agendamento", "dia", "hora", "profissional"],
+    preparar_cancelamento: ["agendamento", "motivo"],
+    preparar_aprovacao: ["orcamento", "valor_escrito_pelo_dono", "validade_dias"],
+    preparar_recusa: ["orcamento", "motivo"],
+    preparar_liberacao: ["conversa"],
+    pedir_reforco: ["motivo"],
+  };
+  const camposDe = (nome: string): string[] => {
+    const def = DEFINICOES_FERRAMENTAS_DONO.find((d) => d.name === nome);
+    if (def === undefined) {
+      throw new Error(`sem a ferramenta ${nome}`);
+    }
+    return Object.keys((def.input_schema as unknown as { properties: object }).properties);
+  };
+
+  it("cada uma das 14 ferramentas tem os campos na ordem declarada", () => {
+    expect(Object.keys(ORDEM_DOS_CAMPOS).sort()).toEqual([...NOMES_FERRAMENTAS_DONO].sort());
+    for (const nome of NOMES_FERRAMENTAS_DONO) {
+      expect(camposDe(nome), nome).toEqual([...(ORDEM_DOS_CAMPOS[nome] ?? [])]);
+    }
+  });
+
+  it("preparar_bloqueio: hora_inicio vem antes de hora_fim (com a ordem alfabética, 'hora_fim' nunca era escrito)", () => {
+    const campos = camposDe("preparar_bloqueio");
+    expect(campos.indexOf("hora_inicio")).toBeGreaterThanOrEqual(0);
+    expect(campos.indexOf("hora_inicio")).toBeLessThan(campos.indexOf("hora_fim"));
+  });
+
+  it("preparar_aprovacao: valor_escrito_pelo_dono vem antes de validade_dias (com a ordem alfabética, 'validade_dias' sumia em 8 de 8)", () => {
+    const campos = camposDe("preparar_aprovacao");
+    expect(campos.indexOf("valor_escrito_pelo_dono")).toBeGreaterThanOrEqual(0);
+    expect(campos.indexOf("valor_escrito_pelo_dono")).toBeLessThan(campos.indexOf("validade_dias"));
   });
 
   it("nenhum campo de entrada nomeia empresa, conta, ator, telefone, preço, centavos, desconto ou percentual", () => {
