@@ -151,7 +151,9 @@ describe("A1.15 classificação geral: toda regra da folha segue o papel da cor"
   const blocos = blocosDas(folhas);
 
   it("sobre fundo --marca, a letra é --marca-sobre (ou a regra não mexe na letra)", () => {
-    const fundoMarca = blocos.filter(([, corpo]) => /(^|[;\s])background:var\(--marca\)/.test(corpo));
+    const fundoMarca = blocos.filter(([, corpo]) =>
+      /(^|[;\s])background:var\(--marca\)/.test(corpo),
+    );
     expect(fundoMarca.length).toBeGreaterThan(0);
     for (const [seletor, corpo] of fundoMarca) {
       // A cor efetiva é a última declaração `color:` do bloco (a que o navegador aplica).

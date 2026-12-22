@@ -37,7 +37,7 @@ async function mundo(
   nome: string,
   cor: string | null,
   estilo: "firme" | "delicado",
-): Promise<MundoLink & { ator: ContaId }> {
+): Promise<MundoLink> {
   const empresa = await semearEmpresa(a, { nome });
   const servico = await semearServico(a, empresa);
   const profissional = await semearProfissional(a, empresa, { servicos: [servico] });
@@ -47,7 +47,7 @@ async function mundo(
     estilo,
     cor: cor === null ? null : (lerCor(cor) as CorHex),
   });
-  return { empresa, servico, profissional, codigo, ator: a.ator };
+  return { empresa, servico, profissional, codigo };
 }
 
 const D = dia(3);
