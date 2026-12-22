@@ -224,11 +224,33 @@ async function travarLinhaDaEmpresa(tx: Transacao, empresaId: EmpresaId): Promis
 }
 
 /**
+ * D20 (e D15 de `aplicar`, a mesma condição, uma função só): o item deixa o serviço a R$ 0,00 numa
+ * forma de cobrança que não é `sob_orcamento`? O resultado é o item sobre a linha do banco, já
+ * travada e conferida. Item sem preço nem forma não conta; serviço criado não entra aqui.
+ */
+function deixaPrecoZero(item: ItemMudanca, servicos: ReadonlyMap<string, LinhaServico>): boolean {
+  if (item.alvo !== "servico" || item.antes === null) {
+    return false;
+  }
+  const depois = item.depois as CamposServico;
+  if (!("precoCentavos" in depois) && !("tipoPreco" in depois)) {
+    return false;
+  }
+  const linha = servicos.get(item.id);
+  if (!linha) {
+    return false;
+  }
+  const precoFinal = depois.precoCentavos ?? linha.preco_centavos;
+  const formaFinal = depois.tipoPreco ?? linha.tipo_preco;
+  return precoFinal === 0 && formaFinal !== "sob_orcamento";
+}
+
+/**
  * A rotina de 3.3 sobre uma lista de itens (ordem de D14): empresa existe (leitura simples), trava 1
  * (7306), SAVEPOINT, serviços por id, regras e secretária, linha da empresa (só com horário ou
- * endereço), conferência, gravação. Divergência ou nome repetido: `ROLLBACK TO SAVEPOINT` e nada
- * gravado. `aplicando` (D15, só em `aplicar`): recusa `dado_invalido` o item que deixaria um serviço
- * a R$ 0,00 com forma de cobrança diferente de `sob_orcamento`; o desfazer não passa por isso.
+ * endereço), conferência, D20, gravação. Divergência, nome repetido ou preço zero: `ROLLBACK TO
+ * SAVEPOINT` e nada gravado. `aplicando` só escolhe o motivo do D20 (`dado_invalido` em `aplicar`,
+ * `preco_zerado` no desfazer).
  */
 async function conferirEGravar(
   tx: Transacao,
@@ -336,14 +358,6 @@ async function conferirEGravar(
         if (!linha) {
           return await recusar("nao_encontrado");
         }
-        // D15: o resultado (o item sobre a linha do banco) não pode ser preço 0 com outra forma.
-        const depois = item.depois as CamposServico;
-        const mexePreco = "precoCentavos" in depois || "tipoPreco" in depois;
-        const precoFinal = depois.precoCentavos ?? linha.preco_centavos;
-        const tipoFinal = depois.tipoPreco ?? linha.tipo_preco;
-        if (aplicando && mexePreco && precoFinal === 0 && tipoFinal !== "sob_orcamento") {
-          return await recusar("dado_invalido");
-        }
         const antes = item.antes as Record<string, unknown>;
         const chaves = Object.keys(antes) as Array<keyof typeof COLUNA_DO_CAMPO>;
         const diferem = chaves.filter(
@@ -422,25 +436,11 @@ async function conferirEGravar(
     if (divergencias.length > 0) {
       return await recusar("ja_alterado", divergencias);
     }
-    // P1 (D19), só no desfazer e depois de conferir: o item que muda a forma sem trazer preço
-    // deixaria a R$ 0,00 um serviço cujo preço nunca foi zero nessa forma. Com `precoCentavos` no
-    // item (0 incluído, D13) o desfazer segue. `aplicar` não chega aqui (D15 cuida dele).
-    if (!aplicando) {
-      for (const item of itens) {
-        if (item.alvo !== "servico" || item.antes === null) {
-          continue;
-        }
-        const depois = item.depois as CamposServico;
-        const linha = servicos.get(item.id);
-        if (
-          "tipoPreco" in depois &&
-          !("precoCentavos" in depois) &&
-          linha?.preco_centavos === 0 &&
-          depois.tipoPreco !== "sob_orcamento"
-        ) {
-          return await recusar("preco_zerado");
-        }
-      }
+    // D20 (o D15 de `aplicar` é a mesma condição): depois da conferência, nenhum serviço pode ficar
+    // a R$ 0,00 numa forma que não seja sob orçamento. `aplicar` recusa com `dado_invalido`; o
+    // desfazer, com `preco_zerado`. Divergência tem precedência (já foi recusada acima).
+    if (itens.some((item) => deixaPrecoZero(item, servicos))) {
+      return await recusar(aplicando ? "dado_invalido" : "preco_zerado");
     }
 
     // Gravação: serviços (atualiza e cria), depois vínculos, horários, regras, secretaria, empresa.
@@ -635,7 +635,7 @@ export function criarMudancasConfig({ comEmpresa }: OpcoesMudancasConfig): Mudan
       const conferido = await conferirEGravar(tx, p.empresaId, itens, true);
       if (!conferido.ok) {
         if (conferido.motivo === "preco_zerado") {
-          // Só o desfazer recusa por preço zero (P1); aqui a conferência não devolve isso.
+          // Só o desfazer recebe `preco_zerado` (D20); `aplicar` recebe `dado_invalido`.
           throw new ErroMudancas("erro_interno");
         }
         return { ok: false, motivo: conferido.motivo };

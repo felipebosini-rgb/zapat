@@ -1369,6 +1369,32 @@ describe("MP-A25 (C2, D15) preço zero: aplicar recusa o que deixa serviço a R$
     expect(r.ok).toBe(true);
     expect((await servico(w, w.servico)).preco_centavos).toBe(0);
   });
+
+  it("D20 (mesma regra no aplicar): divergência tem precedência sobre o R$ 0,00 que a troca deixaria; nada gravado", async () => {
+    const w = await mundoDono(a);
+    await corteSobOrcamento(w);
+    const mechas = await semearServico(a, w.empresa, { nome: "Mechas", precoCentavos: 4000 });
+    const r = await aplicar(w, "mudar_preco", [
+      {
+        alvo: "servico",
+        id: mechas,
+        nome: "Mechas",
+        antes: { precoCentavos: 3000 },
+        depois: { precoCentavos: 3500 },
+      },
+      {
+        alvo: "servico",
+        id: w.servico,
+        nome: "Corte",
+        antes: { tipoPreco: "sob_orcamento" },
+        depois: { tipoPreco: "fixo" },
+      },
+    ]);
+    expect(r).toEqual({ ok: false, motivo: "ja_alterado" });
+    expect((await servico(w, mechas)).preco_centavos).toBe(4000);
+    expect((await servico(w, w.servico)).tipo_preco).toBe("sob_orcamento");
+    expect(await contarMudancas(w)).toBe(0);
+  });
 });
 
 describe("MP-U: desfazer", () => {
@@ -1674,13 +1700,31 @@ describe("MP-U: desfazer", () => {
     expect(await regrasDe(w)).toMatchObject({ limite_dono_centavos: null, desconto_maximo_pct: 0 });
   });
 
-  it("MP-U13 serviço a R$ 0 no banco: 0 para 5500 e desfazer dá ok, preço 0, listar devolve as 2 linhas", async () => {
+  it("MP-U13 (D20) serviço fixo a R$ 0 no banco: 0 para 5500 e desfazer dá preco_zerado; o preço continua 5500, 1 linha no histórico", async () => {
     const w = await mundoDono(a);
     await painel(w, "UPDATE public.servicos SET preco_centavos = 0 WHERE id = $1", [w.servico]);
     const id = idDe(await aplicar(w, "mudar_preco", [precoItem(w.servico, 0, 5500)]));
     expect(await precoDe(w, w.servico)).toBe(5500);
-    expect((await desfazer(w, id)).ok).toBe(true);
-    expect(await precoDe(w, w.servico)).toBe(0);
+    expect(await desfazer(w, id)).toEqual({ ok: false, motivo: "preco_zerado" });
+    expect(await precoDe(w, w.servico)).toBe(5500);
+    expect((await servico(w, w.servico)).tipo_preco).toBe("fixo");
+    const pagina = await mudancas.listar(w.empresa);
+    expect(pagina.mudancas).toHaveLength(1);
+  });
+
+  it("MP-U13 (D20, irmão) serviço sob orçamento a R$ 0 no banco: 0 para 5500 e desfazer dá ok, preço 0, listar devolve as 2 linhas", async () => {
+    const w = await mundoDono(a);
+    await painel(
+      w,
+      "UPDATE public.servicos SET preco_centavos = 0, tipo_preco = 'sob_orcamento' WHERE id = $1",
+      [w.servico],
+    );
+    const id = idDe(await aplicar(w, "mudar_preco", [precoItem(w.servico, 0, 5500)]));
+    expect(await precoDe(w, w.servico)).toBe(5500);
+    expect(await desfazer(w, id)).toEqual({ ok: true, mudancaId: expect.any(String) });
+    const linha = await servico(w, w.servico);
+    expect(linha.preco_centavos).toBe(0);
+    expect(linha.tipo_preco).toBe("sob_orcamento");
     const pagina = await mudancas.listar(w.empresa);
     expect(pagina.mudancas).toHaveLength(2);
   });
@@ -1929,7 +1973,7 @@ describe("MP-A26 e MP-A27 (rodada 2): tipo do desfazer (R15) e preço zero que v
   });
 });
 
-describe("MP-U14 (P1, D19) o desfazer não cria preço de R$ 0,00 que nunca existiu", () => {
+describe("MP-U14 (D20, antes P1/D19) o desfazer não deixa serviço a R$ 0,00 fora de sob orçamento", () => {
   /** A mudança de forma do Corte (fixo para sob orçamento), com o preço de 5000 mantido. */
   const corteParaSob = (w: MundoDono): ItemMudanca => ({
     alvo: "servico",
@@ -1937,6 +1981,89 @@ describe("MP-U14 (P1, D19) o desfazer não cria preço de R$ 0,00 que nunca exis
     nome: "Corte",
     antes: { tipoPreco: "fixo" },
     depois: { tipoPreco: "sob_orcamento" },
+  });
+
+  it("cenário da revisão 3 (D20): Corte sob a R$ 0,00; mensagem põe R$ 60,00; o painel troca a forma para fixo; o desfazer recusa preco_zerado, nada gravado", async () => {
+    const w = await mundoDono(a);
+    await painel(
+      w,
+      "UPDATE public.servicos SET preco_centavos = 0, tipo_preco = 'sob_orcamento' WHERE id = $1",
+      [w.servico],
+    );
+    const id = idDe(await aplicar(w, "mudar_preco", [precoItem(w.servico, 0, 6000)]));
+    await painel(w, "UPDATE public.servicos SET tipo_preco = 'fixo' WHERE id = $1", [w.servico]);
+    expect(await desfazer(w, id)).toEqual({ ok: false, motivo: "preco_zerado" });
+    const linha = await servico(w, w.servico);
+    expect(linha.preco_centavos).toBe(6000);
+    expect(linha.tipo_preco).toBe("fixo");
+    expect(await contarMudancas(w)).toBe(1);
+  });
+
+  it("forma final a_partir_de com R$ 0,00 no banco (D20): o desfazer recusa preco_zerado", async () => {
+    const w = await mundoDono(a);
+    await painel(w, "UPDATE public.servicos SET tipo_preco = 'a_partir_de' WHERE id = $1", [
+      w.servico,
+    ]);
+    const id = idDe(
+      await aplicar(w, "mudar_preco", [
+        {
+          alvo: "servico",
+          id: w.servico,
+          nome: "Corte",
+          antes: { tipoPreco: "a_partir_de" },
+          depois: { tipoPreco: "fixo" },
+        },
+      ]),
+    );
+    await painel(w, "UPDATE public.servicos SET preco_centavos = 0 WHERE id = $1", [w.servico]);
+    expect(await desfazer(w, id)).toEqual({ ok: false, motivo: "preco_zerado" });
+    const linha = await servico(w, w.servico);
+    expect(linha.preco_centavos).toBe(0);
+    expect(linha.tipo_preco).toBe("fixo");
+    expect(await contarMudancas(w)).toBe(1);
+  });
+
+  it("divergência tem precedência (D20): a lista em que um serviço divergiu e outro cairia em preco_zerado devolve ja_alterado só com o que divergiu", async () => {
+    const w = await mundoDono(a);
+    const mechas = await semearServico(a, w.empresa, { nome: "Mechas", precoCentavos: 4000 });
+    const id = idDe(
+      await aplicar(w, "mudar_preco", [
+        corteParaSob(w),
+        {
+          alvo: "servico",
+          id: mechas,
+          nome: "Mechas",
+          antes: { precoCentavos: 4000 },
+          depois: { precoCentavos: 4500 },
+        },
+      ]),
+    );
+    // O Corte vai a R$ 0,00 (cairia em preco_zerado) e as Mechas divergem: vale ja_alterado.
+    await painel(w, "UPDATE public.servicos SET preco_centavos = 0 WHERE id = $1", [w.servico]);
+    await painel(w, "UPDATE public.servicos SET preco_centavos = 4800 WHERE id = $1", [mechas]);
+    expect(await desfazer(w, id)).toEqual({
+      ok: false,
+      motivo: "ja_alterado",
+      atual: [{ rotulo: "Mechas: preço", antes: "R$ 45,00", depois: "R$ 48,00" }],
+    });
+    const corte = await servico(w, w.servico);
+    expect(corte.preco_centavos).toBe(0);
+    expect(corte.tipo_preco).toBe("sob_orcamento");
+    expect((await servico(w, mechas)).preco_centavos).toBe(4800);
+    expect(await contarMudancas(w)).toBe(1);
+  });
+
+  it("depois da recusa, o painel põe um preço diferente de zero e o desfazer passa (D20)", async () => {
+    const w = await mundoDono(a);
+    const id = idDe(await aplicar(w, "mudar_preco", [corteParaSob(w)]));
+    await painel(w, "UPDATE public.servicos SET preco_centavos = 0 WHERE id = $1", [w.servico]);
+    expect(await desfazer(w, id)).toEqual({ ok: false, motivo: "preco_zerado" });
+    await painel(w, "UPDATE public.servicos SET preco_centavos = 4000 WHERE id = $1", [w.servico]);
+    expect(await desfazer(w, id)).toEqual({ ok: true, mudancaId: expect.any(String) });
+    const linha = await servico(w, w.servico);
+    expect(linha.tipo_preco).toBe("fixo");
+    expect(linha.preco_centavos).toBe(4000);
+    expect(await contarMudancas(w)).toBe(2);
   });
 
   it("cenário S2: Corte fixo vira sob orçamento; o painel põe R$ 0,00; o desfazer recusa preco_zerado e nada muda", async () => {

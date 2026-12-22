@@ -1020,6 +1020,7 @@ describe("MP-K: concorrência", () => {
     await painel(m, "UPDATE public.acoes_dono SET estado = 'executando' WHERE id = $1", [p.acaoId]);
     const mudancas = criarMudancasConfig({ comEmpresa: a.comEmpresa });
     const gate = adiado();
+    const aplicou = adiado();
     const segurando = comCanalDeAuditoria("modo_dono", () =>
       a.comEmpresa(
         m.c.empresa,
@@ -1032,12 +1033,14 @@ describe("MP-K: concorrência", () => {
             itens: precoCorte(5000, 5500, m.c).itens as ItemMudanca[],
             resumo: RESUMO,
           });
+          // Sinal (sugestão 4): `aplicar` voltou, a linha do serviço já está travada pela transação.
+          aplicou.liberar();
           await gate.promessa;
         },
         { atorId: m.c.conta },
       ),
     );
-    await new Promise((r) => setTimeout(r, 200));
+    await Promise.race([aplicou.promessa, segurando]);
     let vinculoEsperou = false;
     const vinculo = comoDonoAtor(a.dono, m.c.empresa, m.c.conta, (q) =>
       q.query(
@@ -1273,7 +1276,7 @@ describe("MP-K: concorrência", () => {
 
   it("MP-K8 (D14, T1) carga: salvar empresa (duas vezes), horários, serviço, regras do serviço e regras do painel, com aplicar e desfazer juntos; cada rodada lê o valor atual antes de preparar; nenhum 40P01, e um preço gravado e desfeito", async () => {
     // Ambiente próprio com 16 conexões (T1): é com a concorrência alta que o impasse do esquema
-    // antigo aparece. Dentro de 40 s o laço roda o que couber; o caso inteiro fica abaixo de 60 s.
+    // antigo aparece. Dentro de 20 s o laço roda o que couber; o caso inteiro fica abaixo de 90 s.
     const b = await abrirAmbiente(16);
     try {
       const c = await cenaDono(b);
@@ -1290,7 +1293,7 @@ describe("MP-K: concorrência", () => {
           `SELECT to_char(inicio, 'HH24:MI') AS inicio, to_char(fim, 'HH24:MI') AS fim
              FROM public.horarios_funcionamento WHERE dia_semana = 6 ORDER BY inicio`,
         );
-      const fimLaco = Date.now() + 40_000;
+      const fimLaco = Date.now() + 20_000;
       let rodadas = 0;
       let precoGravado = 0;
       let precoDesfeito = 0;
@@ -1323,9 +1326,11 @@ describe("MP-K: concorrência", () => {
               }
             : precoCorte(precoAtual, novoPreco, m.c),
         );
-        // O painel grava o que já está no banco (sábado e preço lidos agora): trava e escreve as
-        // linhas do jeito que o painel faz, sem mudar o valor que a mudança lê como `antes`. Assim
-        // a mudança só diverge do painel quando o painel grava por último (e isso é o certo).
+        // O painel muda de verdade, a cada rodada, a descrição e o desconto máximo do serviço: são
+        // campos que a mensagem de preço não compara. Só UPDATE que muda valor gera linha de
+        // auditoria, e é a auditoria que leva o painel à linha da empresa (FK). Gravar o mesmo valor
+        // não forma o impasse (docs/fatos-da-base.md, MP-K8). A mudança diverge do painel quando o
+        // painel grava por último, e isso é o certo.
         const semana = {
           0: [{ inicio: "09:00", fim: "18:00" }],
           1: [{ inicio: "09:00", fim: "18:00" }],
@@ -1353,13 +1358,13 @@ describe("MP-K: concorrência", () => {
           substituirHorarios(m.c.empresa, m.c.conta, semana),
           alterarServico(m.c.empresa, m.c.conta, m.c.servico, {
             nome: "Corte",
-            descricao: null,
+            descricao: `d${rodadas}`,
             duracaoMin: 30,
             precoCentavos: precoAtual,
           }),
           painelOrc.salvarRegrasDoServico(m.c.empresa, m.c.conta, m.c.servico, {
             tipoPreco: "fixo",
-            descontoMaximoPct: null,
+            descontoMaximoPct: rodadas % 20,
             perguntas: [],
           }),
           painelOrc.salvarRegras(m.c.empresa, m.c.conta, {
@@ -1403,7 +1408,7 @@ describe("MP-K: concorrência", () => {
     } finally {
       await fecharAmbiente(b);
     }
-  }, 60_000);
+  }, 90_000);
 
   it("MP-K9 (D14) painel segura a secretária e pede a empresa: o painel consegue, sem 40P01; a mudança termina ja_alterado", async () => {
     const m = await mundo();

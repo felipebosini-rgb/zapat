@@ -1087,4 +1087,55 @@ describe("MP-D10b (T4) um campo a mais, em cada tipo, recusa", () => {
       ]),
     ).toBe(false);
   });
+
+  /** Um valor diferente de cada lado para cada campo que um item de mudança pode levar. */
+  const VALORES: Record<string, readonly [unknown, unknown]> = {
+    precoCentavos: [5000, 5500],
+    tipoPreco: ["fixo", "a_partir_de"],
+    nome: ["Corte", "Corte masculino"],
+    duracaoMin: [30, 45],
+    ativo: [true, false],
+    descontoMaximoPct: [10, 15],
+    informacoesNegocio: ["a", "b"],
+    tom: ["informal", "formal"],
+    informarPrecos: [true, false],
+    nomeAtendente: ["Ana", "Bia"],
+  };
+  const TIPOS_DE_SECRETARIA: readonly TipoMudanca[] = ["mudar_informacao", "mudar_atendimento"];
+
+  /** Um item do tipo com os campos dados (serviço, ou secretária nos dois tipos de texto). */
+  function itemCom(tipo: TipoMudanca, campos: readonly string[]): ItemMudanca {
+    const antes = Object.fromEntries(campos.map((c) => [c, VALORES[c]?.[0]]));
+    const depois = Object.fromEntries(campos.map((c) => [c, VALORES[c]?.[1]]));
+    return TIPOS_DE_SECRETARIA.includes(tipo)
+      ? ({ alvo: "secretaria", antes, depois } as ItemMudanca)
+      : corte(antes, depois);
+  }
+
+  // Tabela por tipo e campo (sugestão 3 da revisão 3): cada campo que o tipo não aceita, junto de
+  // um campo que ele aceita, é recusado; o campo aceito sozinho passa (o item de teste é válido).
+  it.each([
+    ["mudar_preco", "precoCentavos", "nome"],
+    ["mudar_preco", "precoCentavos", "duracaoMin"],
+    ["mudar_preco", "precoCentavos", "ativo"],
+    ["mudar_preco", "precoCentavos", "descontoMaximoPct"],
+    ["mudar_servico", "nome", "precoCentavos"],
+    ["mudar_servico", "nome", "tipoPreco"],
+    ["mudar_servico", "nome", "descontoMaximoPct"],
+    ["mudar_desconto", "descontoMaximoPct", "precoCentavos"],
+    ["mudar_desconto", "descontoMaximoPct", "tipoPreco"],
+    ["mudar_desconto", "descontoMaximoPct", "nome"],
+    ["mudar_desconto", "descontoMaximoPct", "duracaoMin"],
+    ["mudar_desconto", "descontoMaximoPct", "ativo"],
+    ["mudar_informacao", "informacoesNegocio", "tom"],
+    ["mudar_informacao", "informacoesNegocio", "informarPrecos"],
+    ["mudar_informacao", "informacoesNegocio", "nomeAtendente"],
+    ["mudar_atendimento", "tom", "informacoesNegocio"],
+  ] as const)(
+    "MP-D10b (sugestão 3) %s: %s passa sozinho e recusa com %s no mesmo item",
+    (tipo, aceito, extra) => {
+      expect(tipoAceitaItens(tipo, [itemCom(tipo, [aceito])])).toBe(true);
+      expect(tipoAceitaItens(tipo, [itemCom(tipo, [aceito, extra])])).toBe(false);
+    },
+  );
 });
