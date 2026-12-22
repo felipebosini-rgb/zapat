@@ -16,7 +16,7 @@ Todas as perguntas do briefing foram respondidas pelo Felipe.
 | 2 | Proibições técnicas | Confirmadas |
 | 3 | Segmento do piloto e dado de saúde | Sem dado de saúde (salão, oficina ou similar) |
 | 4 | Disponibilidade e perda de dados | 99,5 % ao mês, até 24 h |
-| 5 | Acesso à Meta | Direto, Axiordos como Tech Provider |
+| 5 | Acesso à Meta | Direto, Axiordos como Tech Provider (em revisão, seção 24) |
 | 6 | Retenção das conversas | 12 meses, depois anonimizar |
 | 7 | Teto de custo variável | R$ 0,50 por conversa |
 | 8 | Onde fica o código | Repositório privado novo no GitHub |
@@ -385,9 +385,29 @@ Decisões técnicas do plano (as 12 perguntas, todas aprovadas como recomendado 
 | Desconto de 100 % | O desconto de 100 % pela regra automática continua podendo dar R$ 0 nesta fatia; rever na 2.1c | Fora do escopo da 2.1b |
 | Pronto quando | Como no briefing | Confirmado |
 
-## 25. Decisões da fatia 2.1c-1 (mudar por mensagem, 21/12/2026)
+## 24. Quem paga as mensagens da Meta (21/12/2026)
 
-A seção 24 (custo das mensagens da Meta) está numa PR própria, ainda aberta em 21/12/2026.
+Desde 01/10/2026 a Meta cobra cada mensagem de resposta entregue pela Cloud API: R$ 0,035 no Brasil, depois de 1.000 grátis por número por mês ([preços](https://developers.facebook.com/documentation/business-messaging/whatsapp/pricing), consultados em 21/12/2026).
+
+| Tema | Decisão | Motivo |
+| --- | --- | --- |
+| Quem paga | Embutido no preço do plano: a Axiordos paga a Meta e a empresa não recebe conta separada. Descartados: a empresa pagar direto à Meta (era o recomendado) e a Axiordos pagar e repassar o valor. | Escolha do Felipe em 21/12/2026: "o cliente quer uma solução pronta". O custo é recuperado no preço do plano |
+| Teto de R$ 0,50 (M8) | Continua contando só as chamadas ao Claude, como o código já faz; o custo da Meta é acompanhado à parte | O teto existe para cortar laço ou abuso do modelo, e a tarifa da Meta não muda com ele |
+
+O que a escolha exige, ainda **sem decisão**, antes da 1.4:
+
+- **Caminho de cobrança.** Tech Provider não tem linha de crédito: a empresa teria de cadastrar o próprio cartão. Para a Axiordos pagar, ela precisa se associar a um Solution Partner ou virar um ([tipos de parceiro](https://developers.facebook.com/documentation/business-messaging/whatsapp/solution-providers/overview)). Isso revê a decisão 5 da seção 9 ("direto").
+- **Preço dos planos.** Custo mensal da Meta com 3, 5 e 8 respostas por conversa (suposição, a medir no piloto), sem lembretes, Modo Dono, excedente, impostos nem taxa de parceiro:
+
+| Plano | 3 | 5 | 8 |
+| --- | --- | --- | --- |
+| Essencial (R$ 450, 300 conversas) | R$ 0 | R$ 17,50 | R$ 49 |
+| Profissional (R$ 980, 800) | R$ 49 | R$ 105 | R$ 189 |
+| Intenso (R$ 1.400, 2.000) | R$ 175 | R$ 315 | R$ 525 |
+
+- **Conversas acima do plano (R11).** A secretária continua atendendo, então o excedente também gera custo da Meta para a Axiordos; o preço do excedente precisa cobri-lo.
+
+## 25. Decisões da fatia 2.1c-1 (mudar por mensagem, 21/12/2026)
 
 Decisões do briefing da fatia 2.1c que valem para a 2.1c-1 (Felipe, 21/12/2026):
 
