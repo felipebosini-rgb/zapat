@@ -42,6 +42,7 @@ import { registrarSecretariaDono } from "./rotas/secretaria-dono.ts";
 import { registrarSecretariaHistorico } from "./rotas/secretaria-historico.ts";
 import { registrarSecretariaSimulador } from "./rotas/secretaria-simulador.ts";
 import { registrarSecretariaSimuladorFoto } from "./rotas/secretaria-simulador-foto.ts";
+import { registrarTema } from "./rotas/tema.ts";
 import { type BuscarSessao, buscarSessaoNoBanco } from "./sessao.ts";
 
 export interface OpcoesServidor {
@@ -303,6 +304,7 @@ export async function criarServidor(opcoes: OpcoesServidor): Promise<FastifyInst
 
   app.get("/", async (_req, reply) => reply.redirect("/entrar", 303));
   registrarAcesso(app);
+  registrarTema(app);
   registrarPainel(app);
   registrarConfiguracao(app);
   registrarAgenda(app);

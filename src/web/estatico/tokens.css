@@ -66,6 +66,24 @@
   --ax-t-resultado: 72px;
   --ax-titulo-largura: 112%;
   --ax-titulo-tracking: -.03em;
+  --ax-titulo-peso: 700;
+  /* Funções de cor da marca (A1). Padrão = o petróleo de hoje. A folha /tema/v1/<cor>.css troca só estas. */
+  --marca: var(--ax-petroleo);
+  --marca-sobre: var(--ax-papel);
+  --marca-sobre-suave: var(--ax-claro2);
+  --marca-hover: var(--ax-petroleo-escuro);
+  --marca-realce: var(--ax-petroleo-hover);
+  --marca-fio: var(--ax-petroleo-fio);
+  --marca-borda: var(--ax-petroleo-borda);
+  --marca-contorno: transparent;
+  --marca-texto: var(--ax-petroleo);
+  --marca-texto-forte: var(--ax-petroleo-escuro);
+  --marca-suave: var(--ax-claro);
+  --marca-campo: var(--ax-campo);
+  /* Cabeçalho do painel: no Firme é a marca; no Delicado, uma faixa clara (ver o bloco do estilo). */
+  --cab-fundo: var(--marca);
+  --cab-sobre: var(--marca-sobre);
+  --cab-fio: transparent;
   --ax-sobre-tracking: .08em;
   --font-titulo: "Archivo", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   --font-texto: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
@@ -89,3 +107,30 @@
 @font-face { font-family: "IBM Plex Sans"; font-style: normal; font-weight: 600; font-display: swap; src: url(fontes/plex-sans-600.woff2) format("woff2"); }
 @font-face { font-family: "IBM Plex Mono"; font-style: normal; font-weight: 400; font-display: swap; src: url(fontes/plex-mono-400.woff2) format("woff2"); }
 @font-face { font-family: "IBM Plex Mono"; font-style: normal; font-weight: 500; font-display: swap; src: url(fontes/plex-mono-500.woff2) format("woff2"); }
+
+/* Cormorant Garamond (Delicado): só os pesos 500 e 600, latim (fontsource 5.3.1, OFL-1.1). */
+@font-face { font-family: "Cormorant Garamond"; font-style: normal; font-weight: 500; font-display: swap; src: url(fontes/cormorant-garamond-500.woff2) format("woff2"); }
+@font-face { font-family: "Cormorant Garamond"; font-style: normal; font-weight: 600; font-display: swap; src: url(fontes/cormorant-garamond-600.woff2) format("woff2"); }
+
+/* Estilo Delicado (cerimonialista, web/app.css do app-cerimonialista). Só vale com data-estilo="delicado" no <html>. */
+[data-estilo="delicado"] {
+  --ax-creme: #f8f5f0;
+  --ax-papel: #ffffff;
+  --ax-tinta: #2e2b27;
+  --ax-mut: #766f67;
+  --ax-linha: #e8e1d7;
+  --surface-page: #f8f5f0;
+  --surface-card: #ffffff;
+  --text-body: #2e2b27;
+  --text-muted: #766f67;
+  --border-default: #e8e1d7;
+  --font-titulo: "Cormorant Garamond", Georgia, "Times New Roman", serif;
+  --ax-titulo-peso: 600;
+  --ax-titulo-largura: 100%;
+  --ax-titulo-tracking: .01em;
+  --ax-raio: 10px;
+  --ax-raio-cartao: 14px;
+  --cab-fundo: var(--surface-card);
+  --cab-sobre: var(--text-body);
+  --cab-fio: var(--border-default);
+}

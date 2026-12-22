@@ -41,7 +41,12 @@ import {
   campoTexto,
   formulario,
 } from "../formularios.ts";
-import { empresaDaConfiguracao, exigirConfigurador, sessaoDaRequisicao } from "../guardas.ts";
+import {
+  empresaDaConfiguracao,
+  exigirConfigurador,
+  sessaoDaRequisicao,
+  temaDaRequisicao,
+} from "../guardas.ts";
 import { type HtmlSeguro, html } from "../html.ts";
 import { paginaErro, renderizarPagina } from "../layout.ts";
 import { navegacaoDoPainel } from "../navegacao.ts";
@@ -196,6 +201,7 @@ export function registrarConfiguracao(app: FastifyInstance): void {
       .type("text/html; charset=utf-8")
       .send(
         renderizarPagina({
+          tema: temaDaRequisicao(req),
           titulo: p.titulo,
           sobretitulo: p.sobretitulo ?? "Configuração",
           area: sessao.papel === "admin_axiordos" ? "Administração" : "Painel",

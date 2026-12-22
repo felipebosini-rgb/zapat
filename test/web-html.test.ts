@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { TEMA_PADRAO } from "../src/dominio/aparencia.ts";
 import { campoTexto } from "../src/web/formularios.ts";
 import { escapar, HtmlSeguro, html, htmlBruto } from "../src/web/html.ts";
 import { renderizarPagina } from "../src/web/layout.ts";
@@ -34,6 +35,7 @@ describe("W2: html`` escapa por padrão", () => {
 
   it("o layout escapa título, área e links", () => {
     const pagina = renderizarPagina({
+      tema: TEMA_PADRAO,
       titulo: ATAQUE,
       sobretitulo: ATAQUE,
       area: ATAQUE,

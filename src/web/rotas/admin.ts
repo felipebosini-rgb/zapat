@@ -14,7 +14,7 @@ import { modeloConvite } from "../../email/modelos.ts";
 import { gerarToken, hashToken } from "../../seguranca/token.ts";
 import { type Erros, errosDeCampo, textoDoCorpo } from "../corpo.ts";
 import { avisoErro, avisoOk, botao, campoSelecao, campoTexto, formulario } from "../formularios.ts";
-import { exigirPapel, sessaoDaRequisicao } from "../guardas.ts";
+import { exigirPapel, sessaoDaRequisicao, temaDaRequisicao } from "../guardas.ts";
 import { type HtmlSeguro, html } from "../html.ts";
 import { paginaErro, renderizarPagina } from "../layout.ts";
 import { csrfParaFormulario } from "../protecao.ts";
@@ -166,6 +166,7 @@ ${botao("Criar conta e enviar convite")}`,
       .type("text/html; charset=utf-8")
       .send(
         renderizarPagina({
+          tema: temaDaRequisicao(req),
           titulo: "Administração",
           sobretitulo: "Axiordos",
           area: "Administração",
