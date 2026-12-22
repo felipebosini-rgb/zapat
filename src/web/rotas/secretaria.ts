@@ -9,6 +9,11 @@ import {
   resolverAvisoDeCota,
 } from "../../db/secretaria-painel.ts";
 import {
+  TEXTO_INCOMPLETA_NA_URL,
+  TEXTO_OK_DESLIGADA,
+  TEXTO_OK_LIGADA,
+} from "../../dominio/ligar-secretaria.ts";
+import {
   INFORMACOES_NEGOCIO_MAX,
   lerNomeAtendente,
   NOME_ATENDENTE_MAX,
@@ -45,8 +50,11 @@ import {
   textoDaCota,
 } from "../secretaria-comum.ts";
 import { formatarDiaHora, telefoneLegivel } from "./agenda.ts";
+import { cartaoDaLigacao, type DadosDoCartao, lerDadosDoCartao } from "./secretaria-ligar.ts";
 
 const SUCESSOS = {
+  ligada: TEXTO_OK_LIGADA,
+  desligada: TEXTO_OK_DESLIGADA,
   salvo: "A configuração da secretária foi salva.",
   resolvido: "Aviso resolvido. A secretária volta a responder nesta conversa.",
   cota_resolvido: "Aviso resolvido.",
@@ -58,6 +66,7 @@ const ehChaveSucesso = (v: unknown): v is ChaveSucesso =>
 /** Avisos que outra tela manda pela URL (chave fixa; a URL nunca leva texto livre). */
 const MENSAGENS_DA_URL = {
   configurar: "Dê um nome à atendente antes de testar a secretária.",
+  incompleta: TEXTO_INCOMPLETA_NA_URL,
 } as const;
 
 type Valores = Record<string, string>;
@@ -143,6 +152,8 @@ export function registrarSecretaria(app: FastifyInstance): void {
       erros?: Erros;
       /** O tom já salvo (a mensagem fixa mostrada é a dele). */
       tomSalvo: Tom;
+      /** A situação da secretária (ligada, mínimo, e-mail da ligação) para o cartão do topo. */
+      ligacao: DadosDoCartao;
     },
   ): FastifyReply {
     const erros = e.erros ?? {};
@@ -155,7 +166,8 @@ export function registrarSecretaria(app: FastifyInstance): void {
       conteudo: (
         csrf,
       ) => html`${e.sucesso ? avisoOk(SUCESSOS[e.sucesso]) : ""}${e.mensagem ? avisoErro(e.mensagem) : ""}
-<div class="ax-cartao">
+${cartaoDaLigacao(csrf, e.ligacao)}
+<div class="ax-cartao" id="configuracao">
 ${ligada ? "" : html`<p class="ax-nota">${TEXTO_DESLIGADA}</p>`}
 <p class="ax-intro">${TEXTO_R7} ${TEXTO_VALE_PARA_PROXIMAS}</p>
 ${formulario({
@@ -190,10 +202,15 @@ ${botao("Salvar")}`,
     "/painel/secretaria",
     guarda,
     async (req, reply) => {
-      const config = await lerConfigSecretaria(empresaDaConfiguracao(req));
+      const empresaId = empresaDaConfiguracao(req);
+      const config = await lerConfigSecretaria(empresaId);
+      const ligacao = await lerDadosDoCartao(empresaId);
       const aviso = req.query.aviso;
+      // "Ligada" só aparece como sucesso se a secretária de fato atende (ligada e com o mínimo).
+      const ok = ehChaveSucesso(req.query.ok) ? req.query.ok : undefined;
+      const sucesso = ok === "ligada" && !ligacao.situacao.atende ? undefined : ok;
       return paginaConfiguracao(req, reply, {
-        ...(ehChaveSucesso(req.query.ok) ? { sucesso: req.query.ok } : {}),
+        ...(sucesso === undefined ? {} : { sucesso }),
         ...(typeof aviso === "string" && Object.hasOwn(MENSAGENS_DA_URL, aviso)
           ? { mensagem: MENSAGENS_DA_URL[aviso as keyof typeof MENSAGENS_DA_URL] }
           : {}),
@@ -204,6 +221,7 @@ ${botao("Salvar")}`,
           informacoes_negocio: config.informacoesNegocio ?? "",
         },
         tomSalvo: config.tom,
+        ligacao,
       });
     },
   );
@@ -220,6 +238,7 @@ ${botao("Salvar")}`,
         valores,
         erros: conferido.erros,
         tomSalvo: atual.tom,
+        ligacao: await lerDadosDoCartao(empresaId),
       });
     }
     const resultado = await salvarConfigSecretaria(empresaId, atorId, conferido.dados);
@@ -229,6 +248,7 @@ ${botao("Salvar")}`,
         valores,
         erros: { [resultado.campo]: "Confira este campo." },
         tomSalvo: atual.tom,
+        ligacao: await lerDadosDoCartao(empresaId),
       });
     }
     return reply.redirect("/painel/secretaria?ok=salvo", 303);

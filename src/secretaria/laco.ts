@@ -27,6 +27,7 @@ import {
   type Vez,
 } from "../db/secretaria-conversas.ts";
 import type { OrcamentoDoCliente, SecretariaOrcamentos } from "../db/secretaria-orcamentos.ts";
+import type { EmpresaId } from "../dominio/empresa-id.ts";
 import { conferirFoto } from "../dominio/orcamentos.ts";
 import {
   type ContextoConversa,
@@ -47,6 +48,7 @@ import {
   ehVezPerdida,
   executarFerramenta,
   PALAVRAS_EXTRAS_DO_ACEITE,
+  type ResultadoFerramenta,
   VezPerdidaNoTurno,
 } from "./ferramentas.ts";
 import {
@@ -109,6 +111,10 @@ export interface OpcoesLaco {
   readonly conversas: SecretariaConversas;
   readonly agenda: SecretariaAgenda;
   readonly configEmpresa: SecretariaConfig;
+  /**
+   * Ligada e com o mínimo (R20). Só o canal `whatsapp` consulta: no simulador nunca é chamada.
+   */
+  readonly situacao: (empresaId: EmpresaId) => Promise<{ readonly atende: boolean }>;
   /** Os orçamentos (fatia 2.1a). Ausente: orçamentos desligados para todas as conversas. */
   readonly orcamentos?: SecretariaOrcamentos;
   readonly log: LogSecretaria;
@@ -129,11 +135,56 @@ export const TURNO_MAX_MS = 150_000;
 export { MENSAGEM_FIXA };
 
 /**
+ * R20: a secretária foi desligada (ou ficou sem o mínimo) no meio do turno. Nada mais é gravado
+ * nem entregue: o turno para e as mensagens pendentes são marcadas como processadas (sem resposta).
+ */
+class DesligadaNoTurno extends Error {
+  constructor() {
+    super("desligada_no_turno");
+    this.name = "DesligadaNoTurno";
+  }
+}
+
+/**
  * O que entra no histórico quando o turno anterior acabou com o aviso `system` por último e o
  * cliente NÃO recebeu a mensagem fixa (queda do processo, vez perdida). Neutro: não afirma nada
  * ao cliente nem ao modelo sobre o que foi dito.
  */
 export const TEXTO_RESPOSTA_NAO_ENVIADA = "(resposta anterior não enviada)";
+
+/**
+ * O que entra no histórico quando a secretária foi desligada (ou ficou sem o mínimo) com a mensagem
+ * do cliente ainda sem resposta. Neutro: diz que a mensagem anterior não deve ser respondida agora, para
+ * que, ligada de novo, a mensagem nova seja a única pendente que o modelo responde (R20).
+ */
+export const TEXTO_NAO_RESPONDIDA_DESLIGADA =
+  "(mensagem anterior sem resposta: a secretária estava desligada. Não responder agora.)";
+
+/**
+ * R20: o resultado de uma ferramenta grava um compromisso com o cliente (o horário confirmado, ou o
+ * aceite de um orçamento). Só o resultado sem erro conta. O conteúdo é JSON lido com cuidado (`unknown`).
+ */
+function ehCompromissoGravado(nome: string, r: ResultadoFerramenta): boolean {
+  if (r.erro) {
+    return false;
+  }
+  if (nome === "confirmar_agendamento") {
+    return true;
+  }
+  if (nome !== "responder_orcamento") {
+    return false;
+  }
+  try {
+    const lido: unknown = JSON.parse(r.conteudo);
+    return (
+      typeof lido === "object" &&
+      lido !== null &&
+      (lido as { resposta?: unknown }).resposta === "aceito"
+    );
+  } catch {
+    return false;
+  }
+}
 
 const RESUMOS_DO_SISTEMA: Readonly<Record<string, string>> = {
   teto_custo: "A conversa atingiu o teto de custo; a secretária parou de responder.",
@@ -296,7 +347,44 @@ export function criarLaco(o: OpcoesLaco): Secretaria {
   // Um turno
   // -------------------------------------------------------------------------------------------
 
+  /** Um turno. Se a secretária for desligada no meio dele, para sem responder (R20). */
   async function executarTurno(
+    vez: Vez,
+    conversaId: string,
+    pendentes: readonly MensagemPendente[],
+    respostas: string[],
+  ): Promise<FimDoTurno> {
+    try {
+      return await executarTurnoDeFato(vez, conversaId, pendentes, respostas);
+    } catch (erro) {
+      if (!(erro instanceof DesligadaNoTurno)) {
+        throw erro;
+      }
+      // Todas as pendentes (não só as deste turno) saem da fila, sem resposta. Mensagem que chegou
+      // durante o turno também fica processada; o laço de fora confere se chegou outra depois.
+      const todas = await conversas.pendentesDoCliente(vez.empresaId, conversaId);
+      await conversas.marcarProcessadas(
+        vez,
+        todas.map((p) => p.id),
+      );
+      // O histórico não pode terminar com a mensagem do cliente sem resposta: quando a secretária
+      // voltar, essa mensagem não deve parecer pendente. Terminando em `assistant`, nada se acrescenta.
+      const historico = await conversas.lerHistorico(vez.empresaId, conversaId);
+      const ultimo = historico.at(-1);
+      if (ultimo !== undefined && ultimo.papel !== "assistant") {
+        await conversas.anexarHistorico(vez, "assistant", [
+          { type: "text", text: TEXTO_NAO_RESPONDIDA_DESLIGADA },
+        ]);
+      }
+      o.log.info(
+        { empresaId: vez.empresaId, conversaId, codigo: "desligada_no_turno" },
+        "secretária desligada no meio do turno",
+      );
+      return { parar: false };
+    }
+  }
+
+  async function executarTurnoDeFato(
     vez: Vez,
     conversaId: string,
     pendentes: readonly MensagemPendente[],
@@ -309,6 +397,25 @@ export function criarLaco(o: OpcoesLaco): Secretaria {
     const conversa = await conversas.lerConversa(empresaId, conversaId);
     if (conversa === null || conversa.estado !== "ativa") {
       return { parar: true };
+    }
+    // R20 (só canal whatsapp): desligada ou sem o mínimo, a secretária não grava nem responde. Depois
+    // que um compromisso foi gravado neste turno (horário confirmado ou aceite de orçamento:
+    // `gravouCompromisso`), só a leitura da ferramenta conta.
+    let gravouCompromisso = false;
+    const naoAtende = async (): Promise<boolean> =>
+      conversa.canal === "whatsapp" && !(await o.situacao(empresaId)).atende;
+    const naoAtendeAntesDaFerramenta = async (): Promise<boolean> => {
+      if (!gravouCompromisso) {
+        return naoAtende();
+      }
+      try {
+        return await naoAtende();
+      } catch {
+        return true;
+      }
+    };
+    if (await naoAtende()) {
+      throw new DesligadaNoTurno();
     }
     const dados = await o.configEmpresa.lerDadosDaEmpresa(empresaId);
     if (dados === null) {
@@ -433,6 +540,9 @@ export function criarLaco(o: OpcoesLaco): Secretaria {
 
     // --- Auxiliares do turno.
     const entregar = async (texto: string): Promise<void> => {
+      if (!gravouCompromisso && (await naoAtende())) {
+        throw new DesligadaNoTurno();
+      }
       await conversas.gravarMensagemSecretaria(vez, texto);
       respostas.push(texto);
       try {
@@ -448,6 +558,9 @@ export function criarLaco(o: OpcoesLaco): Secretaria {
 
     /** Chama o dono pelo sistema e avisa o cliente com a mensagem fixa (uma vez só por turno). */
     const encerrarComDono = async (motivo: MotivoDono, chaveDoResumo: string): Promise<void> => {
+      if (!gravouCompromisso && (await naoAtende())) {
+        throw new DesligadaNoTurno();
+      }
       if (!turno.chamouDono) {
         const r = await conversas.chamarDono(vez, {
           motivo,
@@ -806,6 +919,10 @@ export function criarLaco(o: OpcoesLaco): Secretaria {
         const pedido = montarPedido(modelo);
         estado.chamadas += 1;
 
+        // R20: antes de cada chamada, se não gravou o horário neste turno e está desligada, não chama.
+        if (!gravouCompromisso && (await naoAtende())) {
+          throw new DesligadaNoTurno();
+        }
         const t0 = o.agora();
         let resposta: RespostaModelo | null = null;
         let codigoDoErro: string | null = null;
@@ -876,6 +993,7 @@ export function criarLaco(o: OpcoesLaco): Secretaria {
         const resultados: BlocoOpaco[] = [];
         let estouro = false;
         let estouroDeTempo = false;
+        let interrompidas = 0;
         let recusasAntes = estado.recusas;
         let gatilhoDeFerramenta: MotivoSubida | null = null;
         for (const uso of usos) {
@@ -888,6 +1006,17 @@ export function criarLaco(o: OpcoesLaco): Secretaria {
               type: "tool_result",
               tool_use_id: idDoUso,
               content: JSON.stringify({ erro: "limite_do_turno" }),
+              is_error: true,
+            });
+            continue;
+          }
+          // R20: desligada (ou sem o mínimo) antes desta ferramenta: ela não roda.
+          if (await naoAtendeAntesDaFerramenta()) {
+            interrompidas += 1;
+            resultados.push({
+              type: "tool_result",
+              tool_use_id: idDoUso,
+              content: JSON.stringify({ erro: "interrompido" }),
               is_error: true,
             });
             continue;
@@ -905,6 +1034,9 @@ export function criarLaco(o: OpcoesLaco): Secretaria {
           if (r.erro === false && nome === "confirmar_agendamento") {
             estado.trocas = 0;
           }
+          if (ehCompromissoGravado(nome, r)) {
+            gravouCompromisso = true;
+          }
           resultados.push({
             type: "tool_result",
             tool_use_id: idDoUso,
@@ -913,6 +1045,10 @@ export function criarLaco(o: OpcoesLaco): Secretaria {
           });
         }
         await anexar("user", resultados);
+        // R20: uma ferramenta foi interrompida e nada foi gravado neste turno: para aqui.
+        if (interrompidas > 0 && !gravouCompromisso) {
+          throw new DesligadaNoTurno();
+        }
         if (estado.recusas !== recusasAntes) {
           await conversas.atualizarContadores(vez, { recusasSeguidas: estado.recusas });
           recusasAntes = estado.recusas;
@@ -933,6 +1069,9 @@ export function criarLaco(o: OpcoesLaco): Secretaria {
       // end_turn: guardas de saída, gravação e entrega.
       // A resposta só entra no histórico depois das guardas: a barrada NÃO fica nele (o aviso
       // `system` não pode seguir uma `assistant`) e o histórico continua só crescendo.
+      if (!gravouCompromisso && (await naoAtende())) {
+        throw new DesligadaNoTurno();
+      }
       const avisoComoSystem = (o.avisoDasGuardas ?? "system") === "system";
       const texto = textoDosBlocos(resposta.blocos);
       if (texto === "") {
@@ -998,6 +1137,10 @@ export function criarLaco(o: OpcoesLaco): Secretaria {
     const configEmpresa = await o.configEmpresa.lerConfigSecretaria(empresaId);
     if (configEmpresa.nomeAtendente === null) {
       return { situacao: "recusada", motivo: "nao_configurada" };
+    }
+    // R20: no WhatsApp, desligada ou sem o mínimo não grava nada e não chama o modelo.
+    if (m.canal === "whatsapp" && !(await o.situacao(empresaId)).atende) {
+      return { situacao: "recusada", motivo: "nao_ligada" };
     }
     // Foto (orçamentos): tamanho e tipo pelo CONTEÚDO, antes de abrir ou gravar qualquer coisa.
     const foto = m.foto;

@@ -13,6 +13,7 @@ import {
   limparTudo,
 } from "./ajudantes/agenda.ts";
 import { montarMundoDoLaco } from "./ajudantes/laco.ts";
+import { ligarSecretaria } from "./ajudantes/ligar.ts";
 import { ferramenta, texto } from "./ajudantes/modelo-falso.ts";
 import {
   autorizarTelefone,
@@ -43,6 +44,8 @@ afterAll(async () => {
 beforeEach(async () => {
   await limparTudo(a);
   c = await cenaDono(a);
+  // R20: a secretária de clientes só responde no WhatsApp ligada e com o mínimo.
+  await ligarSecretaria(a, c.empresa);
   chamadasDono = [];
   chamadasCliente = [];
   logsEntrada = [];

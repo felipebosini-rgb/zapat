@@ -3,8 +3,15 @@ import { contarEsperandoRecebido } from "../../db/financeiro-dia.ts";
 import { comEmpresa } from "../../db/index.ts";
 import { contarMarcacoesDoLinkHoje } from "../../db/link-resumo.ts";
 import { contarEsperando } from "../../db/orcamentos-painel.ts";
+import { lerSituacao } from "../../db/secretaria-ligar.ts";
 import { contarAvisos } from "../../db/secretaria-painel.ts";
 import type { EmpresaId } from "../../dominio/empresa-id.ts";
+import {
+  TEXTO_AVISO_DESLIGADA,
+  TEXTO_AVISO_DESLIGADA_EXPLICA,
+  TEXTO_AVISO_PARADA,
+  textoDasFaltas,
+} from "../../dominio/ligar-secretaria.ts";
 import { botao, formulario } from "../formularios.ts";
 import { solicitanteDaRequisicao } from "../guarda-financeiro.ts";
 import { exigirSessao, sessaoDaRequisicao, temaDaRequisicao } from "../guardas.ts";
@@ -112,6 +119,30 @@ async function avisoDaSecretaria(
   }
 }
 
+/**
+ * Aviso da ligação no início: desligada, ou ligada sem o mínimo (R20). Ligada e completa: nada. É
+ * informação de apoio: se falhar, o início continua (o log leva só o tipo do erro).
+ */
+async function avisoDaLigacao(req: FastifyRequest, empresaId: EmpresaId): Promise<HtmlSeguro | ""> {
+  try {
+    const situacao = await lerSituacao(empresaId);
+    if (situacao.atende) {
+      return "";
+    }
+    const texto = situacao.ligada
+      ? html`<strong>${TEXTO_AVISO_PARADA}</strong> ${textoDasFaltas(situacao.minimo)}.`
+      : html`<strong>${TEXTO_AVISO_DESLIGADA}</strong> ${TEXTO_AVISO_DESLIGADA_EXPLICA}`;
+    return html`<p class="ax-nota">${texto} <a href="/painel/secretaria">Ver a secretária</a></p>`;
+  } catch (erro) {
+    const nome = (erro as { name?: unknown }).name;
+    req.log.warn(
+      { tipo: typeof nome === "string" ? nome : "Error" },
+      "aviso da ligação da secretária indisponível",
+    );
+    return "";
+  }
+}
+
 /** "1 atendimento de hoje já aconteceu e espera Recebido." / "N atendimentos de hoje já aconteceram e esperam Recebido." */
 function textoDeAtendimentosEsperandoRecebido(n: number): string {
   return n === 1
@@ -171,6 +202,10 @@ export function registrarPainel(app: FastifyInstance): void {
       sessao.papel === "funcionario" || empresaId === null
         ? ""
         : await avisoDaSecretaria(req, empresaId);
+    const avisoLigacao =
+      sessao.papel === "funcionario" || empresaId === null
+        ? ""
+        : await avisoDaLigacao(req, empresaId);
 
     const avisoOrcamentos =
       sessao.papel === "funcionario" || empresaId === null
@@ -187,6 +222,7 @@ export function registrarPainel(app: FastifyInstance): void {
       conteudo = html`<div class="ax-cartao"><p class="ax-intro">Você está vendo o painel de ${empresa} como administrador da Axiordos.</p>
 ${formulario({ acao: "/admin/parar-atuar", csrf, filhos: botao("Parar de atuar nesta empresa", "linha") })}
 ${avisoFinanceiro}
+${avisoLigacao}
 ${avisoSecretaria}
 ${avisoOrcamentos}
 ${avisoLink}
@@ -196,6 +232,7 @@ ${linksDeConfiguracao()}
       titulo = empresa;
       conteudo = html`<div class="ax-cartao"><p class="ax-intro">Olá, ${sessao.nome}. Este é o painel de ${empresa}.</p><p class="ax-nota">Aqui você configura o seu negócio.</p>
 ${avisoFinanceiro}
+${avisoLigacao}
 ${avisoSecretaria}
 ${avisoOrcamentos}
 ${avisoLink}

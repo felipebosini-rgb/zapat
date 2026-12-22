@@ -278,6 +278,8 @@ export function registrarSecretariaSimuladorFoto(app: FastifyInstance): void {
             switch (r.motivo) {
               case "nao_configurada":
                 return reply.redirect("/painel/secretaria?aviso=configurar", 303);
+              case "nao_ligada":
+                return reply.redirect("/painel/secretaria", 303);
               case "limite_simulador":
                 return paginaDeErro(
                   req,

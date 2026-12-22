@@ -16,6 +16,7 @@ import { comEmpresa as comEmpresaPadrao } from "../db/com-empresa.ts";
 import { criarSecretariaAgenda, type SecretariaAgenda } from "../db/secretaria-agenda.ts";
 import { criarSecretariaConfig, type SecretariaConfig } from "../db/secretaria-config.ts";
 import { criarSecretariaConversas, type SecretariaConversas } from "../db/secretaria-conversas.ts";
+import { criarSecretariaLigar } from "../db/secretaria-ligar.ts";
 import {
   criarSecretariaOrcamentos,
   type SecretariaOrcamentos,
@@ -75,6 +76,8 @@ export type ResultadoReceber =
         | "limite_simulador"
         /** A empresa ainda não deu nome à atendente (o simulador leva à configuração). */
         | "nao_configurada"
+        /** Desligada ou sem o mínimo (R20): no WhatsApp, o cliente não recebe resposta. */
+        | "nao_ligada"
         /** O id externo (R6) já foi tratado. */
         | "duplicada";
     };
@@ -91,6 +94,11 @@ export interface OpcoesSecretaria {
   readonly conversas?: SecretariaConversas;
   readonly agenda?: SecretariaAgenda;
   readonly configEmpresa?: SecretariaConfig;
+  /**
+   * A situação da secretária (ligada e com o mínimo, R20). Padrão: o banco da aplicação. Só o canal
+   * `whatsapp` consulta; o simulador nunca chama.
+   */
+  readonly situacao?: (empresaId: EmpresaId) => Promise<{ readonly atende: boolean }>;
   /**
    * Os orçamentos (fatia 2.1a). Ausente com `conversas` e `agenda` injetadas (testes): orçamentos
    * desligados, em vez de montar um módulo com outro pool. Ausente sem injeção: montado aqui.
@@ -119,6 +127,8 @@ export function criarSecretaria(opcoes: OpcoesSecretaria): Secretaria {
     criarSecretariaAgenda({ comEmpresa: comEmpresaPadrao, cofre: cofre ?? obterCofre() });
   const configEmpresa =
     opcoes.configEmpresa ?? criarSecretariaConfig({ comEmpresa: comEmpresaPadrao });
+  const situacao =
+    opcoes.situacao ?? criarSecretariaLigar({ comEmpresa: comEmpresaPadrao }).lerSituacao;
   const orcamentos =
     opcoes.orcamentos ??
     (opcoes.conversas === undefined && opcoes.agenda === undefined
@@ -135,6 +145,7 @@ export function criarSecretaria(opcoes: OpcoesSecretaria): Secretaria {
     conversas,
     agenda,
     configEmpresa,
+    situacao,
     ...(orcamentos === undefined ? {} : { orcamentos }),
     log: opcoes.log ?? SEM_LOG,
     agora: opcoes.relogio ?? Date.now,

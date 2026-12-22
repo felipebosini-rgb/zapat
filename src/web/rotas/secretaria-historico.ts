@@ -121,6 +121,8 @@ export function registrarSecretariaHistorico(app: FastifyInstance): void {
         empresaId,
         pagina.mudancas.map((m) => m.id),
       );
+      // O e-mail da primeira ligação da secretária (fatia 2.1c-2): uma nota no topo da lista.
+      const textoLigada = textoDoEmail(await avisosEmail.estadoDoAvisoLigada(empresaId));
       const aviso =
         req.query.ok === "desfeita"
           ? avisoOk(TEXTO_DESFEITA)
@@ -134,6 +136,7 @@ export function registrarSecretariaHistorico(app: FastifyInstance): void {
         titulo: "Histórico de mudanças",
         largura: "larga",
         conteudo: () => html`${aviso}
+${textoLigada === null ? "" : html`<p class="ax-nota">E-mail da primeira ligação: ${textoLigada}</p>`}
 <section class="ax-cartao pn-bloco">
 <p class="ax-intro">${TEXTO_INTRO_HISTORICO}</p>
 ${

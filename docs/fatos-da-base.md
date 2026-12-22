@@ -37,6 +37,9 @@ Armadilhas já medidas neste repositório, com origem e data. Só entra o que fo
 - **A suíte de dono só vê a configuração se `diferencas` a ler.** Sem as tabelas de configuração, `afirmou_sem_gravar` acusava todo "sim" de configuração confirmado, porque nenhuma linha mudava para a suíte. Origem: suíte de dono, 22/12/2026.
 - **`horarios_funcionamento` devolve `time` como "08:00:00".** Ler com `to_char(inicio, 'HH24:MI')` para comparar com "08:00". Atendimento fora do funcionamento é recusado pelo banco. Origem: briefing da C-2 (medição da coordenação), 22/12/2026.
 - **Fuso e `mesmoDia`.** Trocar o fuso da empresa por SQL depois de marcar um atendimento que cruza a meia-noite local muda a leitura: sábado aberto até 23:30, atendimento das 22:45, fuso `America/Noronha`, lido como 23:45 a 00:15 com `mesmoDia` falso. Pelo painel a troca é recusada com atendimento futuro, então o caso não acontece por ali; o risco é o aviso "fica fora do horário" contar a menos. Origem: revisão 3 da PR C, 22/12/2026.
+- **`zapat_owner` não cria banco.** Teste de migração sobre base com linhas roda numa transação no `zapat_teste`: desfaz o que a migração criou, semeia, executa o `migrate:up` do arquivo, confere e termina em `ROLLBACK`. Origem: fatia 2.1c-2 PR A, 22/12/2026.
+- **`a.ator` dos testes não é dono de empresa nenhuma:** nome de autor sai "Axiordos". Origem: fatia 2.1c-2 PR A, 22/12/2026.
+- **Empresa de teste nova nasce desligada** (`ligada = false`): teste no canal `whatsapp` precisa de `ligarSecretaria` (`test/ajudantes/ligar.ts`). `montarMundoDoLaco` não liga. Origem: fatia 2.1c-2 PR A, 22/12/2026.
 
 ## Modelo e ferramentas
 
