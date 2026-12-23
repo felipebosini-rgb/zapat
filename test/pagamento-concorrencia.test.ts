@@ -660,8 +660,8 @@ describe("PG35. carga misturada: marcar, cancelar, resolver, liberar, compromiss
         : "sem_codigo",
     );
     expect(codigos, "erros inesperados").toEqual([]);
-    // A carga tem de exercitar os três caminhos: confirmar, devolver e liberar. A folga é de 2 vezes o
-    // mínimo medido (12 a 15 confirmados antes; 10 exigidos).
+    // A carga tem de exercitar os três caminhos: confirmar, devolver e liberar. Medido em 300 rodadas:
+    // 85 a 88 confirmados; exigidos 20.
     expect(contagem.confirmado ?? 0, JSON.stringify(contagem)).toBeGreaterThanOrEqual(20);
     expect(contagem.devolver ?? 0, JSON.stringify(contagem)).toBeGreaterThanOrEqual(10);
     expect(contagem.liberado ?? 0, JSON.stringify(contagem)).toBeGreaterThanOrEqual(10);

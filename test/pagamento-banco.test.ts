@@ -1221,6 +1221,65 @@ describe("PG23. o COMMIT confere: proposto sem cobrança, confirmou sem confirma
     expect(e).toMatchObject({ code: "23514", message: "destino_sem_efeito" });
   });
 
+  it("pagamento confirmou com a reserva não confirmada, havendo outro agendamento confirmado na empresa: falha no COMMIT (destino_sem_efeito)", async () => {
+    const m = await mundoPagamento(a);
+    const outra = await semearReserva(a, m, {
+      inicio: hora("09:00"),
+      telefone: "11999996120",
+      checkout: true,
+    });
+    await confirmarComPagamento(a, m, outra);
+    const minha = await semearReserva(a, m, {
+      inicio: hora("10:00"),
+      telefone: "11999996121",
+      checkout: true,
+    });
+    const e = await falha(
+      a.comEmpresa(
+        m.empresa,
+        (tx) => inserirPagamento(tx, m.empresa, minha.cobrancaId, { destino: "confirmou" }),
+        { atorId: ATOR_PAGAMENTO },
+      ),
+    );
+    expect(e).toMatchObject({ code: "23514", message: "destino_sem_efeito" });
+  });
+
+  it("pagamento com destino devolver sem devolução própria, havendo devolução de outro pagamento da empresa: falha no COMMIT (destino_sem_efeito)", async () => {
+    const m = await mundoPagamento(a);
+    const outra = await semearReserva(a, m, {
+      inicio: hora("09:00"),
+      telefone: "11999996122",
+      checkout: true,
+    });
+    const minha = await semearReserva(a, m, {
+      inicio: hora("10:00"),
+      telefone: "11999996123",
+      checkout: true,
+    });
+    await a.comEmpresa(
+      m.empresa,
+      async (tx) => {
+        const pagamento = await inserirPagamento(tx, m.empresa, outra.cobrancaId, {
+          destino: "devolver",
+        });
+        await tx.query(
+          `INSERT INTO public.devolucoes (empresa_id, pagamento_id, motivo, valor_centavos)
+           VALUES ($1, $2, 'horario_ocupado', 8000)`,
+          [m.empresa, pagamento],
+        );
+      },
+      { atorId: ATOR_PAGAMENTO },
+    );
+    const e = await falha(
+      a.comEmpresa(
+        m.empresa,
+        (tx) => inserirPagamento(tx, m.empresa, minha.cobrancaId, { destino: "devolver" }),
+        { atorId: ATOR_PAGAMENTO },
+      ),
+    );
+    expect(e).toMatchObject({ code: "23514", message: "destino_sem_efeito" });
+  });
+
   // O caso comum do Pix: o pagamento nasce `pending` (destino `nenhum`) e, numa transação depois, vira
   // `approved` com o destino. O INSERT de um pagamento já aprovado não cobre esse caminho.
   async function pendenteGravado(m: Mundo, r: Reserva): Promise<string> {
