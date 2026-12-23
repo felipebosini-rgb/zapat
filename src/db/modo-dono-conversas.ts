@@ -61,6 +61,9 @@ export const CLASSE_TRAVA_DONO = 7305;
 // Tipos
 // ---------------------------------------------------------------------------------------------
 
+/** Uma chamada ao modelo do Modo Dono. `entrevista`: a chamada foi feita pela entrevista guiada (custo à parte). */
+export type ChamadaDoDono = ChamadaRegistrada & { readonly entrevista?: boolean };
+
 export interface ConversaDono {
   readonly id: string;
   readonly empresaId: EmpresaId;
@@ -211,14 +214,14 @@ export interface ModoDonoConversas {
    */
   registrarChamada(
     vez: VezDono,
-    chamada: ChamadaRegistrada,
+    chamada: ChamadaDoDono,
     alertaMicrocentavos?: bigint,
   ): Promise<TotaisDeCusto>;
   /**
    * Soma o custo de uma chamada que já saiu quando a vez do turno acabou no meio dela: não confere
    * o turno, não marca alerta e só grava números (nenhum texto de conversa).
    */
-  registrarChamadaTardia(vez: VezDono, chamada: ChamadaRegistrada): Promise<TotaisDeCusto>;
+  registrarChamadaTardia(vez: VezDono, chamada: ChamadaDoDono): Promise<TotaisDeCusto>;
   /** O teto de custo foi atingido: grava `teto_em` uma vez. `false` se já estava gravado. */
   marcarTeto(vez: VezDono): Promise<boolean>;
   /** Sobe o modelo (uma vez e não desce). `false` se já tinha subido ou o modelo é o mesmo. */
@@ -481,7 +484,7 @@ export function criarModoDonoConversas({
   async function gravarChamadaNaTransacao(
     tx: Transacao,
     vez: VezDono,
-    c: ChamadaRegistrada,
+    c: ChamadaDoDono,
     micro: bigint,
     alertaMicrocentavos: bigint | undefined,
   ): Promise<TotaisDeCusto> {
@@ -490,9 +493,9 @@ export function criarModoDonoConversas({
            (empresa_id, conversa_dono_id, turno_id, modelo, esforco, motivo, motivo_subida,
             tokens_entrada, tokens_saida, tokens_cache_leitura, tokens_cache_escrita_5m,
             tokens_cache_escrita_1h, custo_nano_usd, cambio_centavos_por_dolar,
-            custo_microcentavos, stop_reason, erro, duracao_ms)
+            custo_microcentavos, stop_reason, erro, duracao_ms, entrevista)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13::bigint, $14,
-                 $15::bigint, $16, $17, $18)`,
+                 $15::bigint, $16, $17, $18, $19)`,
       [
         vez.empresaId,
         vez.conversaDonoId,
@@ -512,6 +515,7 @@ export function criarModoDonoConversas({
         c.stopReason,
         c.erro,
         c.duracaoMs,
+        c.entrevista ?? false,
       ],
     );
     const { rows } = await tx.query<{ nano: string; micro: string; alertou: boolean }>(

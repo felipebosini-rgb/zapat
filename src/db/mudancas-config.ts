@@ -2,9 +2,14 @@
 // configuração que o dono pede pelo WhatsApp ou pelo painel. Roda sobre `comEmpresa` (RLS por
 // empresa). Nenhum log, nenhum `SELECT *`, nenhum `.message` de erro do banco: só `code` e
 // `constraint`. Regra de ordem das travas e da conferência: briefing 3.3.
+//
+// Fatia 2.1c-2 PR B, etapa 2: profissionais, perguntas, equipe e ligar/desligar a secretária; o
+// e-mail único da entrevista (`aviso_na_ligacao`); leitura tolerante (`legivel`). A trava 7306 e os
+// efeitos de ligar vêm de `ligacao-comum.ts`, que o painel também usa.
 
 import { type ContaId, parseContaId } from "../dominio/conta-id.ts";
 import type { EmpresaId } from "../dominio/empresa-id.ts";
+import { minimoCompleto } from "../dominio/ligar-secretaria.ts";
 import {
   AUTOR_SEM_DONO,
   type CamposServico,
@@ -15,11 +20,19 @@ import {
   lerItens,
   mexeEmDinheiro,
   resumoDoDesfazer,
+  type ServicoDoProfissional,
+  TIPOS_MUDANCA,
   type TipoMudanca,
   tipoAceitaItens,
 } from "../dominio/mudancas.ts";
 import { lerUuid } from "../dominio/uuid.ts";
 import type { ComEmpresa, Transacao } from "./com-empresa.ts";
+import {
+  efeitosDeLigar,
+  ehMinimoRecusado,
+  lerMinimo,
+  travarMudancasDaEmpresa,
+} from "./ligacao-comum.ts";
 
 /** Itens de uma mudança, o resumo (caracteres) e os textos de erro: mesmo teto do Modo Dono. */
 const RESUMO_MUDANCA_MAX = 4000;
@@ -61,7 +74,12 @@ export type ResultadoAplicar =
   | { readonly ok: true; readonly mudancaId: string; readonly avisos: number }
   | {
       readonly ok: false;
-      readonly motivo: "ja_alterado" | "nao_encontrado" | "nome_repetido" | "dado_invalido";
+      readonly motivo:
+        | "ja_alterado"
+        | "nao_encontrado"
+        | "nome_repetido"
+        | "dado_invalido"
+        | "minimo_incompleto";
     };
 
 export type ResultadoDesfazer =
@@ -74,7 +92,10 @@ export type ResultadoDesfazer =
         | "nao_e_mudanca"
         | "nome_repetido"
         | "nao_encontrado"
-        | "preco_zerado";
+        | "preco_zerado"
+        | "minimo_incompleto"
+        | "tem_agendamento"
+        | "versao_nova";
     };
 
 export interface CursorDeMudancas {
@@ -97,6 +118,10 @@ export interface MudancaDetalhada {
   readonly desfazId: string | null;
   /** Quem desfez esta mudança e quando, ou `null`. */
   readonly desfeita: { readonly id: string; readonly em: Date } | null;
+  /** `false` se o tipo ou os itens não são de uma versão que esta leitura conhece (sem itens nem linhas). */
+  readonly legivel: boolean;
+  /** O aviso de dinheiro desta mudança foi para o e-mail da primeira ligação (não saiu agora). */
+  readonly avisoNaLigacao: boolean;
 }
 
 export interface PaginaDeMudancas {
@@ -104,20 +129,28 @@ export interface PaginaDeMudancas {
   readonly proximo: CursorDeMudancas | null;
 }
 
-/** Resultado interno da rotina de 3.3: `divergencias` só existe para o desfazer. */
+/** Motivos da conferência (interna): `divergencias` só vem com `ja_alterado`. */
+type MotivoDaConferencia =
+  | "ja_alterado"
+  | "nao_encontrado"
+  | "nome_repetido"
+  | "dado_invalido"
+  | "preco_zerado"
+  | "minimo_incompleto"
+  | "tem_agendamento";
+
 type Conferencia =
   | {
       readonly ok: false;
-      readonly motivo:
-        | "ja_alterado"
-        | "nao_encontrado"
-        | "nome_repetido"
-        | "dado_invalido"
-        | "preco_zerado";
+      readonly motivo: MotivoDaConferencia;
       readonly divergencias: readonly ItemMudanca[];
     }
   /** Os itens EFETIVOS: os da chamada, com o desligamento da cobrança que o sistema acrescentou. */
-  | { readonly ok: true; readonly itens: readonly ItemMudanca[] };
+  | {
+      readonly ok: true;
+      readonly itens: readonly ItemMudanca[];
+      readonly avisosLigada: number;
+    };
 
 type LinhaServico = {
   id: string;
@@ -127,14 +160,18 @@ type LinhaServico = {
   tipo_preco: string;
   ativo: boolean;
   desconto_maximo_pct: number | null;
+  perguntas_orcamento: string[];
   cobrar_online: boolean;
 };
+type LinhaProfissional = { id: string; ativo: boolean };
 type LinhaRegras = { desconto_maximo_pct: number; limite_dono_centavos: number | null };
 type LinhaSecretaria = {
   nome_atendente: string | null;
   tom: string;
   informar_precos: boolean;
   informacoes_negocio: string | null;
+  ligada: boolean;
+  primeira_ligacao_em: Date | null;
 };
 type LinhaMudanca = {
   id: string;
@@ -149,6 +186,7 @@ type LinhaMudanca = {
   desfaz_id: string | null;
   desfeita_id: string | null;
   desfeita_em: Date | null;
+  aviso_na_ligacao: boolean;
 };
 
 /** Campo do serviço (como está em `ItemMudanca`) e a coluna de `servicos`. */
@@ -163,6 +201,7 @@ const COLUNA_DO_CAMPO = {
 } as const;
 
 const NOME_DA_TRAVA_DO_SERVICO = "servicos_empresa_nome_idx";
+const NOME_DA_TRAVA_DO_PROFISSIONAL = "profissionais_empresa_nome_idx";
 
 /** Os campos de um registro que o item mexe (só os que estão em `antes`). */
 function escolher(
@@ -185,6 +224,20 @@ function mesmosIntervalos(
   );
 }
 
+/** Os dois conjuntos têm os mesmos ids (a ordem não conta). */
+function mesmoConjunto(a: readonly string[], b: readonly string[]): boolean {
+  const dois = new Set(b);
+  return new Set(a).size === dois.size && a.every((x) => dois.has(x));
+}
+
+function listaIgual(a: readonly string[], b: readonly string[]): boolean {
+  return a.length === b.length && a.every((x, i) => x === b[i]);
+}
+
+function semRepetir(ids: readonly string[]): string[] {
+  return [...new Set(ids)];
+}
+
 function ehErroDeBanco(e: unknown, codigo: string, constraint?: string): boolean {
   const x = e as { code?: unknown; constraint?: unknown } | null;
   return (
@@ -195,11 +248,9 @@ function ehErroDeBanco(e: unknown, codigo: string, constraint?: string): boolean
   );
 }
 
-/**
- * Trava consultiva "mudanças da empresa" (classe 7306, D14): põe em fila as mudanças e os desfazer
- * da mesma empresa entre si, antes de qualquer linha. Não trava linha nenhuma.
- */
-const CLASSE_TRAVA_MUDANCAS = 7306;
+function ehTipoDeMudanca(tipo: string): tipo is TipoMudanca {
+  return (TIPOS_MUDANCA as readonly string[]).includes(tipo);
+}
 
 /** A empresa existe? Leitura simples, sem trava (empresa inexistente: `nao_encontrado`). */
 async function empresaExiste(tx: Transacao, empresaId: EmpresaId): Promise<boolean> {
@@ -207,17 +258,9 @@ async function empresaExiste(tx: Transacao, empresaId: EmpresaId): Promise<boole
   return r.rows.length === 1;
 }
 
-/** Trava 1 (D14): a fila de mudanças e desfazer da empresa, pela trava consultiva 7306. */
-async function travarMudancasDaEmpresa(tx: Transacao, empresaId: EmpresaId): Promise<void> {
-  await tx.query("SELECT pg_advisory_xact_lock($1::int, hashtext($2::text))", [
-    CLASSE_TRAVA_MUDANCAS,
-    `mudancas:${empresaId}`,
-  ]);
-}
-
 /**
- * A linha da empresa (D14, passo 3): `FOR NO KEY UPDATE`, e só quando há item de horário ou de
- * endereço, depois das linhas de serviços, regras e secretária. Sem linha: `false`.
+ * A linha da empresa (D14): `FOR NO KEY UPDATE`, e só quando há item de horário ou de
+ * endereço, por último entre as travas. Sem linha: `false`.
  */
 async function travarLinhaDaEmpresa(tx: Transacao, empresaId: EmpresaId): Promise<boolean> {
   const r = await tx.query("SELECT 1 FROM public.empresas WHERE id = $1 FOR NO KEY UPDATE", [
@@ -246,6 +289,108 @@ function deixaPrecoZero(item: ItemMudanca, servicos: ReadonlyMap<string, LinhaSe
   const precoFinal = depois.precoCentavos ?? linha.preco_centavos;
   const formaFinal = depois.tipoPreco ?? linha.tipo_preco;
   return precoFinal === 0 && formaFinal !== "sob_orcamento";
+}
+
+/** Serviços (id e nome, ativo) pelos ids, numa consulta só, sem trava (conferência de serviço novo na lista). */
+async function servicosPorId(
+  tx: Transacao,
+  ids: readonly string[],
+): Promise<Map<string, { nome: string; ativo: boolean }>> {
+  const mapa = new Map<string, { nome: string; ativo: boolean }>();
+  if (ids.length === 0) {
+    return mapa;
+  }
+  const r = await tx.query<{ id: string; nome: string; ativo: boolean }>(
+    "SELECT id, nome, ativo FROM public.servicos WHERE id = ANY($1::uuid[])",
+    [ids],
+  );
+  for (const linha of r.rows) {
+    mapa.set(linha.id, { nome: linha.nome, ativo: linha.ativo });
+  }
+  return mapa;
+}
+
+/** Os vínculos atuais dos profissionais (só depois de travados), com o nome de cada serviço. */
+async function vinculosDos(
+  tx: Transacao,
+  ids: readonly string[],
+): Promise<Map<string, ServicoDoProfissional[]>> {
+  const mapa = new Map<string, ServicoDoProfissional[]>();
+  for (const id of ids) {
+    mapa.set(id, []);
+  }
+  if (ids.length === 0) {
+    return mapa;
+  }
+  const r = await tx.query<{ profissional_id: string; servico_id: string; nome: string }>(
+    `SELECT ps.profissional_id, ps.servico_id, s.nome
+       FROM public.profissionais_servicos ps
+       JOIN public.servicos s ON s.id = ps.servico_id
+      WHERE ps.profissional_id = ANY($1::uuid[])
+      ORDER BY lower(s.nome), s.id`,
+    [ids],
+  );
+  for (const linha of r.rows) {
+    mapa.get(linha.profissional_id)?.push({ id: linha.servico_id, nome: linha.nome });
+  }
+  return mapa;
+}
+
+/** Os serviços que um item de profissional põe na lista (criado, ou vínculos depois). */
+function servicosDepois(item: ItemMudanca): readonly ServicoDoProfissional[] {
+  if (item.alvo !== "profissional" || !("servicos" in item.depois)) {
+    return [];
+  }
+  return item.depois.servicos;
+}
+
+/** Os serviços que um item de profissional acrescenta à lista (todos, se é criado). */
+function servicosAcrescentados(item: ItemMudanca): readonly ServicoDoProfissional[] {
+  if (item.alvo !== "profissional") {
+    return [];
+  }
+  const novos = servicosDepois(item);
+  if (item.antes === null || !("servicos" in item.antes)) {
+    return novos;
+  }
+  const antigos = new Set(item.antes.servicos.map((s) => s.id));
+  return novos.filter((s) => !antigos.has(s.id));
+}
+
+/**
+ * Um serviço acrescentado à lista de um profissional: não existe (`nao_encontrado`) ou, ao aplicar,
+ * está desativado (`ja_alterado`). No desfazer, o desativado não impede.
+ */
+function motivoDoServicoAcrescentado(
+  ids: readonly string[],
+  servicos: ReadonlyMap<string, { nome: string; ativo: boolean }>,
+  aplicando: boolean,
+): MotivoDaConferencia | null {
+  if (ids.some((id) => !servicos.has(id))) {
+    return "nao_encontrado";
+  }
+  if (aplicando && ids.some((id) => servicos.get(id)?.ativo === false)) {
+    return "ja_alterado";
+  }
+  return null;
+}
+
+/**
+ * Entrevista em andamento e secretária nunca ligada: o e-mail de dinheiro desta mudança fica para a
+ * primeira ligação (um e-mail só, com o preço final). Uma consulta, na transação, depois da gravação
+ * e sob a trava 7306. Sem linha de `secretaria_config` conta como nunca ligada.
+ */
+async function entrevistaSemLigar(tx: Transacao, empresaId: EmpresaId): Promise<boolean> {
+  const r = await tx.query<{ n: boolean }>(
+    `SELECT EXISTS (SELECT 1 FROM public.entrevista_config
+                     WHERE empresa_id = $1 AND situacao = 'em_andamento')
+            AND NOT COALESCE(
+              (SELECT c.primeira_ligacao_em IS NOT NULL
+                 FROM public.secretaria_config c WHERE c.empresa_id = $1),
+              false) AS n`,
+    [empresaId],
+  );
+  return r.rows[0]?.n === true;
 }
 
 /**
@@ -288,15 +433,17 @@ function acrescentarDesligamentoDaCobranca(
 }
 
 /**
- * A rotina de 3.3 sobre uma lista de itens (ordem de D14): empresa existe (leitura simples), trava 1
- * (7306), SAVEPOINT, serviços por id, regras e secretária, linha da empresa (só com horário ou
- * endereço), conferência, D20, gravação. Divergência, nome repetido ou preço zero: `ROLLBACK TO
- * SAVEPOINT` e nada gravado. `aplicando` só escolhe o motivo do D20 (`dado_invalido` em `aplicar`,
- * `preco_zerado` no desfazer).
+ * A rotina de 3.3 sobre uma lista de itens (ordem de D14, estendida): empresa existe (leitura
+ * simples), trava 1 (7306), SAVEPOINT, serviços por id (com as perguntas), profissionais por id e os
+ * vínculos deles, regras e secretária, equipe, linha da empresa (só com horário ou endereço),
+ * conferência, D20, mínimo da secretária, gravação e efeitos de ligar. Divergência, nome repetido,
+ * preço zero ou mínimo: `ROLLBACK TO SAVEPOINT` e nada gravado. `aplicando` escolhe o motivo do D20
+ * (`dado_invalido` em `aplicar`, `preco_zerado` no desfazer) e o que o desfazer deixa passar.
  */
 async function conferirEGravar(
   tx: Transacao,
   empresaId: EmpresaId,
+  atorId: ContaId,
   itens: readonly ItemMudanca[],
   aplicando: boolean,
 ): Promise<Conferencia> {
@@ -306,7 +453,7 @@ async function conferirEGravar(
   await travarMudancasDaEmpresa(tx, empresaId);
   await tx.query("SAVEPOINT mudancas_itens");
   const recusar = async (
-    motivo: "ja_alterado" | "nao_encontrado" | "nome_repetido" | "dado_invalido" | "preco_zerado",
+    motivo: MotivoDaConferencia,
     divergencias: readonly ItemMudanca[] = [],
   ): Promise<Conferencia> => {
     await tx.query("ROLLBACK TO SAVEPOINT mudancas_itens");
@@ -314,14 +461,16 @@ async function conferirEGravar(
   };
 
   try {
-    // Serviços com `antes`, numa consulta só, em ordem de id (a primeira trava de linha).
-    const idsServico = itens.flatMap((i) =>
-      i.alvo === "servico" && i.antes !== null ? [i.id] : [],
-    );
+    // 1. Serviços: os com `antes` e os das perguntas, numa consulta só, em ordem de id.
+    const idsServico = semRepetir([
+      ...itens.flatMap((i) => (i.alvo === "servico" && i.antes !== null ? [i.id] : [])),
+      ...itens.flatMap((i) => (i.alvo === "servico_perguntas" ? [i.id] : [])),
+    ]);
     const servicos = new Map<string, LinhaServico>();
     if (idsServico.length > 0) {
       const r = await tx.query<LinhaServico>(
         `SELECT id, nome, duracao_min, preco_centavos, tipo_preco, ativo, desconto_maximo_pct,
+                perguntas_orcamento,
                 cobrar_online
            FROM public.servicos WHERE id = ANY($1::uuid[]) ORDER BY id FOR NO KEY UPDATE`,
         [idsServico],
@@ -331,7 +480,33 @@ async function conferirEGravar(
       }
     }
 
-    // Regras e secretária: as linhas padrão (se faltam) e depois travadas, se o item as usa.
+    // 2. Profissionais com `antes`: uma consulta, depois dos serviços; e só então os vínculos deles.
+    const idsProfissional = semRepetir(
+      itens.flatMap((i) => (i.alvo === "profissional" && i.antes !== null ? [i.id] : [])),
+    );
+    const profissionais = new Map<string, LinhaProfissional>();
+    if (idsProfissional.length > 0) {
+      const r = await tx.query<LinhaProfissional>(
+        `SELECT id, ativo FROM public.profissionais
+          WHERE id = ANY($1::uuid[]) ORDER BY id FOR NO KEY UPDATE`,
+        [idsProfissional],
+      );
+      for (const linha of r.rows) {
+        profissionais.set(linha.id, linha);
+      }
+    }
+    const idsDeVinculo = semRepetir(
+      itens.flatMap((i) =>
+        i.alvo === "profissional" && i.antes !== null && "servicos" in i.antes ? [i.id] : [],
+      ),
+    );
+    const vinculos = await vinculosDos(tx, idsDeVinculo);
+    const servicosNovos = await servicosPorId(
+      tx,
+      semRepetir(itens.flatMap((i) => servicosAcrescentados(i).map((s) => s.id))),
+    );
+
+    // 3. Regras e secretária: as linhas padrão (se faltam) e depois travadas, se o item as usa.
     const temRegras = itens.some((i) => i.alvo === "regras");
     const temSecretaria = itens.some((i) => i.alvo === "secretaria");
     if (temRegras) {
@@ -357,7 +532,7 @@ async function conferirEGravar(
     let secretaria: LinhaSecretaria | null = null;
     if (temSecretaria) {
       const r = await tx.query<LinhaSecretaria>(
-        `SELECT nome_atendente, tom, informar_precos, informacoes_negocio
+        `SELECT nome_atendente, tom, informar_precos, informacoes_negocio, ligada, primeira_ligacao_em
            FROM public.secretaria_config WHERE empresa_id = $1 FOR NO KEY UPDATE`,
         [empresaId],
       );
@@ -419,6 +594,87 @@ async function conferirEGravar(
             depois: Object.fromEntries(diferem.map((k) => [k, linha[COLUNA_DO_CAMPO[k]]])) as never,
           });
         }
+      } else if (item.alvo === "servico_perguntas") {
+        const linha = servicos.get(item.id);
+        if (!linha) {
+          return await recusar("nao_encontrado");
+        }
+        if (!listaIgual(linha.perguntas_orcamento, item.antes)) {
+          divergencias.push({
+            alvo: "servico_perguntas",
+            id: item.id,
+            nome: item.nome,
+            antes: item.antes,
+            depois: [...linha.perguntas_orcamento],
+          });
+        }
+      } else if (item.alvo === "profissional" && item.antes === null) {
+        const existe = await tx.query("SELECT 1 FROM public.profissionais WHERE id = $1", [
+          item.id,
+        ]);
+        if (existe.rows.length > 0) {
+          return await recusar("ja_alterado");
+        }
+        const mesmoNome = await tx.query(
+          "SELECT 1 FROM public.profissionais WHERE lower(nome) = lower($1)",
+          [item.depois.nome],
+        );
+        if (mesmoNome.rows.length > 0) {
+          return await recusar("nome_repetido");
+        }
+        const motivo = motivoDoServicoAcrescentado(
+          servicosAcrescentados(item).map((s) => s.id),
+          servicosNovos,
+          aplicando,
+        );
+        if (motivo !== null) {
+          return await recusar(motivo);
+        }
+      } else if (item.alvo === "profissional" && item.antes !== null && "ativo" in item.antes) {
+        const prof = profissionais.get(item.id);
+        if (!prof) {
+          return await recusar("nao_encontrado");
+        }
+        if (prof.ativo !== item.antes.ativo) {
+          divergencias.push({
+            alvo: "profissional",
+            id: item.id,
+            nome: item.nome,
+            antes: { ativo: item.antes.ativo },
+            depois: { ativo: prof.ativo },
+          });
+        }
+      } else if (item.alvo === "profissional" && item.antes !== null && "servicos" in item.antes) {
+        const prof = profissionais.get(item.id);
+        if (!prof) {
+          return await recusar("nao_encontrado");
+        }
+        if (aplicando && !prof.ativo) {
+          return await recusar("ja_alterado");
+        }
+        const atuais = vinculos.get(item.id) ?? [];
+        if (
+          !mesmoConjunto(
+            item.antes.servicos.map((s) => s.id),
+            atuais.map((s) => s.id),
+          )
+        ) {
+          divergencias.push({
+            alvo: "profissional",
+            id: item.id,
+            nome: item.nome,
+            antes: item.antes,
+            depois: { servicos: atuais },
+          });
+        }
+        const motivo = motivoDoServicoAcrescentado(
+          servicosAcrescentados(item).map((s) => s.id),
+          servicosNovos,
+          aplicando,
+        );
+        if (motivo !== null) {
+          return await recusar(motivo);
+        }
       } else if (item.alvo === "horario") {
         const r = await tx.query<{ inicio: string; fim: string }>(
           `SELECT to_char(inicio, 'HH24:MI') AS inicio, to_char(fim, 'HH24:MI') AS fim
@@ -444,11 +700,13 @@ async function conferirEGravar(
           });
         }
       } else if (item.alvo === "secretaria") {
-        const linha = secretaria ?? {
+        const linha: LinhaSecretaria = secretaria ?? {
           nome_atendente: null,
           tom: "informal",
           informar_precos: true,
           informacoes_negocio: null,
+          ligada: false,
+          primeira_ligacao_em: null,
         };
         const antes = item.antes as Record<string, unknown>;
         const banco: Record<string, unknown> = {
@@ -456,6 +714,7 @@ async function conferirEGravar(
           tom: linha.tom,
           informarPrecos: linha.informar_precos,
           informacoesNegocio: linha.informacoes_negocio,
+          ligada: linha.ligada,
         };
         const diferem = Object.keys(antes).filter((k) => !mesmoValor(antes[k], banco[k]));
         if (diferem.length > 0) {
@@ -489,12 +748,21 @@ async function conferirEGravar(
     if (itens.some((item) => deixaPrecoZero(item, servicos))) {
       return await recusar(aplicando ? "dado_invalido" : "preco_zerado");
     }
+    // Ligar: o mínimo é relido agora, antes da gravação; o gatilho do banco confere de novo no UPDATE
+    // (corrida com o painel vira `minimo_incompleto` no `catch`).
+    const ligando = itens.find((i) => i.alvo === "secretaria" && i.depois.ligada === true);
+    if (ligando !== undefined && !minimoCompleto(await lerMinimo(tx))) {
+      return await recusar("minimo_incompleto");
+    }
+    // Só se passa de desligada para ligada aqui: a divergência já garantiu que `ligada` estava false.
+    const primeiraLigacao = (secretaria?.primeira_ligacao_em ?? null) === null;
 
     // Cobrança na reserva (etapa 3): depois do D20, o item que tira o preço fixo acima de zero
     // com a cobrança ligada ganha o desligamento. Gravação e retorno usam os itens efetivos.
     const efetivos = acrescentarDesligamentoDaCobranca(itens, servicos);
 
-    // Gravação: serviços (atualiza e cria), depois vínculos, horários, regras, secretaria, empresa.
+    // Gravação: serviços (atualiza e cria), perguntas, equipe, profissionais, horários, regras,
+    // secretária, empresa.
     for (const item of efetivos) {
       if (item.alvo !== "servico") {
         continue;
@@ -540,6 +808,15 @@ async function conferirEGravar(
       }
     }
     for (const item of efetivos) {
+      if (item.alvo !== "servico_perguntas") {
+        continue;
+      }
+      await tx.query("UPDATE public.servicos SET perguntas_orcamento = $2::text[] WHERE id = $1", [
+        item.id,
+        item.depois,
+      ]);
+    }
+    for (const item of efetivos) {
       if (item.alvo !== "servico_equipe") {
         continue;
       }
@@ -548,6 +825,51 @@ async function conferirEGravar(
           "INSERT INTO public.profissionais_servicos (empresa_id, profissional_id, servico_id) VALUES ($1, $2, $3)",
           [empresaId, profissional, item.id],
         );
+      }
+    }
+    for (const item of efetivos) {
+      if (item.alvo !== "profissional") {
+        continue;
+      }
+      if (item.antes === null) {
+        await tx.query(
+          "INSERT INTO public.profissionais (id, empresa_id, nome) VALUES ($1, $2, $3)",
+          [item.id, empresaId, item.depois.nome],
+        );
+        const novos = item.depois.servicos.map((s) => s.id);
+        if (novos.length > 0) {
+          await tx.query(
+            `INSERT INTO public.profissionais_servicos (empresa_id, profissional_id, servico_id)
+             SELECT $1, $2, s FROM unnest($3::uuid[]) AS s`,
+            [empresaId, item.id, novos],
+          );
+        }
+      } else if ("ativo" in item.antes) {
+        const d = item.depois as { ativo: boolean };
+        await tx.query("UPDATE public.profissionais SET ativo = $2 WHERE id = $1", [
+          item.id,
+          d.ativo,
+        ]);
+      } else if (item.alvo === "profissional" && item.antes !== null && "servicos" in item.antes) {
+        // Vínculos: só o que saiu é apagado e só o que entrou é criado (o que ficou não muda de linha).
+        const antigos = item.antes.servicos.map((s) => s.id);
+        const novos = servicosDepois(item).map((s) => s.id);
+        const saiu = antigos.filter((id) => !novos.includes(id));
+        const entrou = novos.filter((id) => !antigos.includes(id));
+        if (saiu.length > 0) {
+          await tx.query(
+            `DELETE FROM public.profissionais_servicos
+              WHERE empresa_id = $1 AND profissional_id = $2 AND servico_id = ANY($3::uuid[])`,
+            [empresaId, item.id, saiu],
+          );
+        }
+        if (entrou.length > 0) {
+          await tx.query(
+            `INSERT INTO public.profissionais_servicos (empresa_id, profissional_id, servico_id)
+             SELECT $1, $2, s FROM unnest($3::uuid[]) AS s`,
+            [empresaId, item.id, entrou],
+          );
+        }
       }
     }
     for (const item of efetivos) {
@@ -589,7 +911,8 @@ async function conferirEGravar(
              nome_atendente = CASE WHEN $2::boolean THEN $3::text ELSE nome_atendente END,
              tom = CASE WHEN $4::boolean THEN $5::text ELSE tom END,
              informar_precos = CASE WHEN $6::boolean THEN $7::boolean ELSE informar_precos END,
-             informacoes_negocio = CASE WHEN $8::boolean THEN $9::text ELSE informacoes_negocio END
+             informacoes_negocio = CASE WHEN $8::boolean THEN $9::text ELSE informacoes_negocio END,
+             ligada = CASE WHEN $10::boolean THEN $11::boolean ELSE ligada END
            WHERE empresa_id = $1`,
           [
             empresaId,
@@ -601,6 +924,8 @@ async function conferirEGravar(
             d.informarPrecos ?? null,
             mexe("informacoesNegocio"),
             d.informacoesNegocio ?? null,
+            mexe("ligada"),
+            d.ligada ?? null,
           ],
         );
       } else if (item.alvo === "empresa") {
@@ -610,14 +935,34 @@ async function conferirEGravar(
         ]);
       }
     }
+    // Efeitos de ligar (com o conteúdo final da tabela): fila do WhatsApp e, na primeira vez, o aviso.
+    let avisosLigada = 0;
+    if (ligando !== undefined) {
+      avisosLigada = await efeitosDeLigar(tx, {
+        empresaId,
+        atorId,
+        primeira: primeiraLigacao,
+      });
+    }
     await tx.query("RELEASE SAVEPOINT mudancas_itens");
-    return { ok: true, itens: efetivos };
+    return { ok: true, itens: efetivos, avisosLigada };
   } catch (e) {
     if (ehErroDeBanco(e, "23505", NOME_DA_TRAVA_DO_SERVICO)) {
       return await recusar("nome_repetido");
     }
+    if (ehErroDeBanco(e, "23505", NOME_DA_TRAVA_DO_PROFISSIONAL)) {
+      return await recusar("nome_repetido");
+    }
     if (ehErroDeBanco(e, "23503")) {
       return await recusar("nao_encontrado");
+    }
+    // 23P01 vem do gatilho que recusa desativar profissional com atendimento futuro e do que recusa
+    // horários sobrepostos (a conferência não deixa este último chegar aqui).
+    if (ehErroDeBanco(e, "23P01")) {
+      return await recusar("tem_agendamento");
+    }
+    if (ehMinimoRecusado(e)) {
+      return await recusar("minimo_incompleto");
     }
     throw e;
   }
@@ -638,11 +983,14 @@ async function autorDe(
   };
 }
 
+/**
+ * Leitura tolerante (fatia 2.1c-2, PR B): nunca lança. Tipo fora da lista ou itens que não leem
+ * viram `legivel: false`, sem itens nem linhas.
+ */
 function mudancaDe(linha: LinhaMudanca): MudancaDetalhada {
   const itens = lerItens(linha.itens);
-  if (itens === null) {
-    throw new ErroMudancas("dado_invalido");
-  }
+  const legivel = itens !== null && ehTipoDeMudanca(linha.tipo);
+  const lidos: ItemMudanca[] = legivel && itens !== null ? itens : [];
   return {
     id: linha.id,
     origem: linha.origem,
@@ -652,20 +1000,22 @@ function mudancaDe(linha: LinhaMudanca): MudancaDetalhada {
     dinheiro: linha.dinheiro,
     resumo: linha.resumo,
     criadoEm: linha.criado_em,
-    itens,
-    linhas: descreverItens(itens),
+    itens: lidos,
+    linhas: descreverItens(lidos),
     desfazId: linha.desfaz_id,
     desfeita:
       linha.desfeita_id === null || linha.desfeita_em === null
         ? null
         : { id: linha.desfeita_id, em: linha.desfeita_em },
+    legivel,
+    avisoNaLigacao: linha.aviso_na_ligacao,
   };
 }
 
 /** Colunas da mudança com a linha que a desfez (ordem fixa, sem `SELECT *`). */
 const SQL_MUDANCA = `
   SELECT m.id, m.origem, m.tipo, m.conta_id, m.autor_nome, m.dinheiro, m.resumo,
-         m.criado_em, m.itens, m.desfaz_id,
+         m.criado_em, m.itens, m.desfaz_id, m.aviso_na_ligacao,
          d.id AS desfeita_id, d.criado_em AS desfeita_em
     FROM public.mudancas_config m
     LEFT JOIN public.mudancas_config d ON d.desfaz_id = m.id`;
@@ -685,11 +1035,12 @@ export function criarMudancasConfig({ comEmpresa }: OpcoesMudancasConfig): Mudan
       ) {
         return { ok: false, motivo: "dado_invalido" };
       }
-      // Passo 2: a rotina de 3.3 (travas, conferência, gravação).
-      const conferido = await conferirEGravar(tx, p.empresaId, itens, true);
+      // Passo 2: a rotina de 3.3 (travas, conferência, gravação, efeitos de ligar).
+      const conferido = await conferirEGravar(tx, p.empresaId, p.contaId, itens, true);
       if (!conferido.ok) {
-        if (conferido.motivo === "preco_zerado") {
-          // Só o desfazer recebe `preco_zerado` (D20); `aplicar` recebe `dado_invalido`.
+        if (conferido.motivo === "preco_zerado" || conferido.motivo === "tem_agendamento") {
+          // Só o desfazer recebe `preco_zerado` (D20) e `tem_agendamento` (o gatilho de desativar
+          // profissional, que aplicar nunca chama). Aqui não acontecem: é erro de código.
           throw new ErroMudancas("erro_interno");
         }
         return { ok: false, motivo: conferido.motivo };
@@ -698,10 +1049,13 @@ export function criarMudancasConfig({ comEmpresa }: OpcoesMudancasConfig): Mudan
       const efetivos = conferido.itens;
       const { nome, donos } = await autorDe(tx, p.contaId);
       const dinheiro = mexeEmDinheiro(efetivos);
+      // O e-mail de dinheiro durante a entrevista (nunca ligada) fica para a primeira ligação.
+      const avisoNaLigacao = dinheiro && (await entrevistaSemLigar(tx, p.empresaId));
       const r = await tx.query<{ id: string }>(
         `INSERT INTO public.mudancas_config
-           (empresa_id, origem, acao_id, conta_id, autor_nome, tipo, itens, dinheiro, resumo)
-         VALUES ($1, 'modo_dono', $2, $3, $4, $5, $6::jsonb, $7, $8)
+           (empresa_id, origem, acao_id, conta_id, autor_nome, tipo, itens, dinheiro, resumo,
+            aviso_na_ligacao)
+         VALUES ($1, 'modo_dono', $2, $3, $4, $5, $6::jsonb, $7, $8, $9)
          RETURNING id`,
         [
           p.empresaId,
@@ -712,18 +1066,18 @@ export function criarMudancasConfig({ comEmpresa }: OpcoesMudancasConfig): Mudan
           JSON.stringify(efetivos),
           dinheiro,
           resumo,
+          avisoNaLigacao,
         ],
       );
       const mudancaId = String(r.rows[0]?.id);
-      if (dinheiro) {
-        for (const dono of donos) {
-          await tx.query(
-            "INSERT INTO public.avisos_email (empresa_id, mudanca_id, conta_id) VALUES ($1, $2, $3)",
-            [p.empresaId, mudancaId, dono],
-          );
-        }
+      const avisosDaMudanca = dinheiro && !avisoNaLigacao ? donos : [];
+      for (const dono of avisosDaMudanca) {
+        await tx.query(
+          "INSERT INTO public.avisos_email (empresa_id, mudanca_id, conta_id) VALUES ($1, $2, $3)",
+          [p.empresaId, mudancaId, dono],
+        );
       }
-      return { ok: true, mudancaId, avisos: dinheiro ? donos.length : 0 };
+      return { ok: true, mudancaId, avisos: conferido.avisosLigada + avisosDaMudanca.length };
     },
 
     async desfazer(empresaId, contaId, mudancaId) {
@@ -744,6 +1098,11 @@ export function criarMudancasConfig({ comEmpresa }: OpcoesMudancasConfig): Mudan
           if (!original) {
             return { ok: false, motivo: "nao_encontrado" };
           }
+          // Uma versão mais nova gravou esta mudança: não se desfaz sem saber o que ela significa.
+          const itens = lerItens(original.itens);
+          if (itens === null || !ehTipoDeMudanca(original.tipo)) {
+            return { ok: false, motivo: "versao_nova" };
+          }
           if (original.origem === "desfazer") {
             return { ok: false, motivo: "nao_e_mudanca" };
           }
@@ -753,12 +1112,8 @@ export function criarMudancasConfig({ comEmpresa }: OpcoesMudancasConfig): Mudan
           if (ja.rows.length > 0) {
             return { ok: false, motivo: "ja_desfeita" };
           }
-          const itens = lerItens(original.itens);
-          if (itens === null) {
-            throw new ErroMudancas("dado_invalido");
-          }
           const invertidos = inverterItens(itens);
-          const conferido = await conferirEGravar(tx, empresaId, invertidos, false);
+          const conferido = await conferirEGravar(tx, empresaId, contaId, invertidos, false);
           if (!conferido.ok) {
             if (conferido.motivo === "dado_invalido") {
               throw new ErroMudancas("dado_invalido");

@@ -2208,7 +2208,7 @@ export function criarModoDonoAcoes({ comEmpresa, cofre }: OpcoesModoDonoAcoes): 
     const empresa = ctx.empresaId;
     const conta = ctx.contaId;
     switch (d.tipo) {
-      // Os 7 tipos de mudança vão por `executarMudanca` (uma transação com o estado final): aqui
+      // Os tipos de mudança vão por `executarMudanca` (uma transação com o estado final): aqui
       // não devem chegar.
       case "mudar_preco":
       case "criar_servico":
@@ -2217,6 +2217,10 @@ export function criarModoDonoAcoes({ comEmpresa, cofre }: OpcoesModoDonoAcoes): 
       case "mudar_desconto":
       case "mudar_informacao":
       case "mudar_atendimento":
+      case "criar_servicos":
+      case "mudar_equipe":
+      case "mudar_perguntas":
+      case "ligar_secretaria":
         throw new ErroModoDono("erro_interno");
       case "bloquear": {
         const r = await criarBloqueio(empresa, conta, {
@@ -2474,7 +2478,7 @@ export function criarModoDonoAcoes({ comEmpresa, cofre }: OpcoesModoDonoAcoes): 
   }
 
   /**
-   * Executa um dos 7 tipos de mudança (3.6, rulings D2 e D10): uma transação só leva a mudança e
+   * Executa um dos tipos de mudança (3.6, rulings D2 e D10): uma transação só leva a mudança e
    * o estado final da ação. Se a transação cai, relê a ação: `confirmada` e `falhou` valem como
    * estão gravados; `executando` vira `interrompida` (nada gravado).
    */
@@ -2491,7 +2495,7 @@ export function criarModoDonoAcoes({ comEmpresa, cofre }: OpcoesModoDonoAcoes): 
         ok: true,
         estado: "falhou",
         resultado: "dado_invalido",
-        texto: textoDaFalha("dado_invalido"),
+        texto: textoDaFalha("dado_invalido", tipo),
         alvoId: null,
       };
     }
@@ -2589,7 +2593,7 @@ export function criarModoDonoAcoes({ comEmpresa, cofre }: OpcoesModoDonoAcoes): 
       ok: true,
       estado: "falhou",
       resultado: final.motivo,
-      texto: textoDaFalha(final.motivo),
+      texto: textoDaFalha(final.motivo, tipo),
       alvoId: null,
     };
   }
@@ -2652,7 +2656,7 @@ export function criarModoDonoAcoes({ comEmpresa, cofre }: OpcoesModoDonoAcoes): 
       return consumida;
     }
     if (ehTipoMudanca(consumida.tipo)) {
-      // Os 7 tipos de mudança: o texto é decifrado aqui; quem não decifra vale como dado ilegível.
+      // Os tipos de mudança: o texto é decifrado aqui; quem não decifra vale como dado ilegível.
       let textos: { dados: string; resumo: string } | null = null;
       try {
         textos = {

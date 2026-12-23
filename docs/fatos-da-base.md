@@ -15,6 +15,7 @@ Armadilhas já medidas neste repositório, com origem e data. Só entra o que fo
 - **Os arquivos de teste rodam um de cada vez** (`fileParallelism: false` em `vitest.config.ts`), porque compartilham o banco. `pnpm test` completo leva de 8 a 11 minutos neste ambiente (480 a 664 s, 148 arquivos). Origem: fatia 2.5a, 17/12/2026; medido de novo na 2.1b, 21/12/2026.
 - **Na 2.1c-1, `pnpm test` levou de 13 a 17 minutos neste ambiente** (784 e 1.004 s, 154 arquivos, 4.479 testes). Um comando em primeiro plano para em 10 minutos: rode em segundo plano com a saída num arquivo. Origem: fatia 2.1c-1 PR A, 21/12/2026.
 - **Na CI, a suíte leva de 8 a 15 minutos conforme a máquina do GitHub.** Com o limite de 15 minutos, uma rodada foi cortada sem nenhum teste falhar; o limite passou a 25 (`timeout-minutes` em `.github/workflows/ci.yml`, ok do Felipe em 22/12/2026). Origem: PR 31, 22/12/2026.
+- **Em 23/12/2026 a CI levou 20 dos 25 minutos** (6.585 testes, 186 arquivos). Desde então ela roda em três partes (`--shard=n/3`), cada uma com o próprio PostgreSQL, e o trabalho `verificar` só fica verde se as três passarem. Arquivo de teste novo entra sozinho numa das partes. Origem: PR 41, 23/12/2026.
 - **`vitest` 5.1.2 não aceita `--reporter=basic`, e `console.log` dentro do teste não aparece na saída por padrão.** Para ver, use `--silent=false --disable-console-intercept`, ou grave num arquivo em `/tmp`. Origem: fatia 2.1c-1 PR A, 21/12/2026.
 - **A suíte inteira leva de 5 a 11 minutos em três partes**, com `vitest run --shard=n/3` e um PostgreSQL próprio para cada parte (três containers, portas diferentes, `DATABASE_URL_*_TESTE` de cada um). No mesmo banco, duas execuções juntas se apagam. Origem: fatia 2.1c-1 PR B, 22/12/2026.
 - **Teste com "hoje + N dias" quebra na virada do mês:** `semearContaAvulsa` vence em hoje + 10 por padrão, e no fim do mês a conta sai do balanço do mês. Prenda a data ao mês. Lançamento com data futura é recusado, então nos dias 1 e 2 não há três datas passadas no mês corrente. Origem: fatia 2.1c-1 PR B, 22/12/2026.
@@ -48,6 +49,13 @@ Armadilhas já medidas neste repositório, com origem e data. Só entra o que fo
 - **O relógio do banco (`clock_timestamp()`) não deixa testar o instante exato de um limite.** Mutante de `>=` por `>` contra ele sobrevive; teste um pouco antes e um pouco depois. Origem: idem.
 - **Dois clones no mesmo ambiente:** crie um banco `*_teste` por clone (dono `zapat_owner`) e aponte `DATABASE_URL_*_TESTE` para ele; o Vitest não sobrescreve variável já definida. O dbmate exige `?sslmode=disable`. Origem: idem.
 - **`mp_pagamento` só aceita de 1 a 20 dígitos**; identificador de teste como "B1" é recusado. Origem: idem.
+- **Reserva `proposto` em teste: use `semearReserva`** (`test/ajudantes/pagamento.ts`). O banco só aceita `proposto` com ator do link ou da secretária e com a cobrança na mesma transação. Origem: fatia 2.1c-2 PR B, 23/12/2026.
+- **`aplicar` recusa item com `antes` igual a `depois`** (`dado_invalido`). Para testar divergência, o `depois` precisa mudar. Origem: idem.
+- **`UPDATE` de semeadura em empresa sem linha em `secretaria_config` não muda nada e não avisa** (`forcarLigadaComoDono`). Crie a linha antes, com `darNomeAtendente`. Origem: idem.
+- **O cenário de orçamentos já cria a profissional "Bia"**, e `semearProfissional` usa "Ju". Outro nome igual na empresa dá `23505`. Origem: idem.
+- **Com `exactOptionalPropertyTypes`, campo `.optional()` do zod pede `?: T | undefined` na interface.** Origem: idem.
+- **Desativar serviço não confere o mínimo da secretária:** ela fica ligada, mas parada (R20). Origem: idem.
+- **A suíte inteira leva mais de 25 min num contêiner de 4 núcleos com outra tarefa rodando.** O reporter só escreve no fim: arquivo de log vazio não é travamento. Origem: idem.
 
 ## Modelo e ferramentas
 

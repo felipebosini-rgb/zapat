@@ -34,7 +34,7 @@ export function ehFraseDoSimDaMudanca(texto: string): boolean {
 }
 
 /**
- * Todas as mensagens são um "sim" claro para uma ação deste tipo? Sem mensagem, nunca. Nas 7
+ * Todas as mensagens são um "sim" claro para uma ação deste tipo? Sem mensagem, nunca. Nas
  * mudanças de configuração, cada mensagem também pode ser uma frase de `ehFraseDoSimDaMudanca`
  * (D38); nos outros tipos, só o "sim" claro de sempre.
  */

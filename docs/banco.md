@@ -855,7 +855,7 @@ Classe de trava consultiva **`7306`** (mudanças e desfazer da empresa, `mudanca
 
 Por que a linha da empresa fica por último e com `FOR NO KEY UPDATE` (ruling D1, revisto na revisão 1 com carga medida): quem salva um serviço no painel segura a linha do serviço e, na auditoria, ainda toca a linha da empresa (a conferência de chave estrangeira). Se nós segurássemos a empresa enquanto esperamos o serviço, cada um espera o outro (`40P01`, 19 casos em 250 rodadas com o esquema anterior). Segurando a empresa só no fim, o círculo não fecha. `FOR NO KEY UPDATE` não barra a conferência de FK do painel e continua excluindo quem deve esperar: `substituirHorarios` e `salvarEmpresa` (`FOR UPDATE`), a agenda e a secretária (`FOR SHARE`) e outra mudança ou desfazer (a trava 1). Uma mudança de tom com endereço segura a secretária e espera a empresa: é a ordem certa (serviços, regras, secretária, empresa), e é ela que deixa a conta fechar sem ciclo.
 
-Efeito no painel: uma mudança de horário aberta segura `FOR SHARE` da empresa (a agenda espera); uma mudança de preço aberta não segura a empresa; a inserção em `public.auditoria` nunca espera nenhuma das duas (MP-K6a e MP-K6b). Carga (MP-K8, 16 conexões, 20 s): cada rodada lê o preço e o sábado do banco antes de preparar; o painel (salvar empresa duas vezes, horários, serviço com descrição nova a cada rodada, regras do serviço com desconto máximo novo a cada rodada e regras do painel) muda valor, enquanto aplicar e desfazer rodam junto. Gravar o mesmo valor não gera linha de auditoria e não toca a empresa; por isso a carga tem de mudar valor para formar o impasse. Medido no esquema atual, três execuções: nenhum `40P01` em 400 rodadas (130, 129 e 141), com 65/65, 65/64 e 71/70 preços gravados e desfeitos. Medido no esquema antigo (empresa `FOR UPDATE` primeiro, sem a trava 7306), quatro execuções: `40P01` em todas, de 14 a 21 por execução (19 em 22 rodadas, 21 em 25, 17 em 32 e 14 em 26), mais erros sem código (5 numa execução). O MP-K8 é prova: falha com o esquema antigo e passa com o atual. Também falham com o esquema antigo (medido): MP-K6a, MP-K6b, MP-K9 e MP-T1. Não há outra trava (nem consultiva, nem `FOR UPDATE` em profissional).
+Efeito no painel: uma mudança de horário aberta segura `FOR SHARE` da empresa (a agenda espera); uma mudança de preço aberta não segura a empresa; a inserção em `public.auditoria` nunca espera nenhuma das duas (MP-K6a e MP-K6b). Carga (MP-K8, 16 conexões, 20 s): cada rodada lê o preço e o sábado do banco antes de preparar; o painel (salvar empresa duas vezes, horários, serviço com descrição nova a cada rodada, regras do serviço com desconto máximo novo a cada rodada e regras do painel) muda valor, enquanto aplicar e desfazer rodam junto. Gravar o mesmo valor não gera linha de auditoria e não toca a empresa; por isso a carga tem de mudar valor para formar o impasse. Medido no esquema atual, três execuções: nenhum `40P01` em 400 rodadas (130, 129 e 141), com 65/65, 65/64 e 71/70 preços gravados e desfeitos. Medido no esquema antigo (empresa `FOR UPDATE` primeiro, sem a trava 7306), quatro execuções: `40P01` em todas, de 14 a 21 por execução (19 em 22 rodadas, 21 em 25, 17 em 32 e 14 em 26), mais erros sem código (5 numa execução). O MP-K8 é prova: falha com o esquema antigo e passa com o atual. Também falham com o esquema antigo (medido): MP-K6a, MP-K6b, MP-K9 e MP-T1. Desde a 2.1c-2 PR B, a linha dos profissionais mexidos também é travada, logo depois dos serviços (ver "Entrevista guiada").
 
 ### Comparar antes de gravar
 
@@ -948,10 +948,39 @@ Migração `db/migracoes/20270105000001_ligar_secretaria.sql`. Só acrescenta.
 - **`app.minimo_da_secretaria()`** (`SECURITY INVOKER`): uma linha com `tem_nome`, `tem_servico`, `tem_horario`, `tem_profissional` da empresa do contexto. É a única definição do mínimo: gatilho, laço e telas usam esta.
 - **Gatilho `secretaria_config_1b_ligar`**: ao passar para ligada sem o mínimo, `23514` com a restrição `secretaria_config_minimo`. Só confere na passagem: desativar o único serviço depois não desliga, e por isso a R20 confere `ligada` e o mínimo a cada mensagem (`lerSituacao`).
 - **`avisos_email`** ganhou `tipo` (`mudanca` ou `ligada`) e `conteudo` (até 90.000 bytes). `mudanca` exige `mudanca_id` e proíbe `conteudo`; `ligada`, o contrário. Índice único: um aviso `ligada` por dono, uma vez na vida da empresa.
-- **Travas:** `ligar` e `desligar` (`src/db/secretaria-ligar.ts`) começam pela trava consultiva 7306, a mesma das mudanças por mensagem, e só depois travam a linha de `secretaria_config`. O comando está repetido nos dois arquivos; a PR B junta.
+- **Travas:** `ligar` e `desligar` (`src/db/secretaria-ligar.ts`) começam pela trava consultiva 7306, a mesma das mudanças por mensagem, e só depois travam a linha de `secretaria_config`. O comando mora em `src/db/ligacao-comum.ts` e serve aos dois.
 - **Para a 1.4:** com a secretária desligada, `receber` recusa com `nao_ligada` **antes** de gravar. A mensagem não fica no banco da conversa; quem a guarda é a fila do webhook (R6), que não deve tentar de novo nesse caso. Erro ao ler a situação sobe como exceção, e esse sim é para tentar de novo. Dois cuidados: a reentrega com o mesmo `idExterno` de uma mensagem que ficou pendente volta `duplicada` sem tratá-la (já era assim antes desta fatia), e aprovar orçamento no painel grava mensagem da secretária ao cliente mesmo com ela desligada (é ação do dono).
 - **Pendentes ao ligar:** `ligar` marca como processadas as mensagens de cliente que sobraram pendentes em conversas `whatsapp` ativas.
 - **Reversão:** o código antigo ignora `ligada` e volta a responder só pelo nome. Aviso `ligada` ainda na fila termina como `mudanca_invalida` no código antigo: esvazie a fila antes.
+
+## Entrevista guiada (fatia 2.1c-2, PR B)
+
+Só o banco e as regras: a conversa que usa isto é a PR C. Migração `20270106000001_entrevista.sql` (só acrescenta; aplica também num banco que já tenha a `20270110000001`, medido sem dados).
+
+### Tabela e colunas
+
+- **`entrevista_config`**, uma linha por empresa: `SELECT`, `INSERT` e `UPDATE` só em `ramo`, `situacao`, `resolvidos`, `ofertas_de_ligar` e `teto_em`; sem `DELETE`; auditada; só pessoa grava (nunca ator de sistema). `resolvidos` guarda os assuntos opcionais já tratados (`contato`, `politicas`, `descontos`, `perguntas`), sem CHECK contra repetidos: quem evita é `src/db/entrevista.ts`. O que falta perguntar **não** é gravado: `proximoPasso` (`src/dominio/entrevista.ts`) calcula a partir do cadastro real, então o que o dono muda no painel conta sozinho.
+- **`chamadas_dono.entrevista`**: separa o custo da entrevista.
+- **`mudancas_config.aviso_na_ligacao`**: o e-mail desta mudança de dinheiro vai no da primeira ligação. O CHECK só aceita em mudança de dinheiro feita por mensagem.
+- Tipos novos em `acoes_dono` e `mudancas_config`: `criar_servicos`, `mudar_equipe`, `mudar_perguntas`, `ligar_secretaria`. Os alvos novos são `profissional` e `servico_perguntas`, e `secretaria` ganhou o campo `ligada`.
+
+Os modelos de ramo ficam em `src/dominio/ramos.ts`, no código, e `src/secretaria` não pode importá-los (teste `ramos-fronteira`, R20).
+
+### Aplicar e desfazer
+
+- **Ordem das travas** (estende a D14): 7306, serviços, profissionais, `regras_orcamento`, `secretaria_config`, `empresas`. Tudo sempre por id crescente. MP-K10 e MP-K10b rodam a carga contra o painel: nenhum `40P01`.
+- **Um e-mail só:** com a entrevista em andamento e a secretária nunca ligada, a mudança de dinheiro não gera e-mail. Tudo sai no da primeira ligação, que por isso traz preços, descontos, o valor acima do qual o dono decide e a marca "pago na reserva". Campo de dinheiro novo tem de entrar também em `ConteudoLigada`, ou o adiado nunca chega.
+- **Ligar por mensagem** usa os mesmos efeitos do painel (`efeitosDeLigar`). Sem o mínimo: `minimo_incompleto`.
+- **Desfazer profissional criado** desativa. Com atendimento futuro `confirmado` ou `proposto`: `tem_agendamento`.
+- **Mudança que esta versão não conhece** aparece no histórico sem detalhes e não se desfaz (`versao_nova`).
+- Serviço criado nasce com a cobrança na reserva desligada.
+
+### Limites conhecidos
+
+- Um serviço desativado entre a leitura e a gravação ainda entra na lista do profissional. Inofensivo: só serviço ativo conta no mínimo e aparece para o cliente.
+- `mudar_equipe` cabe de 60 a 130 vínculos, conforme o tamanho dos nomes: o resumo mostrado ao dono (4.000 caracteres) estoura antes dos dados da ação (20.000). A PR C precisa de um texto próprio para a recusa.
+- Se alguém liga a secretária enquanto um desfazer ainda grava, a mudança desfeita mostra a nota "Primeira ligação" no histórico sem dever. O e-mail sai com o preço certo.
+- `lerConfiguracao` ainda não traz perguntas nem vínculos (PR C).
 
 ## Cobrança na reserva (fatia B1, PRs A e B)
 
