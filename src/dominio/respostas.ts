@@ -18,9 +18,22 @@ export interface TextoDaResposta {
   readonly texto: string;
 }
 
+/**
+ * Lê um texto de até `limite` LETRAS (pontos de código, como o banco conta). `lerTextoObrigatorio`
+ * conta unidades UTF-16 (um emoji conta 2), então a leitura aceita até o dobro e a conta de letras
+ * é feita depois. Nenhum ponto de código passa de 2 unidades, então o dobro não recusa texto válido.
+ */
+function lerTextoPorLetras(valor: string, limite: number, multilinha: boolean): string | null {
+  const t = lerTextoObrigatorio(valor, limite * 2, multilinha);
+  return t !== null && [...t].length <= limite ? t : null;
+}
+
 /** A pergunta guardada: uma linha só, de 1 a 200 letras, sem espaço nas pontas. `null` = inválida. */
 export function lerPerguntaDaResposta(v: unknown): string | null {
-  return lerTextoObrigatorio(v, RESPOSTA_PERGUNTA_MAX);
+  if (typeof v !== "string") {
+    return null;
+  }
+  return lerTextoPorLetras(v, RESPOSTA_PERGUNTA_MAX, false);
 }
 
 /**
@@ -31,7 +44,7 @@ export function lerTextoDaResposta(v: unknown): string | null {
   if (typeof v !== "string") {
     return null;
   }
-  return lerTextoObrigatorio(v.replace(/\r\n|\r/gu, "\n"), RESPOSTA_TEXTO_MAX, true);
+  return lerTextoPorLetras(v.replace(/\r\n|\r/gu, "\n"), RESPOSTA_TEXTO_MAX, true);
 }
 
 /** Valor escrito no texto (R$, reais, porcentagem)? Número de endereço e de telefone passa (D49). */

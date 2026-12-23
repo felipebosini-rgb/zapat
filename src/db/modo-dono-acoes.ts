@@ -40,6 +40,7 @@ import {
   type TipoAcao,
   type TipoReferencia,
   textoDaFalha,
+  textoDaRespostaDoDono,
   textoDoSucesso,
   tipoDoCodigo,
 } from "../dominio/modo-dono.ts";
@@ -59,6 +60,7 @@ import {
   textoValorAprovado,
   VALOR_ORCAMENTO_MAX_CENTAVOS,
 } from "../dominio/orcamentos.ts";
+import { type TextoDaResposta, textoParaCliente } from "../dominio/respostas.ts";
 import { type Tom, VEZ_VALIDADE_MINUTOS } from "../dominio/secretaria.ts";
 import { lerUuid } from "../dominio/uuid.ts";
 import { ErroCifra } from "../seguranca/cifra.ts";
@@ -77,9 +79,11 @@ import { type ComEmpresa, comEmpresa as comEmpresaPadrao, type Transacao } from 
 import { lerEmpresa, lerHorarios } from "./configuracao.ts";
 import { diaDeHoje, horariosLivres, instanteLocal } from "./disponibilidade.ts";
 import { ErroEmpresaInexistente } from "./erros-plataforma.ts";
+import { travarMudancasDaEmpresa } from "./ligacao-comum.ts";
 import { CLASSE_TRAVA_DONO, proximoSeqNaTransacao, type VezDono } from "./modo-dono-conversas.ts";
-import { criarMudancasConfig } from "./mudancas-config.ts";
+import { criarMudancasConfig, type ItemResposta } from "./mudancas-config.ts";
 import { criarOrcamentosPainel, type OrcamentosPainel } from "./orcamentos-painel.ts";
+import { decidirPergunta } from "./respostas.ts";
 import { criarSecretariaConfig } from "./secretaria-config.ts";
 import { criarSecretariaConversas } from "./secretaria-conversas.ts";
 import { criarSecretariaLigar } from "./secretaria-ligar.ts";
@@ -316,7 +320,10 @@ export type ResultadoExecucao =
       readonly texto: string;
       readonly alvoId: string | null;
     }
-  | { readonly ok: false; readonly motivo: "nao_encontrada" | "nao_esta_aberta" | "vencida" };
+  | {
+      readonly ok: false;
+      readonly motivo: "nao_encontrada" | "nao_esta_aberta" | "vencida" | "opcao_invalida";
+    };
 
 export interface EntradaBloqueio {
   /** Código curto do profissional (P). */
@@ -373,6 +380,21 @@ export interface EntradaMudanca {
   /** O texto que o dono vai ver, sem o fecho ("Responda sim..."). */
   readonly resumo: string;
   /** O resumo curto do resultado, para o texto de sucesso. */
+  readonly rotulo: string;
+}
+
+/**
+ * Uma resposta guardada (ou só enviada) para uma pergunta do cliente. O texto ao cliente é montado
+ * aqui, a partir da pergunta original decifrada e do texto do item; o `resumo` tem de conter esse
+ * texto exato (o dono só confirma o que leu, R17).
+ */
+export interface EntradaGuardarResposta {
+  readonly perguntaId: string;
+  /** Manda a mensagem ao cliente agora (quando a janela está aberta). */
+  readonly enviar: boolean;
+  /** Um item só, de `alvo: "resposta"`: criar (`antes` nulo) ou trocar. */
+  readonly itens: readonly ItemMudanca[];
+  readonly resumo: string;
   readonly rotulo: string;
 }
 
@@ -500,6 +522,11 @@ export interface ModoDonoAcoes {
     fila?: FilaDaAcao,
   ): Promise<ResultadoPreparo>;
   prepararMudanca(vez: VezDono, e: EntradaMudanca, fila?: FilaDaAcao): Promise<ResultadoPreparo>;
+  prepararGuardarResposta(
+    vez: VezDono,
+    e: EntradaGuardarResposta,
+    fila?: FilaDaAcao,
+  ): Promise<ResultadoPreparo>;
   // Configuração (só leitura; a fatia 2.1c-1 PR C usa)
   /** Serviços (ativos e desativados), profissionais ativos, horários, regras, texto e endereço. */
   lerConfiguracao(ctx: ContextoDono): Promise<ResultadoConfiguracao>;
@@ -519,8 +546,16 @@ export interface ModoDonoAcoes {
   vencerAcao(ctx: ContextoDono, acaoId: string): Promise<boolean>;
   /** `executando` para `interrompida` (um turno anterior caiu no meio). `false` se não estava. */
   interromperAcao(ctx: ContextoDono, acaoId: string): Promise<boolean>;
-  /** Executa a ação guardada (o "sim" já foi conferido pelo laço): consome-o uma vez só. */
-  executarAcao(ctx: ContextoDono, acaoId: string): Promise<ResultadoExecucao>;
+  /**
+   * Executa a ação guardada (o "sim" já foi conferido pelo laço): consome-o uma vez só. Com
+   * `"so_desta_vez"`, uma resposta guardada só é enviada, sem gravar (só vale para `guardar_resposta`
+   * com envio; em outro caso, `opcao_invalida` e a ação segue aberta).
+   */
+  executarAcao(
+    ctx: ContextoDono,
+    acaoId: string,
+    opcao?: "so_desta_vez",
+  ): Promise<ResultadoExecucao>;
 }
 
 export interface OpcoesModoDonoAcoes {
@@ -650,10 +685,24 @@ type DadosDaAcao =
     }
   | { readonly tipo: "liberar_conversa"; readonly conversaId: string; readonly rotulo: string }
   | {
-      readonly tipo: TipoMudanca;
+      readonly tipo: "guardar_resposta";
+      readonly perguntaId: string;
+      readonly textoAoCliente: string;
+      readonly enviar: boolean;
+      readonly itens: readonly ItemMudanca[];
+      readonly rotulo: string;
+    }
+  | {
+      readonly tipo: Exclude<TipoMudanca, "guardar_resposta">;
       readonly itens: readonly ItemMudanca[];
       readonly rotulo: string;
     };
+
+/** O único item de uma resposta guardada (criar ou trocar), ou `null`. */
+function itemDaResposta(itens: readonly ItemMudanca[]): ItemResposta | null {
+  const unico = itens[0];
+  return itens.length === 1 && unico?.alvo === "resposta" ? unico : null;
+}
 
 const ehTexto = (v: unknown): v is string => typeof v === "string" && v.length > 0;
 const ehTipoMudanca = (t: TipoAcao): t is TipoMudanca =>
@@ -678,6 +727,23 @@ function lerDados(tipo: TipoAcao, json: string): DadosDaAcao | null {
   const motivo = o.motivo === null || o.motivo === undefined ? null : o.motivo;
   if (!ehTexto(rotulo) || (motivo !== null && typeof motivo !== "string")) {
     return null;
+  }
+  if (tipo === "guardar_resposta") {
+    const perguntaId = uuid("perguntaId");
+    const textoAoCliente = o.textoAoCliente;
+    const itens = lerItens(o.itens);
+    if (
+      perguntaId === null ||
+      typeof textoAoCliente !== "string" ||
+      [...textoAoCliente].length < 1 ||
+      [...textoAoCliente].length > 4000 ||
+      typeof o.enviar !== "boolean" ||
+      itens === null ||
+      !tipoAceitaItens("guardar_resposta", itens)
+    ) {
+      return null;
+    }
+    return { tipo, perguntaId, textoAoCliente, enviar: o.enviar, itens, rotulo };
   }
   if (ehTipoMudanca(tipo)) {
     const itens = lerItens(o.itens);
@@ -2355,6 +2421,7 @@ export function criarModoDonoAcoes({ comEmpresa, cofre }: OpcoesModoDonoAcoes): 
     const resumo = typeof e.resumo === "string" && e.resumo.trim() !== "" ? e.resumo : null;
     if (
       !(TIPOS_MUDANCA as readonly string[]).includes(e.tipo) ||
+      e.tipo === "guardar_resposta" ||
       itens === null ||
       !tipoAceitaItens(e.tipo, itens) ||
       rotulo === null ||
@@ -2363,6 +2430,87 @@ export function criarModoDonoAcoes({ comEmpresa, cofre }: OpcoesModoDonoAcoes): 
       return { ok: false, motivo: "dado_invalido" };
     }
     return guardarAcao(ctx, e.tipo, { tipo: e.tipo, itens, rotulo }, resumo, fila);
+  }
+
+  /**
+   * Prepara a resposta a uma pergunta do cliente: a ação e o resumo, sem gravar nada. Lê a pergunta da
+   * empresa SEM trava (quem decide é `executarGuardarResposta`, com a trava). O texto ao cliente é
+   * montado aqui, a partir da pergunta original decifrada.
+   */
+  async function prepararGuardarResposta(
+    vez: VezDono,
+    e: EntradaGuardarResposta,
+    fila?: FilaDaAcao,
+  ): Promise<ResultadoPreparo> {
+    const perguntaId = lerUuid(e.perguntaId);
+    const itens = lerItens(e.itens);
+    const rotulo = lerTextoObrigatorio(e.rotulo, 200);
+    const resumo = typeof e.resumo === "string" && e.resumo.trim() !== "" ? e.resumo : null;
+    if (
+      perguntaId === null ||
+      typeof e.enviar !== "boolean" ||
+      itens === null ||
+      !tipoAceitaItens("guardar_resposta", itens) ||
+      rotulo === null ||
+      resumo === null
+    ) {
+      return { ok: false, motivo: "dado_invalido" };
+    }
+    const unico = itens[0];
+    if (unico?.alvo !== "resposta") {
+      return { ok: false, motivo: "dado_invalido" };
+    }
+    const depois = unico.depois;
+    if (!("pergunta" in depois)) {
+      return { ok: false, motivo: "dado_invalido" };
+    }
+    const cifrador = await cifradorDaEmpresa(vez.empresaId);
+    if (cifrador === null) {
+      return { ok: false, motivo: "contexto_invalido" };
+    }
+    const original = await naEmpresa(
+      vez,
+      async (tx) => {
+        const { rows } = await tx.query<{ estado: string; pergunta: Buffer }>(
+          `SELECT estado, pergunta FROM public.perguntas_ao_dono
+            WHERE empresa_id = $1 AND id = $2`,
+          [vez.empresaId, perguntaId],
+        );
+        return rows[0] ?? null;
+      },
+      false,
+    );
+    if (original === null) {
+      return { ok: false, motivo: "alvo_nao_encontrado" };
+    }
+    if (original.estado !== "esperando") {
+      return { ok: false, motivo: "alvo_ja_decidido" };
+    }
+    let pergunta: string;
+    try {
+      pergunta = cifrador.decifrar("perguntas_ao_dono.pergunta", original.pergunta);
+    } catch {
+      return { ok: false, motivo: "dado_invalido" };
+    }
+    const textoAoCliente = textoParaCliente(pergunta, depois.texto);
+    // O dono só confirma o que leu (R17): o texto que vai ao cliente tem de estar no resumo.
+    if (e.enviar && !resumo.includes(textoAoCliente)) {
+      return { ok: false, motivo: "dado_invalido" };
+    }
+    return guardarAcao(
+      vez,
+      "guardar_resposta",
+      {
+        tipo: "guardar_resposta",
+        perguntaId,
+        textoAoCliente,
+        enviar: e.enviar,
+        itens,
+        rotulo,
+      },
+      resumo,
+      fila,
+    );
   }
 
   /** A configuração da conversa do dono. Só lê: não abre transação de escrita, não trava nada. */
@@ -2542,6 +2690,263 @@ export function criarModoDonoAcoes({ comEmpresa, cofre }: OpcoesModoDonoAcoes): 
    * o estado final da ação. Se a transação cai, relê a ação: `confirmada` e `falhou` valem como
    * estão gravados; `executando` vira `interrompida` (nada gravado).
    */
+  /** Resultado de execução interrompida (a ação diz "confira no painel"). */
+  function resultadoInterrompido(): ResultadoExecucao {
+    return {
+      ok: true,
+      estado: "interrompida",
+      resultado: null,
+      texto: TEXTO_ACAO_INTERROMPIDA,
+      alvoId: null,
+    };
+  }
+
+  /** `executando` para o estado final, na transação de quem chama (a checagem de uma linha é do chamador). */
+  async function gravarEstadoFinal(
+    tx: Transacao,
+    ctx: ContextoDono,
+    acaoId: string,
+    estado: "confirmada" | "falhou",
+    resultado: ResultadoDaAcao,
+    alvoId: string | null,
+  ): Promise<void> {
+    const { rowCount } = await tx.query(
+      `UPDATE public.acoes_dono SET estado = $5, resultado = $6, alvo_id = $7
+        WHERE empresa_id = $1 AND id = $2 AND conversa_dono_id = $3 AND conta_id = $4
+          AND estado = 'executando'`,
+      [ctx.empresaId, acaoId, ctx.conversaDonoId, ctx.contaId, estado, resultado, alvoId],
+    );
+    if (rowCount !== 1) {
+      throw new Error("estado final da ação não gravou");
+    }
+  }
+
+  /**
+   * Depois de uma queda no meio da execução: a ação diz o que aconteceu (o COMMIT pode ter ido e só a
+   * resposta se perdeu). `executando` vira `interrompida`; se o COMMIT chegou antes dessa troca, relê
+   * uma vez (D16). `null` = não dá para dizer o que foi feito: vale `interrompida`.
+   */
+  async function releituraDepoisDeQueda(
+    ctx: ContextoDono,
+    acaoId: string,
+  ): Promise<
+    | { readonly estado: "confirmada"; readonly alvoId: string }
+    | { readonly estado: "falhou"; readonly motivo: ResultadoDeFalha }
+    | null
+  > {
+    const lerAcao = () =>
+      naEmpresa(
+        ctx,
+        (tx) =>
+          tx.query<{ estado: string; resultado: string | null; alvo_id: string | null }>(
+            `SELECT estado, resultado, alvo_id FROM public.acoes_dono
+              WHERE empresa_id = $1 AND id = $2`,
+            [ctx.empresaId, acaoId],
+          ),
+        false,
+      ).catch(() => null);
+    let linha = (await lerAcao())?.rows[0];
+    if (linha === undefined || linha.estado === "executando") {
+      const interrompeu = await mudarEstado(ctx, acaoId, "executando", "interrompida");
+      if (!interrompeu) {
+        // D16: a releitura viu `executando`, mas o COMMIT chegou antes da troca. Relê uma vez e
+        // vale o que está no banco.
+        linha = (await lerAcao())?.rows[0];
+      }
+    }
+    if (linha?.estado === "confirmada" && linha.alvo_id !== null) {
+      return { estado: "confirmada", alvoId: linha.alvo_id };
+    }
+    if (linha?.estado === "falhou" && ehResultadoDeFalha(linha.resultado)) {
+      return { estado: "falhou", motivo: linha.resultado };
+    }
+    return null;
+  }
+
+  /** Se a resposta gravou e se a mensagem saiu, lido da pergunta. `null` se não dá para ler. */
+  async function decisaoDaPergunta(
+    ctx: ContextoDono,
+    perguntaId: string,
+  ): Promise<{ readonly guardou: boolean; readonly entregue: boolean } | null> {
+    return naEmpresa(
+      ctx,
+      async (tx) => {
+        const { rows } = await tx.query<{ guardou: boolean | null; entregue_seq: number | null }>(
+          `SELECT guardou, entregue_seq FROM public.perguntas_ao_dono
+            WHERE empresa_id = $1 AND id = $2`,
+          [ctx.empresaId, perguntaId],
+        );
+        const linha = rows[0];
+        if (linha === undefined || linha.guardou === null) {
+          return null;
+        }
+        return { guardou: linha.guardou, entregue: linha.entregue_seq !== null };
+      },
+      false,
+    ).catch(() => null);
+  }
+
+  /**
+   * "Só desta vez" recusada sem consumir: a ação está `aberta` e não é uma resposta com envio (outro
+   * tipo, dados que não decifram ou não têm a forma, ou `enviar` falso). Ação que não está aberta
+   * segue o caminho de sempre (`nao_esta_aberta`, `vencida`, `nao_encontrada`).
+   */
+  async function opcaoRecusada(
+    ctx: ContextoDono,
+    acaoId: string,
+    cifrador: CifradorEmpresa,
+  ): Promise<boolean> {
+    const linha = await naEmpresa(
+      ctx,
+      async (tx) => {
+        const { rows } = await tx.query<{ estado: EstadoAcao; tipo: TipoAcao; dados: Buffer }>(
+          `SELECT estado, tipo, dados FROM public.acoes_dono
+            WHERE empresa_id = $1 AND id = $2 AND conversa_dono_id = $3 AND conta_id = $4`,
+          [ctx.empresaId, acaoId, ctx.conversaDonoId, ctx.contaId],
+        );
+        return rows[0] ?? null;
+      },
+      false,
+    );
+    if (linha === null || linha.estado !== "aberta") {
+      return false;
+    }
+    if (linha.tipo !== "guardar_resposta") {
+      return true;
+    }
+    const json = decifrarOu(cifrador, "acoes_dono.dados", linha.dados, "");
+    const dados = lerDados(linha.tipo, json);
+    return dados === null || dados.tipo !== "guardar_resposta" || !dados.enviar;
+  }
+
+  /**
+   * `guardar_resposta`: uma transação só. Trava a empresa (7306), grava a resposta pela mesma rotina
+   * do painel (`mudancas.aplicar`, com resumo PRÓPRIO, sem o da conversa, por LGPD), decide a pergunta
+   * (`decidirPergunta`) e termina a ação `confirmada`. Qualquer recusa desfaz até o SAVEPOINT e termina
+   * a ação `falhou` na mesma transação. Em "só desta vez" não há mudança: o alvo é a pergunta.
+   */
+  async function executarGuardarResposta(
+    ctx: ContextoDono,
+    acaoId: string,
+    cifrador: CifradorEmpresa,
+    textos: { readonly dados: string; readonly resumo: string } | null,
+    opcao: "so_desta_vez" | undefined,
+  ): Promise<ResultadoExecucao> {
+    const dados = textos === null ? null : lerDados("guardar_resposta", textos.dados);
+    const item = dados?.tipo === "guardar_resposta" ? itemDaResposta(dados.itens) : null;
+    if (
+      dados === null ||
+      dados.tipo !== "guardar_resposta" ||
+      item === null ||
+      (opcao !== undefined && !dados.enviar)
+    ) {
+      await finalizar(ctx, acaoId, "falhou", "dado_invalido", null);
+      return {
+        ok: true,
+        estado: "falhou",
+        resultado: "dado_invalido",
+        texto: textoDaFalha("dado_invalido", "guardar_resposta"),
+        alvoId: null,
+      };
+    }
+    const depois = item.depois as TextoDaResposta;
+    const resumoDoHistorico =
+      item.antes === null
+        ? `Guardei a resposta para "${depois.pergunta}": ${depois.texto}`
+        : `Troquei a resposta para "${depois.pergunta}": ${depois.texto}`;
+    const mudancas = criarMudancasConfig({ comEmpresa });
+    type Final =
+      | {
+          readonly estado: "confirmada";
+          readonly alvoId: string;
+          readonly guardou: boolean;
+          readonly entregue: boolean;
+        }
+      | { readonly estado: "falhou"; readonly motivo: ResultadoDeFalha };
+    let final: Final;
+    try {
+      final = await naEmpresa(
+        ctx,
+        async (tx): Promise<Final> => {
+          await travarMudancasDaEmpresa(tx, ctx.empresaId);
+          await tx.query("SAVEPOINT resposta");
+          const recusar = async (motivo: ResultadoDeFalha): Promise<Final> => {
+            await tx.query("ROLLBACK TO SAVEPOINT resposta");
+            await gravarEstadoFinal(tx, ctx, acaoId, "falhou", motivo, null);
+            return { estado: "falhou", motivo };
+          };
+          let alvoId = dados.perguntaId;
+          if (opcao === undefined) {
+            const r = await mudancas.aplicar(tx, {
+              empresaId: ctx.empresaId,
+              contaId: ctx.contaId,
+              acaoId,
+              tipo: "guardar_resposta",
+              itens: dados.itens,
+              resumo: resumoDoHistorico,
+            });
+            if (!r.ok) {
+              return recusar(r.motivo);
+            }
+            alvoId = r.mudancaId;
+          }
+          const decidida = await decidirPergunta(tx, {
+            empresaId: ctx.empresaId,
+            cifrador,
+            perguntaId: dados.perguntaId,
+            textoAoCliente: dados.textoAoCliente,
+            respostaId: opcao === undefined ? item.id : null,
+            enviar: dados.enviar,
+            conta: ctx.contaId,
+          });
+          if (!decidida.ok) {
+            return recusar(decidida.motivo);
+          }
+          await gravarEstadoFinal(tx, ctx, acaoId, "confirmada", "ok", alvoId);
+          return {
+            estado: "confirmada",
+            alvoId,
+            guardou: opcao === undefined,
+            entregue: decidida.entregue,
+          };
+        },
+        true,
+      );
+    } catch {
+      // A transação caiu: a ação diz o que aconteceu (D16). Confirmada: a pergunta diz se a resposta
+      // ficou guardada e se a mensagem saiu; se essa leitura falha, vale `interrompida`.
+      const lido = await releituraDepoisDeQueda(ctx, acaoId);
+      if (lido === null) {
+        return resultadoInterrompido();
+      }
+      if (lido.estado === "falhou") {
+        final = lido;
+      } else {
+        const pergunta = await decisaoDaPergunta(ctx, dados.perguntaId);
+        if (pergunta === null || (!pergunta.guardou && !pergunta.entregue)) {
+          return resultadoInterrompido();
+        }
+        final = { estado: "confirmada", alvoId: lido.alvoId, ...pergunta };
+      }
+    }
+    if (final.estado === "confirmada") {
+      return {
+        ok: true,
+        estado: "confirmada",
+        resultado: "ok",
+        texto: textoDaRespostaDoDono({ guardou: final.guardou, entregue: final.entregue }),
+        alvoId: final.alvoId,
+      };
+    }
+    return {
+      ok: true,
+      estado: "falhou",
+      resultado: final.motivo,
+      texto: textoDaFalha(final.motivo, "guardar_resposta"),
+      alvoId: null,
+    };
+  }
+
   async function executarMudanca(
     ctx: ContextoDono,
     acaoId: string,
@@ -2605,40 +3010,11 @@ export function criarModoDonoAcoes({ comEmpresa, cofre }: OpcoesModoDonoAcoes): 
         true,
       );
     } catch {
-      // A transação caiu: a ação diz o que aconteceu (o COMMIT pode ter ido e só a resposta se perdeu).
-      const lerAcao = () =>
-        naEmpresa(
-          ctx,
-          (tx) =>
-            tx.query<{ estado: string; resultado: string | null; alvo_id: string | null }>(
-              `SELECT estado, resultado, alvo_id FROM public.acoes_dono
-                WHERE empresa_id = $1 AND id = $2`,
-              [ctx.empresaId, acaoId],
-            ),
-          false,
-        ).catch(() => null);
-      let linha = (await lerAcao())?.rows[0];
-      if (linha === undefined || linha.estado === "executando") {
-        const interrompeu = await mudarEstado(ctx, acaoId, "executando", "interrompida");
-        if (!interrompeu) {
-          // D16: a releitura viu `executando`, mas o COMMIT chegou antes da troca. Relê uma vez e
-          // vale o que está no banco.
-          linha = (await lerAcao())?.rows[0];
-        }
+      const lido = await releituraDepoisDeQueda(ctx, acaoId);
+      if (lido === null) {
+        return resultadoInterrompido();
       }
-      if (linha?.estado === "confirmada" && linha.alvo_id !== null) {
-        final = { estado: "confirmada", alvoId: linha.alvo_id };
-      } else if (linha?.estado === "falhou" && ehResultadoDeFalha(linha.resultado)) {
-        final = { estado: "falhou", motivo: linha.resultado };
-      } else {
-        return {
-          ok: true,
-          estado: "interrompida",
-          resultado: null,
-          texto: TEXTO_ACAO_INTERROMPIDA,
-          alvoId: null,
-        };
-      }
+      final = lido;
     }
     if (final.estado === "confirmada") {
       return {
@@ -2658,7 +3034,14 @@ export function criarModoDonoAcoes({ comEmpresa, cofre }: OpcoesModoDonoAcoes): 
     };
   }
 
-  async function executarAcao(ctx: ContextoDono, acaoIdBruto: string): Promise<ResultadoExecucao> {
+  async function executarAcao(
+    ctx: ContextoDono,
+    acaoIdBruto: string,
+    opcao?: "so_desta_vez",
+  ): Promise<ResultadoExecucao> {
+    if (opcao !== undefined && opcao !== "so_desta_vez") {
+      return { ok: false, motivo: "opcao_invalida" };
+    }
     const acaoId = lerUuid(acaoIdBruto);
     if (acaoId === null || lerUuid(ctx.conversaDonoId) === null) {
       return { ok: false, motivo: "nao_encontrada" };
@@ -2666,6 +3049,10 @@ export function criarModoDonoAcoes({ comEmpresa, cofre }: OpcoesModoDonoAcoes): 
     const cifrador = await cifradorDaEmpresa(ctx.empresaId);
     if (cifrador === null) {
       return { ok: false, motivo: "nao_encontrada" };
+    }
+    // "Só desta vez" só vale para uma resposta com envio: a ação aberta que não é isso fica aberta.
+    if (opcao !== undefined && (await opcaoRecusada(ctx, acaoId, cifrador))) {
+      return { ok: false, motivo: "opcao_invalida" };
     }
     // 1. Consome o "sim": `aberta` para `executando`, uma vez só, antes do prazo (relógio do banco).
     const consumida = await naEmpresa(
@@ -2727,6 +3114,10 @@ export function criarModoDonoAcoes({ comEmpresa, cofre }: OpcoesModoDonoAcoes): 
         if (!(erro instanceof ErroModoDono) || erro.codigo !== "dado_ilegivel") {
           throw erro;
         }
+      }
+      // A resposta guardada tem caminho próprio (com a pergunta e o envio); nunca `executarMudanca`.
+      if (consumida.tipo === "guardar_resposta") {
+        return executarGuardarResposta(ctx, acaoId, cifrador, textos, opcao);
       }
       return executarMudanca(ctx, acaoId, consumida.tipo, textos);
     }
@@ -2829,6 +3220,7 @@ export function criarModoDonoAcoes({ comEmpresa, cofre }: OpcoesModoDonoAcoes): 
     prepararRecusa,
     prepararLiberacao,
     prepararMudanca,
+    prepararGuardarResposta,
     lerConfiguracao,
     seqDaUltimaConfirmada,
     atendimentosFuturosNosDias,
@@ -2884,6 +3276,8 @@ export const prepararLiberacao: ModoDonoAcoes["prepararLiberacao"] = (ctx, e, fi
   padrao().prepararLiberacao(ctx, e, fila);
 export const prepararMudanca: ModoDonoAcoes["prepararMudanca"] = (ctx, e, fila) =>
   padrao().prepararMudanca(ctx, e, fila);
+export const prepararGuardarResposta: ModoDonoAcoes["prepararGuardarResposta"] = (ctx, e, fila) =>
+  padrao().prepararGuardarResposta(ctx, e, fila);
 export const lerConfiguracao: ModoDonoAcoes["lerConfiguracao"] = (ctx) =>
   padrao().lerConfiguracao(ctx);
 export const seqDaUltimaConfirmada: ModoDonoAcoes["seqDaUltimaConfirmada"] = (ctx) =>
@@ -2899,5 +3293,5 @@ export const descartarAcao: ModoDonoAcoes["descartarAcao"] = (ctx, id) =>
 export const vencerAcao: ModoDonoAcoes["vencerAcao"] = (ctx, id) => padrao().vencerAcao(ctx, id);
 export const interromperAcao: ModoDonoAcoes["interromperAcao"] = (ctx, id) =>
   padrao().interromperAcao(ctx, id);
-export const executarAcao: ModoDonoAcoes["executarAcao"] = (ctx, id) =>
-  padrao().executarAcao(ctx, id);
+export const executarAcao: ModoDonoAcoes["executarAcao"] = (ctx, id, opcao) =>
+  padrao().executarAcao(ctx, id, opcao);

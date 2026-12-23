@@ -439,11 +439,44 @@ const TEXTO_DA_FALHA: Readonly<Record<ResultadoDeFalha, string>> = {
  * (ali o nome repetido é de profissional, não de serviço).
  */
 export function textoDaFalha(resultado: ResultadoDeFalha, tipo?: TipoAcao): string {
+  if (tipo === "guardar_resposta") {
+    const proprio = TEXTO_DA_FALHA_DA_RESPOSTA[resultado as FalhaDaResposta];
+    if (proprio !== undefined) {
+      return proprio;
+    }
+  }
   const motivo =
     resultado === "nome_repetido" && tipo === "mudar_equipe"
       ? "já existe um profissional com esse nome"
       : TEXTO_DA_FALHA[resultado];
   return `Não deu: ${motivo}. Nada foi gravado.`;
+}
+
+/** As três falhas de "guardar resposta" têm texto próprio (sem o "Não deu:" e sem o "Nada foi gravado."). */
+type FalhaDaResposta = "lista_cheia" | "ja_decidido" | "janela_fechada";
+const TEXTO_DA_FALHA_DA_RESPOSTA: Readonly<Record<FalhaDaResposta, string>> = {
+  lista_cheia:
+    "A lista de respostas está cheia (4.000 letras). Desative uma antes de guardar outra. Nada foi enviado.",
+  ja_decidido: "Essa pergunta já foi respondida ou dispensada. Nada foi enviado de novo.",
+  janela_fechada:
+    "Não deu para enviar: já passaram 24 horas da última mensagem do cliente. A pergunta continua na lista.",
+};
+
+/**
+ * O texto de uma resposta do dono. `guardou` é "vale para os próximos"; `entregue` é "a mensagem
+ * saiu". "Só desta vez" sem entrega não existe (a janela fechada falha antes de gravar): quem chama
+ * não passa esse caso.
+ */
+export function textoDaRespostaDoDono(p: {
+  readonly guardou: boolean;
+  readonly entregue: boolean;
+}): string {
+  if (!p.guardou) {
+    return "Pronto. O cliente recebeu a resposta. Não guardei para os próximos.";
+  }
+  return p.entregue
+    ? "Pronto. O cliente recebeu a resposta, e eu vou responder assim sempre."
+    : "Guardei a resposta. O cliente não recebeu, porque já passaram 24 horas da última mensagem dele.";
 }
 
 /** O resultado é um dos fechados? */

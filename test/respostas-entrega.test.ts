@@ -633,6 +633,13 @@ describe("RE-19 casos da pergunta: curtas, longas, emojis", () => {
     expect(await r.criarPergunta(vez, "a".repeat(201))).toBe("invalida");
     expect(await r.criarPergunta(vez, "😀".repeat(200))).toBe("invalida");
   });
+
+  it("150 emojis (600 bytes, 150 letras) são criada; o banco aceita o que a leitura passa", async () => {
+    const w = await mundoDono(a);
+    const c = await conversa(w.empresa, telefoneReal(1));
+    const vez = await pegarVezDe(a, w.empresa, c);
+    expect(await R().criarPergunta(vez, "😀".repeat(150))).toBe("criada");
+  });
 });
 
 describe("RE-20 a pergunta em claro não está no banco", () => {

@@ -62,6 +62,15 @@ describe("RS-D3 lerTextoDaResposta: quebra de linha aceita e normalizada, até 6
     expect(lerTextoDaResposta("t".repeat(601))).toBeNull();
   });
 
+  // Acerto 5 (etapa 3b): um emoji é uma letra. `lerTextoObrigatorio` conta unidades UTF-16 (2 por
+  // emoji); a leitura de texto e de pergunta conta pontos de código, como o banco.
+  it("600 emojis passam e 601 não (texto); 200 emojis passam e 201 não (pergunta)", () => {
+    expect(lerTextoDaResposta("😀".repeat(600))).toBe("😀".repeat(600));
+    expect(lerTextoDaResposta("😀".repeat(601))).toBeNull();
+    expect(lerPerguntaDaResposta("😀".repeat(200))).toBe("😀".repeat(200));
+    expect(lerPerguntaDaResposta("😀".repeat(201))).toBeNull();
+  });
+
   it.each([
     ["vazio", ""],
     ["só espaços e quebras", "  \n  "],
