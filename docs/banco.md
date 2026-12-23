@@ -1138,8 +1138,8 @@ As duas têm `UNIQUE (empresa_id, id)`. `perguntas_ao_dono` tem chaves compostas
 - `src/db/respostas.ts` (`criarRespostas`): `criarPergunta` (trava a vez, depois 7307; "repetida" antes de "limite"; recusa pergunta acima de 600 bytes), `perguntasEsperando`, `perguntasDoTelefone`, `respostasAtivas`, `novidadesDeRespostas`, `entregasDaConversa`, `responderPeloPainel`, `mudarPeloPainel`, `dispensarPergunta`. `decidirPergunta` trava a pergunta (`FOR UPDATE`), entrega se `enviar` e grava a decisão; sem entrega e sem resposta guardada, devolve `janela_fechada` e nada é gravado.
 - `src/db/mudancas-config.ts`, `aplicarItemResposta`: SAVEPOINT `resposta_item`. Criar recusa `ja_alterado` se o id já existe. Desativar e reativar conferem `ativa` antes de gravar; trocar confere `ativa`, a pergunta e o texto antes de gravar, e recusa como `ja_alterado` uma resposta desativada; estouro do teto vira `lista_cheia`. Toda recusa volta ao SAVEPOINT.
 - `src/db/entrega-cliente.ts`: `entregarMensagem`, movida de `orcamentos-painel.ts` sem mudar o comportamento. Devolve também o `seq`.
-- `src/modo-dono/conferir-resposta.ts`: `conferirResposta`, na camada do dono (a secretária do cliente não importa). Confere o texto e depois a pergunta; a ordem é vazia ou longa, valor, contato (só ao guardar) e texto recusado (fecho do resumo e as outras recusas da guarda de saída). A pergunta guardada passa pelas mesmas conferências.
-- `src/db/modo-dono-acoes.ts`: `prepararGuardarResposta` (monta o texto ao cliente com `textoParaCliente`; com envio, recusa se o texto não estiver no resumo), `executarGuardarResposta` (uma transação; ver "Ordem das travas") e a opção `"so_desta_vez"` em `executarAcao`.
+- `src/modo-dono/conferir-resposta.ts`: `conferirResposta`, na camada do dono (a secretária do cliente não importa). Confere o texto e depois a pergunta; a ordem é vazia ou longa, valor, contato (só ao guardar) e texto recusado (fecho do resumo e as outras recusas da guarda de saída). A pergunta guardada passa pelas mesmas conferências. Se a pergunta do cliente ou a guardada fala de preço (`falaDePreco`, com as palavras de `PALAVRAS_DE_PRECO`; o "quanto" de tempo não conta), o texto também passa pela guarda com "custa " antes de cada número.
+- `src/db/modo-dono-acoes.ts`: `prepararGuardarResposta` (monta o texto ao cliente com `textoParaCliente`; recusa `dado_invalido` se a pergunta guardada ou o texto não estiverem no resumo, sempre; com envio, também se o texto ao cliente não estiver), `executarGuardarResposta` (uma transação; ver "Ordem das travas") e a opção `"so_desta_vez"` em `executarAcao`.
 
 ### Ordem das travas
 
@@ -1156,7 +1156,9 @@ No painel, "só desta vez" não toma 7306 nem a linha de resposta, porque não g
 
 ### Limites conhecidos
 
-- Os gatilhos recusam os atores 001 (link), 002 (secretária) e 004 (pagamento) para criar, alterar e decidir (achado 1 da revisão 1; antes o 004 passava). O ator 003 (aviso de mudança) continua passando: o banco não o conhece (D21), e o código também não o usa nessas funções. `exigirPessoa`, em `src/db/respostas.ts`, recusa 001, 002 e 004.- Ainda sem chamador: `criarPergunta` não tem uso no código desta PR. A ferramenta da secretária que o chama é da PR B. O laço do dono ainda não passa `"so_desta_vez"` (PR C).
+- Os gatilhos recusam os atores 001 (link), 002 (secretária) e 004 (pagamento) para criar, alterar e decidir (achado 1 da revisão 1; antes o 004 passava). O ator 003 (aviso de mudança) continua passando: o banco não o conhece (D21), e o código também não o usa nessas funções. `exigirPessoa`, em `src/db/respostas.ts`, recusa 001, 002 e 004.
+- Ainda sem chamador: `criarPergunta` não tem uso no código desta PR. A ferramenta da secretária que o chama é da PR B. O laço do dono ainda não passa `"so_desta_vez"` (PR C).
+- Para a PR C (resumo de janela fechada, plano 5.2): o resumo precisa mostrar a pergunta guardada e o texto por escrito, senão o preparo recusa com `dado_invalido`. A comparação entre a pergunta guardada e a original é exata, sem normalizar (achado 5 da revisão 2).
 - `lerTextoObrigatorio` (`src/dominio/agenda.ts`) conta unidades UTF-16, e por isso recusa a partir de 101 emojis num campo de 200 letras. As respostas não passam por ele: usam a leitura por letras.
 
 ### Para testes

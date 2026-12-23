@@ -83,24 +83,46 @@ const recusa = (motivo: MotivoDaResposta): { ok: false; motivo: MotivoDaResposta
 
 /**
  * Palavras que dizem que a pergunta é sobre preço. Sem acento, minúsculas, palavra inteira. "Quanto"
- * vale também em "Quanto tempo leva?": a guarda separa "30 minutos" de preço (passa).
+ * conta, exceto quando é de tempo (`QUANTO_DE_TEMPO`): "Quanto tempo leva?" com "De 30 a 40
+ * minutos" passa. As abreviações ("qto", "qnto") e as formas de cobrar, custar e taxar contam.
  */
 const PALAVRAS_DE_PRECO: ReadonlySet<string> = new Set([
   "quanto",
+  "qto",
+  "qnto",
+  "qnt",
   "preco",
   "precos",
   "valor",
   "valores",
   "taxa",
   "taxas",
+  "tarifa",
   "custa",
   "custam",
+  "custar",
   "custo",
   "cobra",
   "cobram",
+  "cobrar",
+  "cobranca",
   "cobrado",
   "cobrada",
+  "pagar",
+  "mensalidade",
+  "anuidade",
+  "desconto",
+  "diaria",
+  "orcamento",
 ]);
+
+/**
+ * O "quanto" de tempo, sem acento e minúsculo: "quanto tempo", "quanto dura(m)", "quanto
+ * demora(m)" e "de quanto em quanto tempo". Sai da pergunta antes de procurar as palavras de preço;
+ * o resto da pergunta continua contando ("Quanto tempo leva e quanto custa?" tem "custa").
+ */
+const QUANTO_DE_TEMPO =
+  /(?<!\p{L})(?:de quanto em quanto tempo|quanto (?:tempo|dura|duram|demora|demoram))(?!\p{L})/gu;
 
 /** A pergunta fala de preço? Acento e maiúscula não contam; a palavra tem de ser inteira. */
 function falaDePreco(pergunta: string): boolean {
@@ -108,6 +130,7 @@ function falaDePreco(pergunta: string): boolean {
     .normalize("NFD")
     .replace(/\p{M}/gu, "")
     .toLowerCase()
+    .replace(QUANTO_DE_TEMPO, " ")
     .split(/\P{L}+/u)
     .some((palavra) => PALAVRAS_DE_PRECO.has(palavra));
 }

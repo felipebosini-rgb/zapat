@@ -329,6 +329,109 @@ describe("RC-12 a guarda roda com orçamentos desligados e ligados; fecho na per
   });
 });
 
+describe("RC-13 'quanto' de tempo não é preço; as palavras de preço novas contam (achados 1 e 2 da revisão 2)", () => {
+  it.each([
+    ["Quanto tempo leva?", "De 30 a 40 minutos"],
+    ["Quanto tempo leva?", "1h30"],
+    ["Quanto tempo leva?", "De 2 a 3 horas"],
+    ["Quanto dura a escova?", "De 30 a 40 minutos"],
+    ["Quanto demora?", "1h30"],
+    ["Quanto demoram as cores?", "De 2 a 3 horas"],
+  ])("tempo: %j com a resposta %j passa", (original, texto) => {
+    expect(conferir(texto, PERGUNTA, original)).toEqual({
+      ok: true,
+      texto,
+      perguntaGuardada: PERGUNTA,
+    });
+  });
+
+  it("'de quanto em quanto tempo' é tempo: a resposta de intervalo passa", () => {
+    expect(
+      conferir("A cada 10 mil km ou 6 meses", PERGUNTA, "De quanto em quanto tempo troco o óleo?"),
+    ).toEqual({
+      ok: true,
+      texto: "A cada 10 mil km ou 6 meses",
+      perguntaGuardada: PERGUNTA,
+    });
+  });
+
+  it("'quanto' de tempo junto com 'quanto' de preço: o de preço conta", () => {
+    expect(conferir("30", PERGUNTA, "Quanto tempo leva e quanto custa?")).toMatchObject({
+      ok: false,
+      campo: "texto",
+      motivo: "valor",
+    });
+  });
+
+  it.each([
+    ["Qto é o corte?", "30"],
+    ["Vão cobrar?", "20"],
+    ["Qual a mensalidade?", "120"],
+  ])("abreviação ou forma nova de preço: %j com %j é valor", (original, texto) => {
+    expect(conferir(texto, PERGUNTA, original)).toMatchObject({
+      ok: false,
+      campo: "texto",
+      motivo: "valor",
+    });
+  });
+
+  // Cada palavra da lista sozinha na pergunta, com "30" como resposta. Tirar uma palavra da lista
+  // faz o caso dela passar, e o teste falha com o nome dela.
+  const PERGUNTA_COM_SO_UMA_PALAVRA: ReadonlyArray<readonly [string, string]> = [
+    ["quanto", "Quanto é?"],
+    ["qto", "Qto é o corte?"],
+    ["qnto", "Qnto é o corte?"],
+    ["qnt", "Qnt fica?"],
+    ["preco", "Qual o preço?"],
+    ["precos", "Quais os preços?"],
+    ["valor", "Qual o valor?"],
+    ["valores", "Quais os valores?"],
+    ["taxa", "Tem taxa?"],
+    ["taxas", "Tem taxas?"],
+    ["tarifa", "Qual a tarifa?"],
+    ["custa", "O corte custa?"],
+    ["custam", "Os cortes custam?"],
+    ["custar", "Vai custar?"],
+    ["custo", "Qual o custo?"],
+    ["cobra", "Cobra a visita?"],
+    ["cobram", "Cobram a visita?"],
+    ["cobrar", "Vão cobrar?"],
+    ["cobranca", "Tem cobrança?"],
+    ["cobrado", "Isso é cobrado?"],
+    ["cobrada", "Essa visita é cobrada?"],
+    ["mensalidade", "Qual a mensalidade?"],
+    ["anuidade", "Qual a anuidade?"],
+    ["desconto", "Tem desconto?"],
+    ["pagar", "Tem que pagar?"],
+    ["diaria", "Qual a diária?"],
+    ["orcamento", "Faz orçamento?"],
+  ];
+
+  it.each(PERGUNTA_COM_SO_UMA_PALAVRA)(
+    "palavra '%s' sozinha na pergunta (%j) com '30': valor",
+    (_palavra, original) => {
+      expect(conferir("30", PERGUNTA, original)).toEqual({
+        ok: false,
+        campo: "texto",
+        motivo: "valor",
+        frase: FRASE_VALOR_TEXTO,
+      });
+    },
+  );
+
+  // Palavras novas que não barram resposta sem preço: "pagar" não vira preço de "Pix ou cartão".
+  it.each([
+    ["Como faço para pagar?", "Pix ou cartão, em até 3x."],
+    ["Posso pagar em 2 vezes?", "Sim, em até 6 vezes."],
+  ])("palavra nova 'pagar' com resposta sem preço: %j com %j passa", (original, texto) => {
+    expect(conferir(texto, PERGUNTA, original)).toEqual({
+      ok: true,
+      texto,
+      perguntaGuardada: PERGUNTA,
+    });
+  });
+});
+
 describe("RC-10 estático: a secretária do cliente não importa a conferência", () => {
   it("nenhum arquivo de src/secretaria/ menciona conferir-resposta", () => {
     const pasta = fileURLToPath(new URL("../src/secretaria/", import.meta.url));

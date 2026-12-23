@@ -1307,6 +1307,34 @@ describe("RA-12b o resumo mostra a pergunta guardada e o texto, sempre (achado 4
     });
     expect(r).toMatchObject({ ok: true });
   });
+
+  // R17 com envio: o resumo traz a pergunta guardada e o texto, mas não a frase que o cliente vai
+  // receber. Sem a conferência do texto ao cliente, este caso passaria (achado 3 da revisão 2).
+  const RESUMO_SEM_TEXTO_AO_CLIENTE = `Guardar "${GUARDADA}": ${TEXTO}. Quer que eu responda assim sempre?`;
+
+  it("com envio, o resumo sem o texto ao cliente: dado_invalido e nada na fila", async () => {
+    const m = await mundo();
+    const c = await clienteComPergunta(m, 50, ORIGINAL);
+    const e = entrada(ORIGINAL, c.pergunta, [criar(randomUUID(), GUARDADA, TEXTO)], TEXTO, true);
+    expect(
+      await m.c.m.acoes.prepararGuardarResposta(m.ctx, {
+        ...e,
+        resumo: RESUMO_SEM_TEXTO_AO_CLIENTE,
+      }),
+    ).toEqual({ ok: false, motivo: "dado_invalido" });
+    expect(await contar(m, "acoes_dono")).toBe(0);
+  });
+
+  it("sem envio, o mesmo resumo (sem o texto ao cliente) passa", async () => {
+    const m = await mundo();
+    const c = await clienteComPergunta(m, 51, ORIGINAL);
+    const e = entrada(ORIGINAL, c.pergunta, [criar(randomUUID(), GUARDADA, TEXTO)], TEXTO, false);
+    const r = await m.c.m.acoes.prepararGuardarResposta(m.ctx, {
+      ...e,
+      resumo: RESUMO_SEM_TEXTO_AO_CLIENTE,
+    });
+    expect(r).toMatchObject({ ok: true });
+  });
 });
 
 describe("RA-13 forma errada nos dados guardados: a ação não passa do 'sim'", () => {

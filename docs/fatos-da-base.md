@@ -11,6 +11,7 @@ Armadilhas já medidas neste repositório, com origem e data. Só entra o que fo
 - **Teste de impasse com duas decisões ao mesmo tempo (`Promise.all`) pode não pegar a inversão de travas.** Com a 7302 tomada antes da linha da pergunta, o arquivo inteiro passou numa rodada. Um teste determinístico (uma transação segura a linha, a segunda decisão chega, e ao soltar a linha o ciclo se fecha) deu `40P01` com a inversão e passou com o código certo. Origem: PR A de "responda assim sempre", etapa 2, 23/12/2026.
 - **Gatilho AFTER que soma a própria tabela enxerga a linha que a instrução acabou de gravar.** O teto de respostas (`respostas_guardadas_teto`) soma `app.tamanho_das_respostas()` depois do INSERT e conta a linha nova. Origem: PR A de "responda assim sempre", etapa 1, 23/12/2026.
 - **Lista de respostas: uma resposta de 200 e 600 letras ocupa 826 no contexto.** O cabeçalho `- Pergunta: ` tem 12 letras, `\n  Resposta: ` tem 13 e a quebra final tem 1, mais a pergunta e o texto. Com uma base de 3.174 letras (`encherAte` nos testes), uma resposta de 826 cabe exatamente no teto de 4.000, e a seguinte não cabe. Origem: PR A de "responda assim sempre", etapas 1 e 2, 23/12/2026.
+- **O ator 004 (pagamento) passava nas funções de respostas antes da correção 1.** `app.modo_dono_ator_pessoa()` deixava o ator 004 criar e alterar respostas e decidir perguntas. Os gatilhos de `respostas_guardadas` e `perguntas_ao_dono` passaram a recusá-lo (`app.recusa_link_secretaria_pagamento()`). Origem: revisão 1 da PR A (sonda S1), confirmada por mutante na correção 1, 23/12/2026.
 
 ## Testes
 
@@ -65,6 +66,11 @@ Armadilhas já medidas neste repositório, com origem e data. Só entra o que fo
 - **Teste com janela de 29 segundos não separa criação de alteração.** Um mutante que olhava só `criada_em` sobreviveu. Para separar, envelheça o registro (`envelhecerResposta`) e confira que uma desativação recente entra no aviso e uma resposta criada há 120 segundos, sem alteração, não entra. Origem: PR A de "responda assim sempre", etapa 2, 23/12/2026.
 - **Para fechar uma janela de conversa em teste, desloque `aberta_em` e `janela_fim` juntos.** O CHECK `conversas_janela_24h` exige `janela_fim = aberta_em + 24 horas`; use 25 horas para trás nos dois. Origem: PR A de "responda assim sempre", etapa 3b, 23/12/2026.
 - **`MODELOS_DE_RAMO` não é congelado em tempo de execução.** O `Readonly` de `src/dominio/ramos.ts` é só de tipo. Um teste pode trocar o modelo e restaurar no `finally`. Origem: PR A de "responda assim sempre", acertos 5 e 6, 23/12/2026.
+- **Em `respostas-acao.test.ts`, `PERGUNTA_ORIGINAL` e `PERGUNTA_GUARDADA` têm o mesmo texto** ("Tem estacionamento?"). Um resumo que esquece a pergunta guardada passa por engano nos testes que usam a padrão. Para pegar isso, use perguntas diferentes, como em RA-12b. Origem: PR A de "responda assim sempre", correção 1, 23/12/2026.
+- **Pergunta ilegível para teste:** byte `0x01` seguido de 40 bytes aleatórios passa o CHECK de forma e não decifra; `perguntasEsperando` mostra "indisponível". Origem: idem.
+- **`comoDonoAtor` abre o `BEGIN` antes da função,** então `now()` dentro dela é o início da transação. Para provar que `criada_em` vem do relógio do INSERT, use `pg_sleep` dentro da função (LA-3h). Origem: idem.
+- **`uuidv7` ordena por tempo, mas linhas do mesmo milissegundo podem empatar em `criada_em`.** Os testes de ordem usam uma pausa de 5 ms entre os INSERT. Origem: idem.
+- **Lista de palavras de preço sem teste por palavra:** tirar "quanto", "valor", "cobra" ou "custa", ou dez de catorze de uma vez, deixava os 69 testes verdes. Hoje cada palavra tem um caso em `respostas-conferir.test.ts` (RC-13). Origem: revisão 2 da PR A, 23/12/2026.
 
 ## Código do Modo Dono e das respostas
 
@@ -75,6 +81,11 @@ Armadilhas já medidas neste repositório, com origem e data. Só entra o que fo
 - **A guarda de saída recusa "gratuito" fora da comodidade.** "Temos estacionamento ao lado, gratuito para clientes." é recusada como `valor_fora_da_tabela`, e "Temos estacionamento gratuito." passa. A regra de gratuidade chega na PR B. Origem: PR A de "responda assim sempre", etapa 3a, 23/12/2026.
 - **"Fica a 200 metros do metrô." só é recusada com orçamentos desligados.** Com `orcamentosLigados: true`, a guarda deixa passar, então a classificação de valor depende dessa flag. Origem: PR A de "responda assim sempre", etapa 3a, 23/12/2026.
 - **A guarda de saída fica em `src/secretaria/guardas-saida.ts`** (função `aplicarGuardas`), e não em `guardas.ts`. Origem: PR A de "responda assim sempre", etapa 3a, 23/12/2026.
+- **Guarda de saída com preço escrito por extenso:** "custa Trinta" e "custa trinta e cinco" são recusados só com orçamentos ligados; "custa 30" é recusado nas duas rodadas. Medido com `aplicarGuardas`. Origem: PR A de "responda assim sempre", correção 1, 23/12/2026.
+- **Conferência de preço na resposta lê número por extenso só de "dez" em diante:** "cinco" como resposta de "Quanto custa o corte?" passa, assim como "um" a "nove". Limite aceito na seção 28 de `decisoes.md`. Origem: PR A de "responda assim sempre", correção 1, 23/12/2026.
+- **Com pergunta de preço, "1h30" vira "1hcusta 30" na guarda.** Por isso "Quanto tempo leva?" com "1h30" era recusado como valor. O "quanto" de tempo (`QUANTO_DE_TEMPO`) não entra mais em `falaDePreco`. Origem: revisão 2 da PR A, 23/12/2026.
+- **Nenhuma lista de `PALAVRAS_DE_PRECO` cobre tudo.** "qnt", "pagar", "diaria" e "orcamento" entraram na correção seguinte (23/12/2026): "Qnt fica?" com "30" e "Tem que pagar pra remarcar?" com "Sim, 20" passam a ser `valor`. Continua passando "O corte é caro?" com "Não, 30", porque "caro" não está na lista. Origem: decisão 28 de `decisoes.md`, RC-13 em `test/respostas-conferir.test.ts`.
+- **RA-8b: queda depois do COMMIT com a leitura da pergunta quebrada deixa a ação `confirmada`,** e o retorno de `executarAcao` é `interrompida`. É o que o código documenta, mas quem lê o histórico vê `confirmada`. Origem: PR A de "responda assim sempre", correção 1, 23/12/2026.
 
 ## Modelo e ferramentas
 
