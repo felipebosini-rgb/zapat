@@ -1,0 +1,218 @@
+/**
+ * Entrevista guiada (fatia 2.1c-2 PR B, etapa 1): a ordem dos assuntos, o que ainda falta, quando
+ * oferecer ligar e as perguntas fixas. Puro: importa só `./*`. Os textos são os do plano
+ * (entrevista-guiada-textos.md, seção 1), copiados sem mudar uma letra. Quem grava é `db/entrevista.ts`.
+ */
+import type { Minimo } from "./ligar-secretaria.ts";
+import type { TipoMudanca } from "./mudancas.ts";
+import { MODELOS_DE_RAMO, type Ramo } from "./ramos.ts";
+
+export const BLOCOS = [
+  "nome",
+  "servicos",
+  "horarios",
+  "equipe",
+  "contato",
+  "politicas",
+  "descontos",
+  "perguntas",
+] as const;
+export type Bloco = (typeof BLOCOS)[number];
+export const BLOCOS_OPCIONAIS = ["contato", "politicas", "descontos", "perguntas"] as const;
+export type BlocoOpcional = (typeof BLOCOS_OPCIONAIS)[number];
+
+export interface Entrevista {
+  readonly ramo: Ramo | null;
+  readonly situacao: "em_andamento" | "concluida";
+  readonly resolvidos: readonly BlocoOpcional[];
+  readonly ofertasDeLigar: number;
+  readonly tetoEm: Date | null;
+  readonly iniciadaPor: string;
+  readonly iniciadaEm: Date;
+}
+
+export interface FotoDaConfiguracao {
+  readonly minimo: Minimo;
+  readonly ligada: boolean;
+  readonly primeiraLigacaoEm: Date | null;
+}
+
+export type Passo =
+  | { readonly tipo: "bloco"; readonly bloco: Bloco }
+  | { readonly tipo: "oferecer_ligar" }
+  | { readonly tipo: "fim" };
+
+export interface EstadoDoBloco {
+  readonly bloco: Bloco;
+  readonly pronto: boolean;
+  readonly obrigatorio: boolean;
+}
+
+export const TEXTO_ABERTURA =
+  "Vamos deixar tudo pronto para eu atender os seus clientes. Pergunto um assunto por vez. Pode parar quando quiser: eu continuo de onde paramos.";
+export const TEXTO_OFERTA = "O principal está pronto. O resto a gente vê depois.";
+export const TEXTO_FIM = "Terminamos. Se quiser mudar algo, é só me escrever ou usar o painel.";
+/** Resposta a um "pular" num assunto obrigatório; quem chama repete a pergunta em seguida. */
+export const TEXTO_PULAR_OBRIGATORIO = "Desse assunto eu preciso para atender.";
+
+export function textoDoTetoDaEntrevista(link: string): string {
+  return `Chegamos ao limite desta conversa de configuração. O que você confirmou está gravado. Continue pelo painel: ${link}`;
+}
+
+/** Os 8 assuntos, na ordem, com o que já está pronto e se é obrigatório. */
+export function estadoDosBlocos(foto: FotoDaConfiguracao, e: Entrevista): readonly EstadoDoBloco[] {
+  const resolvido = (bloco: BlocoOpcional): boolean => e.resolvidos.includes(bloco);
+  return [
+    { bloco: "nome", pronto: foto.minimo.nome, obrigatorio: true },
+    { bloco: "servicos", pronto: foto.minimo.servico, obrigatorio: true },
+    { bloco: "horarios", pronto: foto.minimo.horario, obrigatorio: true },
+    { bloco: "equipe", pronto: foto.minimo.profissional, obrigatorio: true },
+    { bloco: "contato", pronto: resolvido("contato"), obrigatorio: false },
+    { bloco: "politicas", pronto: resolvido("politicas"), obrigatorio: false },
+    { bloco: "descontos", pronto: resolvido("descontos"), obrigatorio: false },
+    { bloco: "perguntas", pronto: resolvido("perguntas"), obrigatorio: false },
+  ];
+}
+
+const OFERECER: Passo = { tipo: "oferecer_ligar" };
+const FIM: Passo = { tipo: "fim" };
+
+/**
+ * O próximo passo, nesta ordem: concluída, fim; o primeiro obrigatório que falta; oferta de ligar
+ * (se pode e nenhuma foi feita); o primeiro opcional não resolvido; oferta de ligar (se pode e uma
+ * foi feita); fim. Pode oferecer = a secretária não está ligada e nunca foi ligada.
+ */
+export function proximoPasso(foto: FotoDaConfiguracao, e: Entrevista): Passo {
+  if (e.situacao === "concluida") {
+    return FIM;
+  }
+  const estados = estadoDosBlocos(foto, e);
+  const obrigatorio = estados.find((x) => x.obrigatorio && !x.pronto);
+  if (obrigatorio !== undefined) {
+    return { tipo: "bloco", bloco: obrigatorio.bloco };
+  }
+  const podeOferecer = !foto.ligada && foto.primeiraLigacaoEm === null;
+  if (podeOferecer && e.ofertasDeLigar === 0) {
+    return OFERECER;
+  }
+  const opcional = estados.find((x) => !x.obrigatorio && !x.pronto);
+  if (opcional !== undefined) {
+    return { tipo: "bloco", bloco: opcional.bloco };
+  }
+  if (podeOferecer && e.ofertasDeLigar === 1) {
+    return OFERECER;
+  }
+  return FIM;
+}
+
+/** Junta as partes que existem, separadas por espaço. */
+function juntar(...partes: readonly (string | null)[]): string {
+  return partes.filter((p): p is string => p !== null).join(" ");
+}
+
+/** "Corte, Barba e Corte com barba": vírgulas e "e" antes da última. */
+function listaComE(nomes: readonly string[]): string {
+  if (nomes.length <= 1) {
+    return nomes.join("");
+  }
+  return `${nomes.slice(0, -1).join(", ")} e ${nomes[nomes.length - 1]}`;
+}
+
+function sugestaoDeLista(perguntas: readonly string[] | undefined): string | null {
+  return perguntas === undefined || perguntas.length === 0
+    ? null
+    : `Costumam ser: ${perguntas.join(" ")}`;
+}
+
+const PERGUNTA_DE_PULAR = 'Se preferir ver depois, escreva "pular".';
+
+/** A pergunta fixa de cada assunto, com a sugestão do ramo (sem a sugestão quando o ramo não tem dado). */
+export function perguntaDoBloco(bloco: Bloco, ramo: Ramo | null): string {
+  const modelo = ramo === null ? null : MODELOS_DE_RAMO[ramo];
+  switch (bloco) {
+    case "nome":
+      return "Que nome eu uso com os seus clientes? E prefere que eu fale de um jeito formal ou informal?";
+    case "servicos": {
+      const nomes = modelo?.servicos.map((s) => s.nome) ?? [];
+      return juntar(
+        "Quais serviços você faz? Me diga o preço de cada um, em números, e quanto tempo leva.",
+        nomes.length === 0
+          ? null
+          : `Muita gente do seu ramo tem: ${listaComE(nomes)}. Quais você faz?`,
+      );
+    }
+    case "horarios":
+      return 'Quais dias e horários você abre? Por exemplo: "segunda a sexta das 9 às 19, sábado das 9 às 14".';
+    case "equipe":
+      return 'Quem atende os clientes e quais serviços cada pessoa faz? Se for só você, diga o seu nome e "faço tudo".';
+    case "contato":
+      return `Qual é o endereço e quais formas de pagamento você aceita? ${PERGUNTA_DE_PULAR}`;
+    case "politicas":
+      return juntar(
+        "Como funciona atraso e cancelamento?",
+        modelo?.politica ? `Um exemplo: ${modelo.politica}` : null,
+        PERGUNTA_DE_PULAR,
+      );
+    case "descontos":
+      return juntar(
+        "Tem alguma pergunta que eu deva fazer antes de um orçamento? E qual é o maior desconto que posso dar sem falar com você?",
+        sugestaoDeLista(modelo?.perguntasDoOrcamento?.perguntas),
+        PERGUNTA_DE_PULAR,
+      );
+    case "perguntas":
+      return juntar(
+        "O que os clientes mais perguntam, e o que devo responder?",
+        sugestaoDeLista(modelo?.perguntasFrequentes),
+        PERGUNTA_DE_PULAR,
+      );
+  }
+}
+
+/** O assunto cuja pergunta fixa a última fala da secretária termina; `null` se a fala não termina com uma. */
+export function blocoPerguntado(ultimaFala: string, ramo: Ramo | null): Bloco | null {
+  const fala = ultimaFala.trim();
+  for (const bloco of BLOCOS) {
+    if (fala.endsWith(perguntaDoBloco(bloco, ramo))) {
+      return bloco;
+    }
+  }
+  return null;
+}
+
+/** Minúsculas, sem acento, sem pontuação, espaços únicos (só para comparar respostas curtas). */
+function normalizarResposta(texto: string): string {
+  return texto
+    .normalize("NFD")
+    .replace(/\p{M}/gu, "")
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, " ")
+    .trim();
+}
+
+const RESPOSTAS_DE_PULAR = ["pular", "pula", "seguir", "proximo", "depois", "deixa pra depois"];
+const RESPOSTAS_DE_COMECAR = ["quero configurar", "comecar", "vamos comecar"];
+
+/** Todas as falas (e há ao menos uma) são uma das respostas da lista, depois de normalizadas. */
+function todasSao(textos: readonly string[], respostas: readonly string[]): boolean {
+  return textos.length > 0 && textos.every((t) => respostas.includes(normalizarResposta(t)));
+}
+
+export function ehPular(textos: readonly string[]): boolean {
+  return todasSao(textos, RESPOSTAS_DE_PULAR);
+}
+
+export function ehComecar(textos: readonly string[]): boolean {
+  return todasSao(textos, RESPOSTAS_DE_COMECAR);
+}
+
+/** Qual assunto opcional uma mudança resolve. */
+export function mudancaResolveBloco(bloco: BlocoOpcional, tipo: TipoMudanca): boolean {
+  switch (bloco) {
+    case "contato":
+    case "politicas":
+    case "perguntas":
+      return tipo === "mudar_informacao";
+    case "descontos":
+      return tipo === "mudar_desconto" || tipo === "mudar_perguntas";
+  }
+}

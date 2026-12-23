@@ -30,7 +30,9 @@ import {
 import {
   lerDescontoMaximo,
   lerLimiteDono,
+  lerPerguntas,
   lerValorCentavos,
+  PERGUNTAS_MAX_BYTES,
   rotuloDoPreco,
   TIPOS_PRECO,
   type TipoPreco,
@@ -46,10 +48,20 @@ export const TIPOS_MUDANCA = [
   "mudar_desconto",
   "mudar_informacao",
   "mudar_atendimento",
+  "criar_servicos",
+  "mudar_equipe",
+  "mudar_perguntas",
+  "ligar_secretaria",
 ] as const;
 export type TipoMudanca = (typeof TIPOS_MUDANCA)[number];
 export const ITENS_MUDANCA_MAX = 20;
 export const AUTOR_SEM_DONO = "Axiordos";
+/** Serviços de um profissional (criado ou com os vínculos trocados): de 0 a 100 de cada lado. */
+export const SERVICOS_POR_PROFISSIONAL_MAX = 100;
+/** Serviços criados numa mudança `criar_servicos` (cada um com a sua equipe, se houver). */
+const SERVICOS_CRIADOS_MAX = 10;
+/** Itens de uma mudança de equipe ou de perguntas. */
+const ITENS_POR_TIPO_MAX = 10;
 
 /** Nome da empresa de endereço: 300 letras (igual ao texto da empresa). */
 const ENDERECO_MAX = 300;
@@ -83,6 +95,11 @@ export interface CamposSecretaria {
   readonly tom?: Tom;
   readonly informarPrecos?: boolean;
   readonly informacoesNegocio?: string | null;
+  readonly ligada?: boolean;
+}
+export interface ServicoDoProfissional {
+  readonly id: string;
+  readonly nome: string;
 }
 export type ItemMudanca =
   | {
@@ -123,6 +140,37 @@ export type ItemMudanca =
       readonly alvo: "empresa";
       readonly antes: { readonly endereco: string | null };
       readonly depois: { readonly endereco: string | null };
+    }
+  | {
+      readonly alvo: "profissional";
+      readonly id: string;
+      readonly nome: string;
+      readonly antes: null;
+      readonly depois: {
+        readonly nome: string;
+        readonly servicos: readonly ServicoDoProfissional[];
+      };
+    }
+  | {
+      readonly alvo: "profissional";
+      readonly id: string;
+      readonly nome: string;
+      readonly antes: { readonly servicos: readonly ServicoDoProfissional[] };
+      readonly depois: { readonly servicos: readonly ServicoDoProfissional[] };
+    }
+  | {
+      readonly alvo: "profissional";
+      readonly id: string;
+      readonly nome: string;
+      readonly antes: { readonly ativo: boolean };
+      readonly depois: { readonly ativo: boolean };
+    }
+  | {
+      readonly alvo: "servico_perguntas";
+      readonly id: string;
+      readonly nome: string;
+      readonly antes: readonly string[];
+      readonly depois: readonly string[];
     };
 
 export interface LinhaDaMudanca {
@@ -163,7 +211,10 @@ const camposSecretariaSchema = z.strictObject({
   tom: z.enum(TONS).optional(),
   informarPrecos: z.boolean().optional(),
   informacoesNegocio: z.string().nullable().optional(),
+  ligada: z.boolean().optional(),
 });
+
+const servicoDoProfissionalSchema = z.strictObject({ id: z.string(), nome: z.string() });
 
 const camposEmpresaSchema = z.strictObject({ endereco: z.string().nullable() });
 
@@ -211,6 +262,34 @@ const itemSchema = z.union([
     antes: camposEmpresaSchema,
     depois: camposEmpresaSchema,
   }),
+  z.strictObject({
+    alvo: z.literal("profissional"),
+    id: z.string(),
+    nome: z.string(),
+    antes: z.null(),
+    depois: z.strictObject({ nome: z.string(), servicos: z.array(servicoDoProfissionalSchema) }),
+  }),
+  z.strictObject({
+    alvo: z.literal("profissional"),
+    id: z.string(),
+    nome: z.string(),
+    antes: z.strictObject({ servicos: z.array(servicoDoProfissionalSchema) }),
+    depois: z.strictObject({ servicos: z.array(servicoDoProfissionalSchema) }),
+  }),
+  z.strictObject({
+    alvo: z.literal("profissional"),
+    id: z.string(),
+    nome: z.string(),
+    antes: z.strictObject({ ativo: z.boolean() }),
+    depois: z.strictObject({ ativo: z.boolean() }),
+  }),
+  z.strictObject({
+    alvo: z.literal("servico_perguntas"),
+    id: z.string(),
+    nome: z.string(),
+    antes: z.array(z.string()),
+    depois: z.array(z.string()),
+  }),
 ]);
 
 // ---------------------------------------------------------------------------------------------
@@ -225,7 +304,12 @@ function chavesDe(objeto: object): string[] {
 
 /** Chave que identifica o item na lista: duplicada = recusada (D6). */
 function chaveDoItem(item: ItemMudanca): string {
-  if (item.alvo === "servico" || item.alvo === "servico_equipe") {
+  if (
+    item.alvo === "servico" ||
+    item.alvo === "servico_equipe" ||
+    item.alvo === "profissional" ||
+    item.alvo === "servico_perguntas"
+  ) {
     return `${item.alvo}:${item.id}`;
   }
   if (item.alvo === "horario") {
@@ -278,6 +362,8 @@ function valorDeRegraValido(campo: string, valor: unknown): boolean {
         (typeof valor === "string" &&
           lerTextoOpcional(valor, INFORMACOES_NEGOCIO_MAX, true) === valor)
       );
+    case "ligada":
+      return typeof valor === "boolean";
     case "endereco":
       return (
         valor === null ||
@@ -304,7 +390,9 @@ function mesmasChavesQueMudam(antes: Registro, depois: Registro): boolean {
 }
 
 /** Serviço criado: a criação confere o nome, a duração, o preço (zero só sob orçamento) e o id. */
-function servicoCriadoValido(item: Extract<ItemMudanca, { antes: null }>): boolean {
+function servicoCriadoValido(
+  item: Extract<ItemMudanca, { alvo: "servico"; antes: null }>,
+): boolean {
   const d = item.depois;
   // O rótulo (`nome`) tem de ser o nome gravado: o histórico mostra o que foi criado (sugestão 6).
   if (!valorDeServicoValido("nome", item.nome) || !valorDeServicoValido("nome", d.nome)) {
@@ -402,6 +490,12 @@ function itemValido(item: ItemMudanca): boolean {
     }
     return intervalosValidos(item.antes) && intervalosValidos(item.depois);
   }
+  if (item.alvo === "profissional") {
+    return profissionalValido(item);
+  }
+  if (item.alvo === "servico_perguntas") {
+    return perguntasValidas(item);
+  }
   if (item.alvo === "regras") {
     return camposDaRegraValidos(item.antes, item.depois);
   }
@@ -409,6 +503,85 @@ function itemValido(item: ItemMudanca): boolean {
     return camposDaRegraValidos(item.antes, item.depois);
   }
   return camposDaRegraValidos(item.antes, item.depois);
+}
+
+/** Serviços de um profissional: a lista tem `min` a `max` itens, sem id repetido, e cada um confere. */
+function servicosDoProfissionalValidos(
+  servicos: readonly ServicoDoProfissional[],
+  min: number,
+  max: number,
+): boolean {
+  if (servicos.length < min || servicos.length > max) {
+    return false;
+  }
+  if (new Set(servicos.map((s) => s.id)).size !== servicos.length) {
+    return false;
+  }
+  return servicos.every((s) => lerUuid(s.id) === s.id && valorDeServicoValido("nome", s.nome));
+}
+
+/** Os dois lados têm o mesmo conjunto de ids (a ordem não conta). */
+function mesmosIds(
+  a: readonly ServicoDoProfissional[],
+  b: readonly ServicoDoProfissional[],
+): boolean {
+  const ids = new Set(a.map((s) => s.id));
+  return ids.size === b.length && b.every((s) => ids.has(s.id));
+}
+
+/**
+ * Profissional: criado (1 a 100 serviços; o nome do item é o do cadastro); vínculos trocados (0 a
+ * 100 de cada lado, e os dois lados não são o mesmo conjunto de ids); situação (`ativo` muda).
+ */
+function profissionalValido(item: Extract<ItemMudanca, { alvo: "profissional" }>): boolean {
+  if (lerUuid(item.id) !== item.id || !valorDeServicoValido("nome", item.nome)) {
+    return false;
+  }
+  const { antes, depois } = item;
+  if (antes === null) {
+    return (
+      depois.nome === item.nome &&
+      valorDeServicoValido("nome", depois.nome) &&
+      servicosDoProfissionalValidos(depois.servicos, 1, SERVICOS_POR_PROFISSIONAL_MAX)
+    );
+  }
+  if ("ativo" in antes) {
+    return "ativo" in depois && typeof depois.ativo === "boolean" && antes.ativo !== depois.ativo;
+  }
+  if (!("servicos" in depois)) {
+    return false;
+  }
+  return (
+    servicosDoProfissionalValidos(antes.servicos, 0, SERVICOS_POR_PROFISSIONAL_MAX) &&
+    servicosDoProfissionalValidos(depois.servicos, 0, SERVICOS_POR_PROFISSIONAL_MAX) &&
+    !mesmosIds(antes.servicos, depois.servicos)
+  );
+}
+
+function listaIgual(a: readonly string[], b: readonly string[]): boolean {
+  return a.length === b.length && a.every((x, i) => x === b[i]);
+}
+
+/** Um lado de perguntas: já canônico (o que `lerPerguntas` devolve) e até 3.000 bytes no total. */
+function ladoDePerguntasValido(lado: readonly string[]): boolean {
+  const canonica = lerPerguntas(lado);
+  if (canonica === null || !listaIgual(canonica, lado)) {
+    return false;
+  }
+  const bytes = lado.reduce((total, p) => total + new TextEncoder().encode(p).length, 0);
+  return bytes <= PERGUNTAS_MAX_BYTES;
+}
+
+/** Perguntas antes do orçamento de um serviço: os dois lados são listas diferentes (a ordem conta). */
+function perguntasValidas(item: Extract<ItemMudanca, { alvo: "servico_perguntas" }>): boolean {
+  if (lerUuid(item.id) !== item.id || !valorDeServicoValido("nome", item.nome)) {
+    return false;
+  }
+  return (
+    ladoDePerguntasValido(item.antes) &&
+    ladoDePerguntasValido(item.depois) &&
+    !listaIgual(item.antes, item.depois)
+  );
 }
 
 /** Regras, secretaria e empresa: mesmas chaves que mudam, cada valor na sua regra. */
@@ -502,6 +675,8 @@ export function tipoAceitaItens(tipo: TipoMudanca, itens: readonly ItemMudanca[]
             equipes[0]?.nome === criado.nome))
       );
     }
+    case "criar_servicos":
+      return servicosCriadosAceitos(itens);
     case "mudar_servico":
       return itens.every(
         (i) => i.alvo === "servico" && i.antes !== null && soCampos(i, CAMPOS_DO_SERVICO_EDITADO),
@@ -521,9 +696,50 @@ export function tipoAceitaItens(tipo: TipoMudanca, itens: readonly ItemMudanca[]
         (i) =>
           (i.alvo === "secretaria" && soCampos(i, CAMPOS_DO_ATENDIMENTO)) || i.alvo === "empresa",
       );
+    case "mudar_equipe":
+      return itens.length >= 1 && itens.length <= ITENS_POR_TIPO_MAX && itens.every(ehItemDeEquipe);
+    case "mudar_perguntas":
+      return (
+        itens.length >= 1 &&
+        itens.length <= ITENS_POR_TIPO_MAX &&
+        itens.every((i) => i.alvo === "servico_perguntas")
+      );
+    case "ligar_secretaria": {
+      const [unico] = itens;
+      return (
+        itens.length === 1 &&
+        unico !== undefined &&
+        unico.alvo === "secretaria" &&
+        soCampos(unico, ["ligada"])
+      );
+    }
     default:
       return false;
   }
+}
+
+/** `criar_servicos`: 1 a 10 serviços criados, cada um com no máximo uma equipe de mesmo id e nome, e nada mais. */
+function servicosCriadosAceitos(itens: readonly ItemMudanca[]): boolean {
+  const criados = itens.filter((i) => i.alvo === "servico" && i.antes === null);
+  const equipes = itens.filter((i) => i.alvo === "servico_equipe");
+  return (
+    criados.length >= 1 &&
+    criados.length <= SERVICOS_CRIADOS_MAX &&
+    itens.length === criados.length + equipes.length &&
+    new Set(equipes.map((e) => e.id)).size === equipes.length &&
+    equipes.every((e) => criados.some((c) => c.id === e.id && c.nome === e.nome))
+  );
+}
+
+/** Um item de equipe: profissional criado, ou vínculos com algum serviço depois (ninguém fica sem serviço). */
+function ehItemDeEquipe(item: ItemMudanca): boolean {
+  if (item.alvo !== "profissional") {
+    return false;
+  }
+  if (item.antes === null) {
+    return true;
+  }
+  return "servicos" in item.depois && item.depois.servicos.length > 0;
 }
 
 /** Algum item mexe em dinheiro? Decide o aviso por e-mail (plano 3.4). */
@@ -575,6 +791,7 @@ const ORDEM_DA_SECRETARIA = [
   "tom",
   "informarPrecos",
   "informacoesNegocio",
+  "ligada",
 ] as const;
 
 function textoDoIntervalo(intervalos: readonly Intervalo[]): string {
@@ -672,6 +889,14 @@ export function descreverItens(itens: readonly ItemMudanca[]): LinhaDaMudanca[] 
           linhas.push(linhaDaSecretaria(campo, antes[campo], depois[campo]));
         }
       }
+    } else if (item.alvo === "profissional") {
+      linhas.push(linhaDoProfissional(item));
+    } else if (item.alvo === "servico_perguntas") {
+      linhas.push({
+        rotulo: `${item.nome}: perguntas antes do orçamento`,
+        antes: textoDasPerguntas(item.antes),
+        depois: textoDasPerguntas(item.depois),
+      });
     } else {
       linhas.push({
         rotulo: "Endereço",
@@ -681,6 +906,39 @@ export function descreverItens(itens: readonly ItemMudanca[]): LinhaDaMudanca[] 
     }
   }
   return linhas;
+}
+
+function textoDaListaDeServicos(servicos: readonly ServicoDoProfissional[]): string {
+  return servicos.length === 0 ? "nenhum" : servicos.map((s) => s.nome).join(", ");
+}
+
+function textoDasPerguntas(perguntas: readonly string[]): string {
+  return perguntas.length === 0 ? "nenhuma" : perguntas.join("; ");
+}
+
+function linhaDoProfissional(item: Extract<ItemMudanca, { alvo: "profissional" }>): LinhaDaMudanca {
+  if (item.antes === null) {
+    const depois = item.depois as { readonly servicos: readonly ServicoDoProfissional[] };
+    return {
+      rotulo: `Profissional novo: ${item.nome}`,
+      antes: "não existia",
+      depois: `faz ${textoDaListaDeServicos(depois.servicos)}`,
+    };
+  }
+  if ("ativo" in item.antes) {
+    const depois = item.depois as { readonly ativo: boolean };
+    return {
+      rotulo: `${item.nome}: situação`,
+      antes: item.antes.ativo ? "ativo" : "desativado",
+      depois: depois.ativo ? "ativo" : "desativado",
+    };
+  }
+  const depois = item.depois as { readonly servicos: readonly ServicoDoProfissional[] };
+  return {
+    rotulo: `${item.nome}: serviços`,
+    antes: textoDaListaDeServicos(item.antes.servicos),
+    depois: textoDaListaDeServicos(depois.servicos),
+  };
 }
 
 function textoDoLimite(valor: unknown): string {
@@ -706,6 +964,12 @@ function linhaDaSecretaria(
         rotulo: "Informar preços",
         antes: antes === true ? "sim" : "não",
         depois: depois === true ? "sim" : "não",
+      };
+    case "ligada":
+      return {
+        rotulo: "Secretária",
+        antes: antes === true ? "ligada" : "desligada",
+        depois: depois === true ? "ligada" : "desligada",
       };
     default:
       return {
@@ -733,6 +997,17 @@ export function inverterItens(itens: readonly ItemMudanca[]): ItemMudanca[] {
     if (item.alvo === "servico" && item.antes === null) {
       invertidos.push({
         alvo: "servico",
+        id: item.id,
+        nome: item.nome,
+        antes: { ativo: true },
+        depois: { ativo: false },
+      });
+      continue;
+    }
+    // O profissional criado volta desativado (nunca apagado, como o serviço).
+    if (item.alvo === "profissional" && item.antes === null) {
+      invertidos.push({
+        alvo: "profissional",
         id: item.id,
         nome: item.nome,
         antes: { ativo: true },

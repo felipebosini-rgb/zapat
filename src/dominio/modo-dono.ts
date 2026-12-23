@@ -195,6 +195,7 @@ export const RESULTADOS_DE_FALHA = [
   "dado_invalido",
   "recusado",
   "nome_repetido",
+  "minimo_incompleto",
 ] as const;
 export type ResultadoDeFalha = (typeof RESULTADOS_DE_FALHA)[number];
 export type ResultadoDaAcao = "ok" | ResultadoDeFalha;
@@ -380,11 +381,20 @@ const TEXTO_DA_FALHA: Readonly<Record<ResultadoDeFalha, string>> = {
   dado_invalido: "os dados não valem mais",
   recusado: "a agenda recusou o pedido",
   nome_repetido: "já existe um serviço com esse nome",
+  minimo_incompleto:
+    "ainda falta completar o básico para eu poder atender. Veja o que falta em Secretária, no painel",
 };
 
-/** "Não deu: ... Nada foi gravado." */
-export function textoDaFalha(resultado: ResultadoDeFalha): string {
-  return `Não deu: ${TEXTO_DA_FALHA[resultado]}. Nada foi gravado.`;
+/**
+ * "Não deu: ... Nada foi gravado." `tipo` só muda o texto de `nome_repetido` numa mudança de equipe
+ * (ali o nome repetido é de profissional, não de serviço).
+ */
+export function textoDaFalha(resultado: ResultadoDeFalha, tipo?: TipoAcao): string {
+  const motivo =
+    resultado === "nome_repetido" && tipo === "mudar_equipe"
+      ? "já existe um profissional com esse nome"
+      : TEXTO_DA_FALHA[resultado];
+  return `Não deu: ${motivo}. Nada foi gravado.`;
 }
 
 /** O resultado é um dos fechados? */
@@ -410,6 +420,10 @@ const TEXTO_DO_SUCESSO: Readonly<Record<TipoAcao, string>> = {
   mudar_desconto: "Pronto, mudança gravada",
   mudar_informacao: "Pronto, mudança gravada",
   mudar_atendimento: "Pronto, mudança gravada",
+  criar_servicos: "Pronto, mudança gravada",
+  mudar_equipe: "Pronto, mudança gravada",
+  mudar_perguntas: "Pronto, mudança gravada",
+  ligar_secretaria: "Pronto, mudança gravada",
 };
 
 /**
@@ -463,6 +477,11 @@ export const PALAVRAS_EXTRAS_DO_SIM: Readonly<Record<TipoAcao, readonly string[]
   mudar_desconto: [],
   mudar_informacao: [],
   mudar_atendimento: [],
+  criar_servicos: [],
+  mudar_equipe: [],
+  mudar_perguntas: [],
+  // Vazio de propósito: o mesmo tipo serve para desligar, e "pode ligar" num resumo de desligar seria um "sim" errado.
+  ligar_secretaria: [],
 };
 
 /** Frases que, nas 7 mudanças de configuração, valem como "sim" (D38). Já normalizadas. */
