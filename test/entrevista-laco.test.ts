@@ -20,7 +20,12 @@ import {
   textoDoConvite,
   textoDoTetoDaEntrevista,
 } from "../src/dominio/entrevista.ts";
-import { TEXTO_SIM_CEDO, textoDoTeto } from "../src/dominio/modo-dono.ts";
+import {
+  TEXTO_HA_MAIS_PEDIDOS,
+  TEXTO_PEDIDO_SEM_RESUMO,
+  TEXTO_SIM_CEDO,
+  textoDoTeto,
+} from "../src/dominio/modo-dono.ts";
 import type { ItemMudanca } from "../src/dominio/mudancas.ts";
 import { MODELOS_DE_RAMO, type Ramo } from "../src/dominio/ramos.ts";
 import { ehSimDoDono } from "../src/modo-dono/confirmacao-dono.ts";
@@ -34,6 +39,7 @@ import { USO_ZERO } from "../src/secretaria/modelo.ts";
 import {
   type Ambiente,
   abrirAmbiente,
+  diaDeHoje,
   fecharAmbiente,
   limparTudo,
   semearServico,
@@ -679,6 +685,30 @@ describe("EL texto da linha da entrevista (2.1, em 4 estados)", () => {
       "se a resposta não muda nada, diga ao dono para escrever pular e seguir;",
     );
   });
+
+  it("EL40 o rascunho de serviços mostra a forma de cobrança: 'a partir de' (salão) e 'sob orçamento' (oficina)", () => {
+    const servicos: PassoDaEntrevista = { tipo: "bloco", bloco: "servicos" };
+    expect(linhaDaEntrevista(entrevista("salao"), foto(), servicos)).toContain(
+      "Coloração 120 min a partir de;",
+    );
+    expect(linhaDaEntrevista(entrevista("oficina"), foto(), servicos)).toContain(
+      "Revisão 120 min a partir de, Diagnóstico 60 min sob orçamento;",
+    );
+  });
+
+  it("EL39 o tom sugerido no assunto do nome segue o ramo: oficina é formal; os outros, e sem ramo, informal", () => {
+    const nome: PassoDaEntrevista = { tipo: "bloco", bloco: "nome" };
+    const tomDe = (ramo: Ramo | null): string | undefined =>
+      linhaDaEntrevista(entrevista(ramo), foto(), nome).match(/tom sugerido: (\w+)/)?.[1];
+    expect(tomDe("oficina")).toBe("formal");
+    expect(tomDe("barbearia")).toBe("informal");
+    expect(tomDe("salao")).toBe("informal");
+    expect(tomDe("outro")).toBe("informal");
+    expect(tomDe(null)).toBe("informal");
+    expect(linhaDaEntrevista(entrevista("oficina"), foto(), nome)).toContain(
+      "tom sugerido: formal;",
+    );
+  });
 });
 
 describe("EL textos puros da entrevista (2.1)", () => {
@@ -744,5 +774,140 @@ describe("EL a configuração do teto da entrevista (2.6)", () => {
     for (const ruim of ["0", "10001", "abc"]) {
       expect(() => lerConfigSecretaria({ SECRETARIA_ENTREVISTA_TETO_CENTAVOS: ruim })).toThrow();
     }
+  });
+});
+
+describe("EL bloqueio no meio da configuração e outra empresa no teto", () => {
+  it("EL41 'bloqueia amanhã' no meio da configuração: o sim grava, a pergunta de agora volta, e o sim não chama o modelo (a ação de agenda não tem itens)", async () => {
+    const c = await cenaDono(a);
+    const ent = entrevistaDe();
+    await ent.iniciar(c.empresa, c.conta, RAMO);
+    await ent.marcarOferta(c.empresa, c.conta, 0);
+    let w: MundoLacoDono | undefined;
+    const roteiro: Passo[] = [
+      async () =>
+        ferramenta("preparar_bloqueio", {
+          profissional: (await w?.cod("profissional", c.profissional)) ?? "",
+          dia: diaDeHoje(1),
+          dia_inteiro: false,
+          hora_inicio: "12:00",
+          hora_fim: "13:00",
+          titulo: "Almoço",
+        }),
+    ];
+    w = await montarLacoDono(a, roteiro, { cena: c, entrevista: ent, linkDeComecar: LINK });
+    expect(await falar(w, "bloqueia amanhã das 12 às 13")).toHaveLength(1);
+    const pedidosAntes = w.modelo.pedidos.length;
+    const depois = await falar(w, "sim");
+    expect(depois.at(-1)).toBe(Q("contato"));
+    expect(w.modelo.pedidos.length).toBe(pedidosAntes);
+    expect((await lerEntrevista(w))?.resolvidos).not.toContain("contato");
+    expect(await contar(a, w.c.empresa, "bloqueios")).toBe(1);
+  });
+
+  it("EL42 outra empresa com a entrevista no teto não afeta esta: a abertura sai aqui, e o teto sai só lá", async () => {
+    const outra = await mundo([]);
+    await entrevistaDe().marcarTeto(outra.c.empresa, outra.c.conta);
+    const esta = await mundo([], { vazia: true });
+    expect(await falar(esta, "Quero configurar")).toEqual([ABERTURA, Q("nome")]);
+    expect(await falar(outra, "Quero configurar")).toEqual([textoDoTetoDaEntrevista(LINK)]);
+  });
+});
+
+describe("EL fila de pedidos na preparação", () => {
+  it("EL43 o pedido da frente tem resumo; o da fila, com o mesmo serviço, falha no sim (ele já foi criado pelo da frente): sai o aviso de pedido sem resumo e depois o próximo passo", async () => {
+    // Uma resposta do modelo com dois pedidos de preparação: o primeiro ganha o resumo e o segundo
+    // vai para a fila. Os dois têm o valor no turno, então a fila só falha no sim, na checagem do banco.
+    const escova = () =>
+      ferramentas([
+        {
+          nome: "preparar_servicos_iniciais",
+          entrada: {
+            servicos: [
+              { nome: "Escova", duracao_min: 20, tipo: "fixo", valor_escrito_pelo_dono: "25" },
+            ],
+            profissionais: [],
+          },
+        },
+        {
+          nome: "preparar_servicos_iniciais",
+          entrada: {
+            servicos: [
+              { nome: "Escova", duracao_min: 20, tipo: "fixo", valor_escrito_pelo_dono: "25" },
+            ],
+            profissionais: [],
+          },
+        },
+      ]);
+    const w = await mundo([preparaAtendente, escova], { vazia: true });
+    expect(await falar(w, "Quero configurar")).toEqual([ABERTURA, Q("nome")]);
+    expect(await falar(w, "Ana, informal")).toHaveLength(1);
+    expect((await falar(w, "sim"))[1]).toBe(Q("servicos"));
+
+    const primeiro = await falar(w, "escova 25, e a mesma escova de novo");
+    expect(primeiro.join("\n")).toContain("Escova");
+    expect(primeiro).toEqual([expect.stringContaining("Escova"), TEXTO_HA_MAIS_PEDIDOS]);
+    expect(await acoesAbertas(w)).toBe(1);
+
+    const depois = await falar(w, "sim");
+    expect(depois).toEqual([
+      expect.stringContaining("Serviço novo: Escova."),
+      TEXTO_PEDIDO_SEM_RESUMO,
+      Q("horarios"),
+    ]);
+    expect(await acoesAbertas(w)).toBe(0);
+    expect(await contar(a, w.c.empresa, "servicos", "nome = 'Escova'")).toBe(1);
+  });
+
+  it("EL44 lista e preço na mesma resposta: a lista ganha o resumo; o preço (valor só numa mensagem anterior) vai para a fila, falha no sim e sai o aviso de pedido sem resumo, com a pergunta seguinte", async () => {
+    let corte = "";
+    let w: MundoLacoDono | undefined;
+    const listaEPreco = async () => {
+      const codigo = w === undefined ? "" : await w.cod("servico", corte);
+      return ferramentas([
+        {
+          nome: "preparar_servicos_iniciais",
+          entrada: {
+            servicos: [
+              { nome: "Sobrancelha", duracao_min: 10, tipo: "fixo", valor_escrito_pelo_dono: "15" },
+            ],
+            profissionais: [],
+          },
+        },
+        {
+          nome: "preparar_preco",
+          entrada: {
+            itens: [{ servico: codigo, valor_escrito_pelo_dono: "60", tipo: "fixo" }],
+          },
+        },
+      ]);
+    };
+    w = await mundo([preparaAtendente, texto("Anotado: o corte passa a 60."), listaEPreco], {
+      vazia: true,
+    });
+    corte = await semearServico(a, w.c.empresa, { nome: "Corte", precoCentavos: 5000 });
+    expect(await falar(w, "Quero configurar")).toEqual([ABERTURA, Q("nome")]);
+    expect(await falar(w, "Ana, informal")).toHaveLength(1);
+    // Com o Corte já cadastrado, o assunto serviços está pronto: a próxima pergunta é a de horários.
+    expect((await falar(w, "sim"))[1]).toBe(Q("horarios"));
+
+    // O 60 está nesta mensagem anterior (a janela), não no turno da lista.
+    expect(await falar(w, "o corte vai pra 60, por favor")).toHaveLength(1);
+    const resumo = await falar(w, "sobrancelha 15, e faz isso");
+    expect(resumo[0]).toContain("Sobrancelha");
+    expect(resumo[1]).toBe(TEXTO_HA_MAIS_PEDIDOS);
+    expect(await acoesAbertas(w)).toBe(1);
+
+    const depois = await falar(w, "sim");
+    expect(depois).toEqual([
+      expect.stringContaining("Serviço novo: Sobrancelha."),
+      TEXTO_PEDIDO_SEM_RESUMO,
+      Q("horarios"),
+    ]);
+    expect(await acoesAbertas(w)).toBe(0);
+    expect(await contar(a, w.c.empresa, "servicos", "nome = 'Sobrancelha'")).toBe(1);
+    expect(
+      await contar(a, w.c.empresa, "servicos", "nome = 'Corte' AND preco_centavos = 5000"),
+    ).toBe(1);
   });
 });

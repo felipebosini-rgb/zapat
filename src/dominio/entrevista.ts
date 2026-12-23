@@ -279,7 +279,7 @@ export function mudancaResolveBloco(
 }
 
 /** Os rótulos dos 8 assuntos, como a secretária os diz ao modelo (sem o nome interno do bloco). */
-const ROTULO_DO_BLOCO: Readonly<Record<Bloco, string>> = {
+export const ROTULO_DO_BLOCO: Readonly<Record<Bloco, string>> = {
   nome: "nome",
   servicos: "serviços",
   horarios: "horários",
@@ -333,7 +333,7 @@ export function linhaDaEntrevista(e: Entrevista, foto: FotoDaConfiguracao, passo
     partes.push(`rascunho do ramo, só para o tempo e a forma de cobrança: ${rascunho.join(", ")}`);
   }
   if (bloco === "nome") {
-    partes.push("tom sugerido: informal");
+    partes.push(`tom sugerido: ${modelo?.tom ?? "informal"}`);
   }
   if (bloco === "descontos" && modelo?.perguntasDoOrcamento) {
     partes.push(

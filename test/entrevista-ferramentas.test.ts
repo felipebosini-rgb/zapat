@@ -624,6 +624,34 @@ describe("EF configuração guiada: ferramentas com banco", () => {
       expect(await amb.acoes.seqDaUltimaConfirmada(ctxOutra)).toBe(0);
     });
 
+    it("EF-S3 descartada e falhada não avançam a marca: só a confirmada conta", async () => {
+      expect((await preparar(corte, "corte 50")).erro).toBe(false);
+      expect(await sim()).toMatchObject({ ok: true, estado: "confirmada" });
+      const marca = await amb.acoes.seqDaUltimaConfirmada(amb.ctx);
+      expect(marca).toBeGreaterThan(0);
+
+      // Uma ação aberta e descartada, depois de uma confirmada: a marca não anda.
+      expect((await preparar(barba, "barba 35")).erro).toBe(false);
+      const abertas = await consulta<{ id: string }>(
+        "SELECT id FROM public.acoes_dono WHERE empresa_id = $1 AND estado = 'aberta'",
+        [c.empresa],
+      );
+      expect(abertas).toHaveLength(1);
+      expect(await amb.acoes.descartarAcao(amb.ctx, abertas[0]?.id ?? "")).toBe(true);
+      expect(await amb.acoes.seqDaUltimaConfirmada(amb.ctx)).toBe(marca);
+
+      // Uma ação que falha ao gravar (o nome aparece antes do sim): fica 'falhou', e a marca não anda.
+      const escova = [
+        { nome: "Escova", duracao_min: 30, tipo: "fixo", valor_escrito_pelo_dono: "25" },
+      ];
+      expect((await preparar(escova, "escova 25")).erro).toBe(false);
+      await semearServico(a, c.empresa, { nome: "Escova", precoCentavos: 2500 });
+      const falhou = await sim();
+      expect(falhou).toMatchObject({ ok: true, estado: "falhou" });
+      expect(await amb.acoes.seqDaUltimaConfirmada(amb.ctx)).toBe(marca);
+      expect(await maiorSeqConfirmado()).toBe(marca);
+    });
+
     it("duas confirmadas: vale a maior sequência entre elas", async () => {
       expect((await preparar(corte, "corte 50")).erro).toBe(false);
       expect(await sim()).toMatchObject({ ok: true, estado: "confirmada" });
@@ -661,6 +689,32 @@ describe("EF configuração guiada: ferramentas com banco", () => {
       expect(liga[0]?.ligada).toBe(true);
     });
 
+    it("EF-L4 desligar com ela ligada: o resumo exato, o sim grava desligada; já desligada, a recusa exata", async () => {
+      const corte = await semearServico(a, c.empresa, { nome: "Corte", precoCentavos: 5000 });
+      await semearProfissional(a, c.empresa, { nome: "Ju", servicos: [corte] });
+      await ajustar("UPDATE public.secretaria_config SET ligada = true WHERE empresa_id = $1", [
+        c.empresa,
+      ]);
+      const r = await rodar("preparar_ligacao", { ligar: false }, turno("desliga a secretária"));
+      expect(r.erro).toBe(false);
+      expect(String(r.json.resumo)).toContain(
+        "Vou parar de responder os seus clientes. O que chegar enquanto eu estiver desligada não será respondido por mim, nem depois.",
+      );
+      expect(await sim()).toMatchObject({ ok: true, estado: "confirmada" });
+      const liga = await consulta<{ ligada: boolean }>(
+        "SELECT ligada FROM public.secretaria_config WHERE empresa_id = $1",
+        [c.empresa],
+      );
+      expect(liga[0]?.ligada).toBe(false);
+
+      const ja = await rodar("preparar_ligacao", { ligar: false }, turno("desliga"));
+      expect(ja.json.erro).toBe("nada_muda");
+      expect(String(ja.json.orientacao)).toBe(
+        "Diga ao dono, com estas palavras: Eu já estou desligada. Nada muda.",
+      );
+      expect(await acoesAbertas()).toBe(0);
+    });
+
     it("ligada já: nada muda; desligar com ela ligada é ação", async () => {
       // O banco só deixa ligar com o mínimo completo (a trava é do banco, até para o dono).
       const corte = await semearServico(a, c.empresa, { nome: "Corte", precoCentavos: 5000 });
@@ -678,6 +732,37 @@ describe("EF configuração guiada: ferramentas com banco", () => {
   // -------------------------------------------------------------------------------------------
   // preparar_equipe
   // -------------------------------------------------------------------------------------------
+
+  describe("preparar_preco: o valor tem de estar no turno, a janela não vale aqui", () => {
+    it("EF-P1 60 só numa mensagem anterior (a janela): recusa por valor não escrito; com o 60 no turno, aceita", async () => {
+      const corte = await semearServico(a, c.empresa, { nome: "Corte", precoCentavos: 5000 });
+      await semearProfissional(a, c.empresa, { nome: "Ju", servicos: [corte] });
+      const cfg = await rodar("ver_configuracao", { assunto: "servicos" }, turno());
+      const servicos = cfg.json.servicos as Array<{ nome: string; codigo: string }>;
+      const codigo = servicos.find((x) => x.nome === "Corte")?.codigo ?? "";
+      expect(codigo).not.toBe("");
+      const itens = [{ servico: codigo, valor_escrito_pelo_dono: "60", tipo: "fixo" }];
+
+      const semNoTurno = await rodar(
+        "preparar_preco",
+        { itens },
+        {
+          mensagens: ["pode ser"],
+          janela: ["corte 60"],
+        },
+      );
+      expect(semNoTurno.erro).toBe(true);
+      expect(semNoTurno.json.erro).toBe("valor_nao_escrito");
+      expect(await acoesAbertas()).toBe(0);
+
+      const comNoTurno = await rodar(
+        "preparar_preco",
+        { itens },
+        { mensagens: ["muda o corte para 60"] },
+      );
+      expect(comNoTurno.erro).toBe(false);
+    });
+  });
 
   describe("preparar_equipe", () => {
     it("pessoa nova com faz_tudo: o sim cadastra a profissional com todos os serviços ativos", async () => {
