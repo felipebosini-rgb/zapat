@@ -148,7 +148,7 @@ export interface MpConexoes {
     reserva: ReservaRenovacao,
     credencial: CredencialMp,
   ): Promise<boolean>;
-  /** Registra uma falha da renovação (passageira: tenta em 1 h; recusada: em 24 h e aviso). */
+  /** Registra uma falha da renovação (passageira: tenta em 5 min; recusada: em 24 h e aviso). */
   falhaRenovacao(
     empresaId: EmpresaId,
     conexaoId: string,
