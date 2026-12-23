@@ -13,9 +13,17 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  verificar:
+  # Os testes compartilham um banco e rodam um arquivo por vez. Para caber no tempo, a suíte é
+  # dividida em partes, cada uma numa máquina com o próprio PostgreSQL.
+  testes:
+    name: testes (parte ${{ matrix.parte }} de 3)
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    strategy:
+      # Uma parte que falha não cancela as outras: a rodada mostra todas as falhas de uma vez.
+      fail-fast: false
+      matrix:
+        parte: [1, 2, 3]
     steps:
       - uses: actions/checkout@v7
 
@@ -57,10 +65,25 @@ jobs:
       - name: Migrar o banco do zero
         run: pnpm db:migrate
 
-      - run: pnpm typecheck
-      - run: pnpm lint
-      - run: pnpm test
+      # Tipos e formatação não dependem da divisão: basta uma vez.
+      - if: matrix.parte == 1
+        run: pnpm typecheck
+      - if: matrix.parte == 1
+        run: pnpm lint
+      - run: pnpm test --shard=${{ matrix.parte }}/3
 
       - name: Logs do PostgreSQL (em caso de falha)
         if: failure()
         run: docker compose logs postgres
+
+  # Resultado único da CI: só fica verde se as três partes passaram.
+  verificar:
+    needs: testes
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Conferir as três partes
+        env:
+          RESULTADO: ${{ needs.testes.result }}
+        run: test "$RESULTADO" = "success"
