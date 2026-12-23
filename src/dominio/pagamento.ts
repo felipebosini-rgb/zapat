@@ -1,0 +1,150 @@
+/**
+ * Regras puras do pagamento na reserva (fatia B1, etapa 1). Sem banco e sem rede: o que decide se um
+ * pagamento do Mercado Pago confirma, devolve ou espera. O banco repete as regras que importam
+ * (ator, valor, situação) e o servidor só chama estas funções com o que o MP respondeu.
+ */
+
+/** Minutos que a reserva segura o horário antes de liberar (sem pagamento). */
+export const RESERVA_MIN = 15;
+
+/** Validade do Pix, contada da criação do checkout. O Pix do MP exige no mínimo 30 min. */
+export const VALIDADE_PIX_MIN = 45;
+
+/**
+ * Minutos desde a criação em que a conferência consulta o MP (o último, 1485 = 24 h 45 min, é
+ * também o limite que o banco confere antes de encerrar uma cobrança que já teve endereço).
+ */
+export const CONFERENCIAS_MIN = [1, 3, 6, 10, 14, 15, 25, 35, 47, 165, 1485] as const;
+
+/** Folga, em segundos, antes de a tarefa de liberar uma reserva ser executada. */
+export const FOLGA_LIBERAR_S = 60;
+
+/** Situações de pagamento que o Mercado Pago pode devolver (lista fechada). */
+export type SituacaoMp =
+  | "pending"
+  | "approved"
+  | "authorized"
+  | "in_process"
+  | "in_mediation"
+  | "rejected"
+  | "cancelled"
+  | "refunded"
+  | "charged_back";
+
+export type AmbienteMp = "teste" | "producao";
+
+/** Por que um pagamento foi devolvido (fechado; o banco confere a mesma lista). */
+export type MotivoDevolucao =
+  "horario_ocupado" | "pagamento_repetido" | "reserva_cancelada" | "valor_diferente";
+
+/** O que a empresa espera receber: a cobrança que criamos. */
+export interface CobrancaEsperada {
+  readonly referencia: string;
+  readonly recebedor: string;
+  readonly ambiente: AmbienteMp;
+  readonly valorCentavos: number;
+}
+
+/** O que o MP disse sobre um pagamento (já lido e conferido campo a campo). */
+export interface PagamentoRecebido {
+  readonly mpPagamento: string;
+  readonly referencia: string;
+  readonly recebedor: string;
+  readonly ambiente: AmbienteMp;
+  readonly moeda: string;
+  readonly situacao: SituacaoMp;
+  readonly valorCentavos: number;
+  readonly devolvidoCentavos: number;
+  readonly taxaCentavos: number | null;
+  readonly liquidoCentavos: number | null;
+  readonly aprovadoEm: Date | null;
+}
+
+export type CodigoIgnorado = "referencia" | "recebedor" | "ambiente" | "nao_aprovado";
+
+export type Avaliacao =
+  | { readonly tipo: "ignorar"; readonly codigo: CodigoIgnorado }
+  | { readonly tipo: "aguardar" }
+  | { readonly tipo: "registrar" }
+  | { readonly tipo: "devolver"; readonly motivo: "valor_diferente" }
+  | { readonly tipo: "confirmar" };
+
+/**
+ * Valor do MP (número com vírgula, em reais) para centavos inteiros.
+ *
+ * O computador guarda os números em base 2, onde 79,99 não tem representação exata (como 1/3 não
+ * tem em base 10): 79.99 * 100 dá 7998.999999999999. Cortar os decimais daria 7998, um centavo a
+ * menos, e o pagamento certo seria recusado. Por isso arredonda e exige que a diferença seja menor
+ * que 0,0001; senão é um valor que não cabe em centavos (1,005, 80,001) e a resposta é null.
+ */
+export function centavosDoMercadoPago(valor: unknown): number | null {
+  if (typeof valor !== "number" || !Number.isFinite(valor) || valor <= 0) {
+    return null;
+  }
+  const centavos = Math.round(valor * 100);
+  if (
+    Math.abs(valor * 100 - centavos) >= 0.0001 ||
+    centavos < 1 ||
+    !Number.isSafeInteger(centavos)
+  ) {
+    return null;
+  }
+  return centavos;
+}
+
+/** Centavos inteiros (a partir de 1) para o valor que o MP espera, em reais. Ida e volta exata. */
+export function centavosParaMercadoPago(centavos: number): number {
+  if (!Number.isSafeInteger(centavos) || centavos < 1) {
+    throw new RangeError(`valor em centavos inválido: ${centavos}`);
+  }
+  return centavos / 100;
+}
+
+/**
+ * Decide o que fazer com um aviso/consulta de pagamento, na primeira regra que casar:
+ * 1. não é desta cobrança (referência, conta ou ambiente): ignorar, nunca devolver;
+ * 2. ainda não se decidiu (pendente, em processo, autorizado): aguardar;
+ * 3. recusado ou cancelado: ignorar (não entrou dinheiro);
+ * 4. estornado, contestado ou em mediação: registrar, sem confirmar;
+ * 5. aprovado mas já devolvido em parte: registrar, sem confirmar;
+ * 6. aprovado em moeda diferente de BRL ou em valor diferente do cobrado: devolver;
+ * 7. aprovado e tudo igual: confirmar.
+ * Compara o valor da transação (`transaction_amount`), não o total pago pelo cliente: no parcelado
+ * com juros o cliente paga mais, mas o preço do serviço é o mesmo.
+ */
+export function avaliarPagamento(
+  esperado: CobrancaEsperada,
+  recebido: PagamentoRecebido,
+): Avaliacao {
+  if (recebido.referencia !== esperado.referencia) {
+    return { tipo: "ignorar", codigo: "referencia" };
+  }
+  if (recebido.recebedor !== esperado.recebedor) {
+    return { tipo: "ignorar", codigo: "recebedor" };
+  }
+  if (recebido.ambiente !== esperado.ambiente) {
+    return { tipo: "ignorar", codigo: "ambiente" };
+  }
+  switch (recebido.situacao) {
+    case "pending":
+    case "in_process":
+    case "authorized":
+      return { tipo: "aguardar" };
+    case "rejected":
+    case "cancelled":
+      return { tipo: "ignorar", codigo: "nao_aprovado" };
+    case "refunded":
+    case "charged_back":
+    case "in_mediation":
+      return { tipo: "registrar" };
+    case "approved":
+      break;
+  }
+  if (recebido.devolvidoCentavos > 0) {
+    return { tipo: "registrar" };
+  }
+  if (recebido.moeda !== "BRL" || recebido.valorCentavos !== esperado.valorCentavos) {
+    return { tipo: "devolver", motivo: "valor_diferente" };
+  }
+  return { tipo: "confirmar" };
+}

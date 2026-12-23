@@ -532,10 +532,10 @@ describe("restrições de formato (CHECK)", () => {
     );
     const def = (n: string) => rows.find((r) => r.conname === n)?.def ?? "";
     expect(def("agendamentos_status_valido")).toBe(
-      "CHECK ((status = ANY (ARRAY['confirmado'::text, 'cancelado'::text, 'remarcado'::text])))",
+      "CHECK ((status = ANY (ARRAY['proposto'::text, 'confirmado'::text, 'cancelado'::text, 'remarcado'::text, 'expirado'::text])))",
     );
     expect(def("agendamentos_encerrado_coerente")).toBe(
-      "CHECK (((status = ANY (ARRAY['cancelado'::text, 'remarcado'::text])) = (encerrado_em IS NOT NULL)))",
+      "CHECK (((status = ANY (ARRAY['cancelado'::text, 'remarcado'::text, 'expirado'::text])) = (encerrado_em IS NOT NULL)))",
     );
     expect(def("agendamentos_motivo_so_cancelado")).toContain("status = 'cancelado'::text");
     // Na prática o trigger de inserção recusa antes: só nasce agendamento confirmado.

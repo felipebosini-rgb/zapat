@@ -4,7 +4,7 @@ Dec 16, 2026 @Felipe Baptista
 
 Este documento é a fonte das premissas do sistema. Todo contrato de tarefa o cita como leitura obrigatória; o que não estiver aqui é decidido pelo Felipe, não pelo agente. Base: [plano de arquitetura](https://claude.ai/artifact/SbYKCUQAYVkbAaffmtpGwF) e decisões de 15 e 16/12/2026.
 
-As decisões de cada fatia, com motivo, estão em [decisoes.md](decisoes.md) (seções 9 a 16 e 18 a 24, mesma numeração de antes). Como trabalhar neste repositório: [CLAUDE.md](../CLAUDE.md). Armadilhas já medidas: [fatos-da-base.md](fatos-da-base.md).
+As decisões de cada fatia, com motivo, estão em [decisoes.md](decisoes.md) (seções 9 a 16 e 18 a 26, mesma numeração de antes). Como trabalhar neste repositório: [CLAUDE.md](../CLAUDE.md). Armadilhas já medidas: [fatos-da-base.md](fatos-da-base.md).
 
 ## 1. Escopo
 
@@ -29,7 +29,7 @@ As decisões de cada fatia, com motivo, estão em [decisoes.md](decisoes.md) (se
 
 **Como saber que deu certo:** um negócio piloto atende clientes reais por uma semana sem o dono precisar corrigir a agenda; em teste com pessoas reais, a maioria não percebe que é automático.
 
-**Fora da primeira versão:** Google Agenda, pagamentos e cobrança automática, emissão de nota fiscal, outros canais (Instagram, site), aplicativo de celular próprio.
+**Fora da primeira versão:** Google Agenda, cobrança automática (a exceção é o pagamento na reserva pelo Mercado Pago, aprovado pelo Felipe em 22/12/2026: `decisoes.md`, seção 26), emissão de nota fiscal, outros canais (Instagram, site), aplicativo de celular próprio.
 
 ## 2. Requisitos não funcionais
 
@@ -72,8 +72,10 @@ As decisões de cada fatia, com motivo, estão em [decisoes.md](decisoes.md) (se
 | R18 | Valor dito ao cliente vem da tabela, de desconto dentro do máximo calculado pelo backend, ou de orçamento aprovado pelo dono; a secretária nunca estima | Ferramenta recusa + guarda de saída + teste (teste: `orcamentos-*`) |
 | R19 | Só números autorizados, lista de clientes e financeiro são exclusivos do painel com login. Preços e descontos podem mudar pelo WhatsApp, com "sim" do dono; cada mudança de configuração gera uma versão, a de dinheiro avisa o dono por e-mail, e tudo se desfaz no painel (revista pelo Felipe em 17/12/2026, com a configuração guiada) | Ferramentas do Modo Dono sem as ações exclusivas do painel; versão, e-mail e desfazer + teste |
 | R20 | A secretária só responde cliente quando está ligada e com o mínimo completo (nome da atendente, um serviço ativo, um horário de funcionamento e um profissional ativo que faça um serviço ativo). Só o dono ou a Axiordos liga. Rascunho de modelo de ramo nunca chega ao cliente | Conferência antes de abrir a conversa e durante cada turno, trava no banco ao ligar + teste (teste: `secretaria-r20`, `secretaria-ligar-*`) |
+| R22 | Horário que exige pagamento só é confirmado depois de o sistema conferir, direto no Mercado Pago, que o valor certo foi pago; pagamento repetido não tem efeito duas vezes | Gatilhos de `agendamentos` e `pagamentos` + teste (teste: `pagamento-*`) |
+| R23 | A Axiordos nunca recebe nem guarda dinheiro das empresas; o valor cobrado sai sempre do servidor, em centavos | Cobrança na conta da própria empresa; o gatilho exige o valor igual ao do agendamento + teste (teste: `pagamento-*`) |
 
-R1 a R11 confirmadas pelo Felipe. **R18 está em vigor desde a 2.1a** (`decisoes.md`, seção 21). **R16 e R17 em vigor desde a 2.1b** (no simulador; a separação pelo número é testada com números falsos e liga de verdade na 1.4). **R19 em vigor inteira desde a PR C da 2.1c-1 (a conversa)**, no simulador até a 1.4 ligar o WhatsApp: preço e desconto mudam por mensagem, com o "sim" do dono; financeiro, lista de clientes e telefones ficam só no painel. Versão, e-mail e desfazer vêm das PRs A e B. Ver `decisoes.md`, seções 23 e 25. **R20 em vigor desde a PR A da 2.1c-2**: o canal de clientes já confere, e vale de verdade quando a 1.4 ligar o WhatsApp; o modelo de ramo chega na PR B (`decisoes.md`, seção 27).
+R1 a R11 confirmadas pelo Felipe. **R18 está em vigor desde a 2.1a** (`decisoes.md`, seção 21). **R16 e R17 em vigor desde a 2.1b** (no simulador; a separação pelo número é testada com números falsos e liga de verdade na 1.4). **R19 em vigor inteira desde a PR C da 2.1c-1 (a conversa)**, no simulador até a 1.4 ligar o WhatsApp: preço e desconto mudam por mensagem, com o "sim" do dono; financeiro, lista de clientes e telefones ficam só no painel. Versão, e-mail e desfazer vêm das PRs A e B. Ver `decisoes.md`, seções 23 e 25. **R20 em vigor desde a PR A da 2.1c-2**: o canal de clientes já confere, e vale de verdade quando a 1.4 ligar o WhatsApp; o modelo de ramo chega na PR B (`decisoes.md`, seção 27). **R22 e R23 (B1, 22/12/2026):** o banco e o servidor já as cobram, mas nenhuma empresa cobra na reserva antes do fim da B3 (`decisoes.md`, seção 26). R21 fica reservada à personalização.
 
 ## 4. Arquitetura e decisões
 

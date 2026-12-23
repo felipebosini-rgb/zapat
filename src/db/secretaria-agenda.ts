@@ -23,6 +23,7 @@ import {
   ErroEmpresaInexistente,
   prepararCliente,
 } from "./clientes.ts";
+import { cobrancaDoAgendamentoNaTransacao } from "./cobrancas.ts";
 import { type ComEmpresa, comEmpresa as comEmpresaPadrao, type Transacao } from "./com-empresa.ts";
 import {
   gradeDoDia,
@@ -138,14 +139,19 @@ export type ResultadoProposta =
   | { readonly ok: true; readonly propostaId: string; readonly resumo: string }
   | {
       readonly ok: false;
-      readonly motivo: "indisponivel" | "limite_agendamentos" | "dado_invalido";
+      readonly motivo: "indisponivel" | "limite_agendamentos" | "dado_invalido" | "exige_pagamento";
     };
 
 export type ResultadoPropostaAlteracao =
   | { readonly ok: true; readonly propostaId: string; readonly resumo: string }
   | {
       readonly ok: false;
-      readonly motivo: "indisponivel" | "dado_invalido" | "nao_encontrado" | "fora_do_prazo";
+      readonly motivo:
+        | "indisponivel"
+        | "dado_invalido"
+        | "nao_encontrado"
+        | "fora_do_prazo"
+        | "pago_fale_com_a_empresa";
     };
 
 export type ResultadoConfirmacao =
@@ -166,7 +172,9 @@ export type ResultadoConfirmacao =
         | "indisponivel"
         | "limite_agendamentos"
         | "ja_alterado"
-        | "fora_do_prazo";
+        | "fora_do_prazo"
+        | "exige_pagamento"
+        | "pago_fale_com_a_empresa";
     };
 
 /** O agendamento futuro do cliente da conversa. Nunca nome, telefone nem observação. */
@@ -338,14 +346,16 @@ async function lerOrcamentoAceito(
  * O erro do banco é uma recusa de regra (vira "indisponível") e não um defeito? `23P01` (restrição
  * de exclusão ou trigger) e `23514` SEM restrição (erro lançado por trigger). `23514` com restrição
  * é uma `CHECK` violada: bug do código, não recusa. Também o orçamento já usado por outra
- * confirmação (`23505` no índice `propostas_orcamento_usado_idx`).
+ * confirmação (`23505` no índice `propostas_orcamento_usado_idx`), e o serviço que passou a cobrar
+ * online (`42501`, `servico_exige_pagamento`: a confirmação de marcar não grava sem pagamento).
  */
 function ehRecusaDoBanco(erro: unknown): boolean {
   const { code, constraint } = lerErroPg(erro);
   return (
     code === "23P01" ||
     (code === "23514" && constraint === undefined) ||
-    (code === "23505" && constraint === "propostas_orcamento_usado_idx")
+    (code === "23505" && constraint === "propostas_orcamento_usado_idx") ||
+    (code === "42501" && constraint === "servico_exige_pagamento")
   );
 }
 
@@ -463,7 +473,10 @@ async function leituraValida(tx: Transacao, ctx: ContextoConversa): Promise<bool
   return (rowCount ?? 0) > 0 && (await conversaValida(tx, ctx)) !== null;
 }
 
-/** Quantos futuros confirmados de origem "secretaria" o cliente já tem. */
+/**
+ * Quantos futuros de origem "secretaria" o cliente já tem, propostos (aguardando pagamento) ou
+ * confirmados.
+ */
 async function futurosDaSecretaria(
   tx: Transacao,
   empresaId: EmpresaId,
@@ -473,7 +486,7 @@ async function futurosDaSecretaria(
     `SELECT count(*)::int AS n
        FROM public.agendamentos
       WHERE empresa_id = $1 AND cliente_id = $2 AND origem = 'secretaria'
-        AND status = 'confirmado' AND lower(periodo) > clock_timestamp()`,
+        AND status IN ('proposto', 'confirmado') AND lower(periodo) > clock_timestamp()`,
     [empresaId, clienteId],
   );
   return rows[0]?.n ?? 0;
@@ -750,6 +763,13 @@ export function criarSecretariaAgenda({
         if (alvo === null) {
           return { ok: false, motivo: "nao_encontrado" };
         }
+        // Atendimento pago: quem decide a devolução é a empresa. Vem antes do prazo.
+        if (
+          destino === null &&
+          (await cobrancaDoAgendamentoNaTransacao(tx, ctx.empresaId, alvo.id))?.paga === true
+        ) {
+          return { ok: false, motivo: "pago_fale_com_a_empresa" };
+        }
         if (!alvo.no_prazo) {
           return { ok: false, motivo: "fora_do_prazo" };
         }
@@ -984,6 +1004,10 @@ export function criarSecretariaAgenda({
           if (servico === null) {
             return { ok: false, motivo: "indisponivel" };
           }
+          // Serviço pago ao reservar: a secretária não marca (vale também com orçamento aceito).
+          if (servico.cobrarOnline) {
+            return { ok: false, motivo: "exige_pagamento" };
+          }
           if (
             !(await horarioLivreNaTransacao(
               tx,
@@ -1146,7 +1170,7 @@ export function criarSecretariaAgenda({
 
           /** A proposta não se cumpre: vira `indisponivel` (e a transação termina limpa). */
           const recusar = async (
-            motivo: "indisponivel" | "limite_agendamentos" | "ja_alterado" | "fora_do_prazo",
+            motivo: Extract<ResultadoConfirmacao, { ok: false }>["motivo"],
           ): Promise<ResultadoConfirmacao> => {
             await tx.query(
               "UPDATE public.propostas_agendamento SET estado = 'indisponivel' WHERE empresa_id = $1 AND id = $2",
@@ -1321,6 +1345,14 @@ export function criarSecretariaAgenda({
                 await tx.query("ROLLBACK TO SAVEPOINT confirmacao_secretaria");
                 return recusar("ja_alterado");
               }
+              // Pago (depois de travar a linha, antes do prazo): a empresa decide a devolução.
+              if (
+                p.tipo === "cancelar" &&
+                (await cobrancaDoAgendamentoNaTransacao(tx, ctx.empresaId, alvoId))?.paga === true
+              ) {
+                await tx.query("ROLLBACK TO SAVEPOINT confirmacao_secretaria");
+                return recusar("pago_fale_com_a_empresa");
+              }
               if (!a.no_prazo) {
                 await tx.query("ROLLBACK TO SAVEPOINT confirmacao_secretaria");
                 return recusar("fora_do_prazo");
@@ -1423,10 +1455,15 @@ export function criarSecretariaAgenda({
               throw erro;
             }
             // 7. Recusa do banco (R1 ou trigger): desfaz, a proposta vira indisponível. Uma CHECK
-            // violada (23514 com restrição) é bug do código, não recusa.
+            // violada (23514 com restrição) é bug do código, não recusa. Serviço que passou a
+            // cobrar online: o motivo é `exige_pagamento` (o cliente e o agendamento não ficam).
             if (ehRecusaDoBanco(erro)) {
               await tx.query("ROLLBACK TO SAVEPOINT confirmacao_secretaria");
-              return recusar("indisponivel");
+              return recusar(
+                lerErroPg(erro).constraint === "servico_exige_pagamento"
+                  ? "exige_pagamento"
+                  : "indisponivel",
+              );
             }
             throw erro;
           }

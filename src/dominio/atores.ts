@@ -33,3 +33,13 @@ export const ATOR_SECRETARIA: ContaId = parseContaId("00000000-0000-4000-8000-00
  * "Atores de sistema". (Fatia 2.1c-1, PR B, D21.)
  */
 export const ATOR_AVISOS: ContaId = parseContaId("00000000-0000-4000-8000-000000000003");
+
+/**
+ * "O pagamento online": quem confirma, expira e libera os horários que exigem pagamento (fatia B1,
+ * etapa 1). É o único ator que pode levar um agendamento de `proposto` a `confirmado` ou
+ * `expirado`, e o único que grava pagamentos e devoluções. O mesmo literal está em
+ * `db/migracoes/20270110000001_cobranca_na_reserva.sql` (gatilhos `agendamento_transicao`,
+ * `agendamento_pagamento`, `so_pagamento` e as tabelas novas); o teste P-A confere que os dois
+ * combinam.
+ */
+export const ATOR_PAGAMENTO: ContaId = parseContaId("00000000-0000-4000-8000-000000000004");

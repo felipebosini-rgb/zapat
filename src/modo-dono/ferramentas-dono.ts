@@ -19,7 +19,7 @@
  *  - nada aqui lê `e.message` nem registra a entrada: o log leva só tipo e código.
  */
 import { z } from "zod";
-import type { ModoDonoAcoes, MotivoRecusaDono } from "../db/modo-dono-acoes.ts";
+import type { ItemDeAgenda, ModoDonoAcoes, MotivoRecusaDono } from "../db/modo-dono-acoes.ts";
 import type { VezDono } from "../db/modo-dono-conversas.ts";
 import {
   CLIENTE_NOME_MAX,
@@ -708,6 +708,10 @@ const RECUSAS: Readonly<
   ],
   alvo_nao_encontrado: ["nao_encontrado", `Esse item não existe mais. ${LISTE_DE_NOVO}`],
   alvo_ja_decidido: ["ja_decidido", `Esse item já foi decidido. ${LISTE_DE_NOVO}`],
+  aguardando_pagamento: [
+    "aguardando_pagamento",
+    "Essa reserva ainda aguarda o pagamento. Se não for paga, o horário se libera sozinho em alguns minutos; para cancelar já, use o painel.",
+  ],
   alvo_ja_comecou: [
     "ja_comecou",
     "O atendimento já começou: não dá para mudar por aqui. Diga isso ao dono.",
@@ -806,6 +810,15 @@ function comOpcional<K extends string, V>(chave: K, valor: V | undefined): { [P 
   return (valor === undefined ? {} : { [chave]: valor }) as { [P in K]?: V };
 }
 
+/**
+ * Um item da agenda na saída da ferramenta. Só a reserva ainda sem pagamento ganha
+ * `aguardando_pagamento: true`; os demais saem como antes.
+ */
+function saidaDoItemDeAgenda(item: ItemDeAgenda): Record<string, unknown> {
+  const { aguardandoPagamento, ...resto } = item;
+  return aguardandoPagamento === true ? { ...resto, aguardando_pagamento: true } : resto;
+}
+
 /** O resultado de uma consulta: `ok: false` vira recusa; `ok: true` devolve os dados sem o `ok`. */
 function daConsulta(
   r: { readonly ok: boolean } & Record<string, unknown>,
@@ -872,8 +885,10 @@ async function executar(
     case "preparar_atendente":
       return deConfig(await executarFerramentaDeConfig(amb, nome, e));
 
-    case "ver_agenda":
-      return daConsulta(await acoes.verAgenda(ctx, String(e.dia), texto("profissional")));
+    case "ver_agenda": {
+      const r = await acoes.verAgenda(ctx, String(e.dia), texto("profissional"));
+      return daConsulta(r.ok ? { ...r, itens: r.itens.map(saidaDoItemDeAgenda) } : r);
+    }
 
     case "ver_horarios_livres":
       return daConsulta(

@@ -94,7 +94,7 @@ Premissas, seção 13. Migrações `20261219000001_agenda_preparo` e `2026121900
 | --- | --- | --- |
 | `profissionais` | `SELECT`, `INSERT`, `UPDATE (nome, ativo)` | Nunca se apaga: `ativo = false`. Nome único por empresa sem diferenciar maiúsculas. |
 | `profissionais_servicos` | `SELECT`, `INSERT`, `DELETE` | Quem faz o quê. A lista é substituída por `DELETE` + `INSERT`. FKs compostas. |
-| `agendamentos` | `SELECT`, `INSERT`; `UPDATE` só de `(status, motivo_cancelamento)` | Sem `DELETE`. `periodo tstzrange [)`, minuto inteiro, finito, de 5 min a 12 h. `status` confirmado, cancelado ou remarcado (`proposto` fica para a 1.5). `preco_centavos integer` (cópia do preço do serviço). `origem = 'painel'`. |
+| `agendamentos` | `SELECT`, `INSERT`; `UPDATE` só de `(status, motivo_cancelamento)` | Sem `DELETE`. `periodo tstzrange [)`, minuto inteiro, finito, de 5 min a 12 h. `status` confirmado, cancelado ou remarcado; `proposto` e `expirado` existem desde a B1 (ver "Cobrança na reserva"). `preco_centavos integer` (cópia do preço do serviço). `origem = 'painel'`. |
 | `bloqueios` | `SELECT`, `INSERT`, `DELETE` | Compromisso pessoal. `periodo` de 5 min a 62 dias. `titulo` e `descricao` são privados (R12). |
 
 Todas têm `ENABLE` + `FORCE RLS`, política `isolamento_empresa`, e os triggers `exigir_ator` e `auditar` (`profissionais` e `agendamentos` também têm `tocar_atualizado_em`; as outras duas não têm `UPDATE`, então não têm `atualizado_em`). Todas as referências usam **FK composta** `(empresa_id, id)`, então uma linha nunca aponta para outra empresa (`23503`).
@@ -460,7 +460,7 @@ Toda gravação exige ator (sem ator: 42501 `ator_obrigatorio`). Nenhuma tabela 
 | `conversas` | Uma por telefone e canal dentro de uma janela de 24 horas (`janela_fim = aberta_em + 24 h`, CHECK). Telefone cifrado (`conversas.telefone`) mais índice cego (`telefone_indice`, o mesmo de `clientes`), modelo atual, motivo e momento da subida de modelo, contadores, custo (nano-USD e microcentavo), `conta_na_cota` e `excedente`, estado (`ativa` ou `precisa_do_dono`), vez do turno (`turno_id`, `turno_desde`), `desfecho` | SELECT, INSERT, UPDATE em 16 colunas (estado, vez, contadores, custo, modelo, cliente, desfecho, alerta) |
 | `mensagens` | O que foi dito: `seq` por conversa, autor (`cliente` ou `secretaria`), texto cifrado (`mensagens.texto`), `id_externo` (id da Meta, `UNIQUE (empresa_id, id_externo)`: base da R6), `processada_em` | SELECT, INSERT, UPDATE só em `processada_em` (e só uma vez) |
 | `historico_modelo` | O que vai para a API, cifrado (`historico_modelo.blocos`, até 256 KB): `seq`, papel (`user`, `assistant` ou `system`; ver "Aviso das guardas como mensagem de sistema") | SELECT, INSERT (só cresce) |
-| `propostas_agendamento` | R5: a proposta de marcar, remarcar ou cancelar. Vale 15 minutos (CHECK `propostas_validade_15min`), **não ocupa a agenda** (o status `proposto` de `agendamentos` não é usado), uma aberta por conversa (índice único parcial `propostas_uma_aberta_idx`). Nome do cliente cifrado (`propostas_agendamento.cliente_nome`). Estados: `aberta`, `confirmada`, `substituida`, `vencida`, `indisponivel` | SELECT, INSERT, UPDATE em `estado`, `agendamento_id` e `resolvida_em` |
+| `propostas_agendamento` | R5: a proposta de marcar, remarcar ou cancelar. Vale 15 minutos (CHECK `propostas_validade_15min`), **não ocupa a agenda** (o status `proposto` de `agendamentos` é da cobrança na reserva, não da proposta), uma aberta por conversa (índice único parcial `propostas_uma_aberta_idx`). Nome do cliente cifrado (`propostas_agendamento.cliente_nome`). Estados: `aberta`, `confirmada`, `substituida`, `vencida`, `indisponivel` | SELECT, INSERT, UPDATE em `estado`, `agendamento_id` e `resolvida_em` |
 | `chamadas_modelo` | Uma linha por chamada ao modelo: modelo, esforço, motivo, tokens, custo (`custo_nano_usd`, câmbio, `custo_microcentavos`), `stop_reason`, `erro` (só `[a-z_]{1,40}`), duração. CHECK `chamadas_modelo_custo_coerente`: `micro = teto(nano * câmbio / 1000)` | SELECT, INSERT (só cresce) |
 | `avisos_dono` | `precisa_do_dono` (com motivo e resumo cifrado `avisos_dono.resumo`), `cota_80` e `cota_100` (por mês, sem dado pessoal). Um aviso de cota por tipo e mês (`avisos_dono_cota_mes_idx`) e um `precisa_do_dono` aberto por conversa (`avisos_dono_um_aberto_idx`). Com auditoria | SELECT, INSERT, UPDATE em `resolvido_em` e `resolvido_por` |
 
@@ -865,6 +865,10 @@ Preço zero (D15 em `aplicar` e D20 no desfazer, uma função só, `deixaPrecoZe
 
 Limite conhecido: duas trocas de nome cruzadas na mesma mudança (A vira B e B vira A) batem no índice único e voltam `nome_repetido`.
 
+### Cobrança na reserva e preço (B1)
+
+Mudar preço ou forma num serviço com `cobrar_online` para algo que não seja preço fixo acima de zero acrescenta ao item `cobrarOnline` de `true` para `false`, com o serviço já travado. A versão, o e-mail e o desfazer usam esse item completo, então desfazer religa. Nenhum tipo de mudança aceita `cobrarOnline` vindo de fora.
+
 ### Desfazer (uma vez, sem apagar)
 
 - Uma vez só: a segunda tentativa é `ja_desfeita` (`UNIQUE` em `desfaz_id`). Desfazer um desfazer é `nao_e_mudanca`.
@@ -948,6 +952,71 @@ Migração `db/migracoes/20270105000001_ligar_secretaria.sql`. Só acrescenta.
 - **Para a 1.4:** com a secretária desligada, `receber` recusa com `nao_ligada` **antes** de gravar. A mensagem não fica no banco da conversa; quem a guarda é a fila do webhook (R6), que não deve tentar de novo nesse caso. Erro ao ler a situação sobe como exceção, e esse sim é para tentar de novo. Dois cuidados: a reentrega com o mesmo `idExterno` de uma mensagem que ficou pendente volta `duplicada` sem tratá-la (já era assim antes desta fatia), e aprovar orçamento no painel grava mensagem da secretária ao cliente mesmo com ela desligada (é ação do dono).
 - **Pendentes ao ligar:** `ligar` marca como processadas as mensagens de cliente que sobraram pendentes em conversas `whatsapp` ativas.
 - **Reversão:** o código antigo ignora `ligada` e volta a responder só pelo nome. Aviso `ligada` ainda na fila termina como `mudanca_invalida` no código antigo: esvazie a fila antes.
+
+## Cobrança na reserva (fatia B1, PR A)
+
+Migração `20270110000001_cobranca_na_reserva.sql`. Código: `src/dominio/pagamento.ts` (regras puras), `src/db/cobrancas.ts` (dentro da transação de quem marca), `src/db/pagamentos.ts` (resolver, liberar, checkout) e `src/pagamento/checkout.ts` (abre o pagamento, com a chamada ao Mercado Pago injetada). Decisões: `decisoes.md`, seção 26.
+
+### Ator
+
+`ATOR_PAGAMENTO = 00000000-0000-4000-8000-000000000004` (`src/dominio/atores.ts`). Confirma, libera e devolve. Não marca, não cancela, não remarca e não grava no financeiro.
+
+### Transições de `agendamentos` (`app.agendamento_transicao`)
+
+| De | Para | Quem | O gatilho confere |
+| --- | --- | --- | --- |
+| `proposto` | `confirmado` | só `...0004` | pagamento da cobrança com `confirmou`, `approved`, sem devolução e do valor do agendamento |
+| `expirado` | `confirmado` | só `...0004` | o mesmo, mais `motivo_fora_da_agenda` com o profissional travado; R1 pela exclusão |
+| `proposto` | `expirado` | só `...0004` | `reserva_ate` passou, ou a cobrança está `criando` |
+| `proposto` | `cancelado` | todos menos `...0004` | nada |
+| `confirmado` | `cancelado`, `remarcado` | todos menos `...0004` | como antes |
+
+O resto é `agendamento_imutavel` (`proposto` nunca vira `remarcado`; `expirado` nunca vira `cancelado`). Na inserção, `agendamentos_3_pagamento` só aceita `proposto` do link ou da secretária em serviço com `cobrar_online`, e recusa `confirmado` novo desses dois atores em serviço que cobra (`42501`, `constraint = 'servico_exige_pagamento'`: o nome existe para o código distinguir a recusa sem ler a mensagem).
+
+### Tabelas (RLS + FORCE, `app.exigir_ator()`, chaves compostas, sem DELETE)
+
+| Tabela | O que guarda | Quem grava |
+| --- | --- | --- |
+| `mp_conexoes` | contas do Mercado Pago da empresa; uma `ligada` por vez | pessoa e `...0004` |
+| `mp_chaves` | chaves cifradas da conta; **sem auditoria**, por ser credencial | pessoa e `...0004` |
+| `cobrancas` | uma por agendamento reservado: referência, valor, `reserva_ate`, endereço, estado (`criando`, `aguardando`, `paga`, `encerrada`) | insere link ou secretária; `...0004` atualiza estado, endereço, conferências e falhas; uma pessoa só muda `conferir_em` (para religar a conta). Só vira `paga` com um pagamento desta cobrança com destino `confirmou` |
+| `cobrancas_avisos` | o que um aviso mandou consultar, até 20 por cobrança; não é prova de pagamento | `...0004` |
+| `pagamentos` | cada pagamento informado e o seu `destino` | `...0004` |
+| `devolucoes` | uma por pagamento devolvido, sempre do valor inteiro do pagamento; o id é a chave de idempotência | `...0004`; a pessoa só pede nova tentativa |
+
+Cobrança que teve endereço só vira `encerrada` depois de uma consulta com sucesso posterior a 1.485 minutos (24 h 45 min) da criação: Mercado Pago fora do ar atrasa o fechamento, nunca esquece um pagamento.
+
+**Remarcação:** a cobrança fica no agendamento original. Para saber se um atendimento está pago, siga `remarcado_de_id` com `cobrancaDoAgendamentoNaTransacao`; olhar só a linha atual responde "não pago" para um pago que foi remarcado.
+
+### Fila em `plataforma`
+
+`cobrancas_referencia` (referência para empresa) e `tarefas_pagamento` (`liberar`, `conferir`, `devolver`, `renovar`, `apagar_chave`), mantidas por gatilhos `SECURITY DEFINER` que usam **só NEW e OLD**: com FORCE RLS, ler `public` ali dependeria da empresa da transação. O id de `liberar` é o do **agendamento**; o de `conferir`, o da cobrança. O app não lê as tabelas; usa `plataforma.empresa_da_cobranca(referencia)` e `plataforma.pagamentos_a_fazer(tarefas, limite)`, que devolvem só ids.
+
+### Ordem das travas
+
+Empresa (`FOR SHARE`), cliente (consultiva 7301, só ao marcar), conexão (`FOR SHARE`, só ao marcar serviço pago), profissional (`FOR UPDATE`), agendamento, cobrança, pagamento, devolução. Quem não precisa de uma pula, mas nunca volta atrás. A trava do profissional ao resolver impede confirmar por cima de um compromisso criado no mesmo instante. A linha do serviço não é travada ao marcar: as mudanças de configuração a travam antes da empresa, e as duas ordens opostas poderiam se esperar para sempre.
+
+### Resolver
+
+`resolver` compara o que o Mercado Pago respondeu com a cobrança e com a conta **da cobrança** (não a ligada hoje) e aplica a primeira regra que casar; a tabela está nos comentários de `aplicarRegras`. O pagamento `confirmou` é gravado **antes** do UPDATE do agendamento, porque o gatilho o procura. A volta de `expirado` roda em `SAVEPOINT`: se alguém ocupou o horário no mesmo instante, desfaz só ela e devolve.
+
+No COMMIT, um pagamento que vira `confirmou` exige o agendamento `confirmado`, e um que vira `devolver` exige a devolução. Atualizar taxa ou situação depois, sem mudar o destino, não confere de novo: o dono pode ter cancelado o atendimento pago.
+
+### Limites conhecidos
+
+- A diferença entre `>=` e `>` em `reserva_ate` é de um microssegundo e nenhum teste a separa.
+- O dono do banco pode desligar os gatilhos, como nas outras fatias.
+- Cancelada enquanto a cobrança ainda está `criando` e o processo caiu: a cobrança fica `criando`, sem endereço e sem tarefa. Ninguém tem como pagá-la.
+
+### Para testes
+
+`test/ajudantes/pagamento.ts` (`mundoPagamento`, `semearReserva`, `confirmarComPagamento`, `vencida`). Reserva vencida: `semearReserva` com `criadaEm` e `reservaAte` no passado. Testes `pagamento-*`, casos `PG` do plano.
+
+### Reversão
+
+Aplique a migração com a aplicação parada: ela troca restrições de `agendamentos` e, com marcações entrando, pode dar `40P01`; nesse caso nada foi gravado, basta repetir.
+
+A migração só soma e alarga. Depois do primeiro `proposto`, o código anterior não conhece o status: não reverta o código mantendo reservas abertas.
 
 ## Migrações
 

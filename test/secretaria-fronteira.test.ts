@@ -52,14 +52,18 @@ const CONFIG = "src/db/secretaria-config.ts";
 const MODULOS = [AGENDA, CONVERSAS, CONFIG];
 
 describe("SF1. imports dos módulos da secretária", () => {
-  it("secretaria-agenda.ts só importa com-empresa, chaves, clientes, disponibilidade e dominio/*", () => {
+  it("secretaria-agenda.ts só importa com-empresa, chaves, clientes, cobrancas, disponibilidade e dominio/*", () => {
     const imports = importsDe(ler(AGENDA));
     expect(imports.length).toBeGreaterThan(5);
     for (const caminho of imports) {
       expect(
-        ["./com-empresa.ts", "./chaves.ts", "./clientes.ts", "./disponibilidade.ts"].includes(
-          caminho,
-        ) || caminho.startsWith("../dominio/"),
+        [
+          "./com-empresa.ts",
+          "./chaves.ts",
+          "./clientes.ts",
+          "./cobrancas.ts",
+          "./disponibilidade.ts",
+        ].includes(caminho) || caminho.startsWith("../dominio/"),
         `import proibido: ${caminho}`,
       ).toBe(true);
     }

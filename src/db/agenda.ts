@@ -1051,18 +1051,22 @@ export async function cancelar(
         if (a === undefined) {
           return "nao_encontrado" as const;
         }
-        if (a.status !== "confirmado") {
+        // Proposto (aguardando pagamento) também se cancela: a cobrança fica como está, e o
+        // pagamento que chegar depois é devolvido (reserva cancelada).
+        if (a.status !== "confirmado" && a.status !== "proposto") {
           return "ja_alterado" as const;
         }
         const agora = await agoraDoBanco(tx, opcoes);
         if (a.inicio.getTime() <= agora.getTime()) {
           return "ja_comecou" as const;
         }
-        // Se outra operação segurava a linha, o UPDATE espera e reavalia o WHERE: 0 linhas.
+        // Se outra operação segurava a linha, o UPDATE espera e reavalia o WHERE: 0 linhas. Por isso
+        // o WHERE repete o status lido, e não a lista: um pagamento que confirmou enquanto esperava
+        // deixa o status 'confirmado', e a lista o cancelaria sem devolução.
         const r = await tx.query(
           `UPDATE public.agendamentos SET status = 'cancelado', motivo_cancelamento = $2
-            WHERE id = $1 AND status = 'confirmado'`,
-          [uuid, motivoCifrado],
+            WHERE id = $1 AND status = $3`,
+          [uuid, motivoCifrado, a.status],
         );
         return r.rowCount ? ("ok" as const) : ("ja_alterado" as const);
       },
@@ -1281,7 +1285,10 @@ export interface FiltroAgendaDoDia {
   /** Dia local "AAAA-MM-DD". */
   readonly dia: string;
   readonly profissionalId?: string;
-  /** Inclui cancelados e remarcados. Padrão: só os confirmados. */
+  /**
+   * Inclui cancelados e remarcados. Padrão: confirmados e propostos (aguardando pagamento). `expirado`
+   * (reserva que não foi paga) nunca aparece na agenda.
+   */
   readonly incluirEncerrados?: boolean;
 }
 
@@ -1311,7 +1318,8 @@ export async function agendaDoDia(
       `${SELECT_AGENDAMENTO}
         WHERE a.periodo && ${janela}
           AND ($3::uuid IS NULL OR a.profissional_id = $3::uuid)
-          AND ($4::boolean OR a.status = 'confirmado')
+          AND (a.status IN ('proposto', 'confirmado')
+               OR ($4::boolean AND a.status IN ('cancelado', 'remarcado')))
         ORDER BY lower(a.periodo), a.id`,
       [dia, empresaId, profissional, filtro.incluirEncerrados === true],
     );
