@@ -1,11 +1,12 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { criarEnvioDeAvisos, type LogDeAvisos } from "../src/avisos/envio.ts";
 import { criarAvisosEmail } from "../src/db/avisos-email.ts";
+import { criarEntrevistaConfig } from "../src/db/entrevista.ts";
 import { criarSecretariaConfig } from "../src/db/secretaria-config.ts";
 import type { ContaId } from "../src/dominio/conta-id.ts";
 import type { EmpresaId } from "../src/dominio/empresa-id.ts";
 import type { ConteudoLigada } from "../src/dominio/ligar-secretaria.ts";
-import { AUTOR_SEM_DONO } from "../src/dominio/mudancas.ts";
+import { AUTOR_SEM_DONO, type ItemMudanca } from "../src/dominio/mudancas.ts";
 import type { EnviadorEmail, MensagemEmail } from "../src/email/enviador.ts";
 import {
   ASSUNTO_MUDANCA_DE_DINHEIRO,
@@ -159,6 +160,38 @@ describe("modelo puro do e-mail de ligada", () => {
     );
     expect(m.texto).toContain("Nos outros serviços, a secretária não dá desconto sozinha.");
     expect(m.texto).toContain("desconto de até 20%");
+  });
+});
+
+describe("modelo puro: valor que o dono decide e pago na reserva (revisão 1, R19)", () => {
+  it("com limite, a linha leva o valor formatado; sem limite, 'sem limite'; aviso antigo, sem linha", () => {
+    const com = modeloSecretariaLigada(dadosDoModelo({ limiteDonoCentavos: 99_900 }));
+    expect(com.texto).toContain("Valor acima do qual o dono decide: R$ 999,00.");
+    expect(com.html).toContain("Valor acima do qual o dono decide: R$ 999,00.");
+    const sem = modeloSecretariaLigada(dadosDoModelo({ limiteDonoCentavos: null }));
+    expect(sem.texto).toContain("Valor acima do qual o dono decide: sem limite.");
+    expect(sem.html).toContain("Valor acima do qual o dono decide: sem limite.");
+    const antigo = modeloSecretariaLigada(dadosDoModelo());
+    expect(antigo.texto).not.toContain("Valor acima do qual o dono decide");
+    expect(antigo.html).not.toContain("Valor acima do qual o dono decide");
+  });
+
+  it("o serviço que cobra na reserva ganha ', pago na reserva' no texto e no HTML", () => {
+    const m = modeloSecretariaLigada(
+      dadosDoModelo({
+        servicos: [
+          {
+            nome: "Corte",
+            tipoPreco: "fixo",
+            precoCentavos: 5000,
+            descontoMaximoPct: null,
+            cobrarOnline: true,
+          },
+        ],
+      }),
+    );
+    expect(m.texto).toContain("Corte: R$ 50,00, pago na reserva");
+    expect(m.html).toContain("Corte: R$ 50,00, pago na reserva");
   });
 });
 
@@ -515,5 +548,100 @@ describe("e-mail no banco e no envio", () => {
     expect(
       await contar(a, w.empresa, "avisos_email", "tipo = 'ligada' AND estado = 'enviado'"),
     ).toBe(1);
+  });
+});
+
+describe("valor que o dono decide e pago na reserva no banco e no envio (revisão 1, R19)", () => {
+  const ligadas = (e: EnviadorDeTeste) =>
+    e.enviados.filter((m) => m.assunto === ASSUNTO_SECRETARIA_LIGADA);
+
+  it("C1a: entrevista em andamento e mudar_desconto com o valor que exige o dono (de nenhum para R$ 999,00): 0 avisos da mudança, e o e-mail da ligação diz o valor", async () => {
+    const w = await mundoDono(a);
+    await darNome(w.empresa);
+    await criarEntrevistaConfig({ comEmpresa: a.comEmpresa }).iniciar(
+      w.empresa,
+      w.conta,
+      "barbearia",
+    );
+    await semearMudanca(a, {
+      empresa: w.empresa,
+      conta: w.conta,
+      tipo: "mudar_desconto",
+      itens: [
+        {
+          alvo: "regras",
+          antes: { limiteDonoCentavos: null },
+          depois: { limiteDonoCentavos: 99_900 },
+        } as ItemMudanca,
+      ],
+    });
+    expect((await avisosDe(a, w.empresa)).filter((x) => x.mudanca_id !== null)).toHaveLength(0);
+
+    await ligarSecretaria(a, w.empresa);
+    const e = new EnviadorDeTeste();
+    await montarEnvio(e).enviarDaEmpresa(w.empresa);
+    expect(ligadas(e)).toHaveLength(1);
+    expect(ligadas(e)[0]?.texto).toContain("Valor acima do qual o dono decide: R$ 999,00.");
+    expect(ligadas(e)[0]?.html).toContain("Valor acima do qual o dono decide: R$ 999,00.");
+  });
+
+  it("C1b: empresa sem linha de regras: o aviso grava limiteDonoCentavos null, e o e-mail diz 'sem limite'", async () => {
+    const w = await mundoDono(a);
+    await darNome(w.empresa);
+    await comoDonoAtor(a.dono, w.empresa, a.ator, (c) =>
+      c.query("DELETE FROM public.regras_orcamento WHERE empresa_id = $1", [w.empresa]),
+    );
+    const semRegras = await comoDonoAtor(a.dono, w.empresa, a.ator, async (c) => {
+      const { rows } = await c.query<{ n: number }>(
+        "SELECT count(*)::int AS n FROM public.regras_orcamento WHERE empresa_id = $1",
+        [w.empresa],
+      );
+      return Number(rows[0]?.n);
+    });
+    expect(semRegras).toBe(0);
+
+    await ligarSecretaria(a, w.empresa);
+    expect((await conteudoDoAviso(w.empresa)).limiteDonoCentavos).toBeNull();
+    const e = new EnviadorDeTeste();
+    await montarEnvio(e).enviarDaEmpresa(w.empresa);
+    expect(ligadas(e)[0]?.texto).toContain("Valor acima do qual o dono decide: sem limite.");
+    expect(ligadas(e)[0]?.html).toContain("Valor acima do qual o dono decide: sem limite.");
+  });
+
+  it("C1c: aviso gravado antes desta versão (sem a chave) lê, e o e-mail não tem a linha", async () => {
+    const w = await mundoDono(a);
+    await ligarSecretaria(a, w.empresa);
+    await comoDonoAtor(a.dono, w.empresa, a.ator, (c) =>
+      c.query(
+        "UPDATE public.avisos_email SET conteudo = conteudo - 'limiteDonoCentavos' WHERE tipo = 'ligada'",
+      ),
+    );
+    expect(await conteudoDoAviso(w.empresa)).not.toHaveProperty("limiteDonoCentavos");
+    const e = new EnviadorDeTeste();
+    expect(await montarEnvio(e).enviarDaEmpresa(w.empresa)).toEqual({ enviados: 1, falhas: 0 });
+    expect(ligadas(e)[0]?.texto).not.toContain("Valor acima do qual o dono decide");
+    expect(ligadas(e)[0]?.html).not.toContain("Valor acima do qual o dono decide");
+  });
+
+  it("C1e: o serviço que cobra na reserva leva ', pago na reserva'; o que não cobra não tem a chave cobrarOnline", async () => {
+    const w = await mundoDono(a);
+    await darNome(w.empresa);
+    await semearServico(a, w.empresa, { nome: "Barba" });
+    await comoDonoAtor(a.dono, w.empresa, a.ator, (c) =>
+      c.query("UPDATE public.servicos SET cobrar_online = true WHERE id = $1", [w.servico]),
+    );
+    await ligarSecretaria(a, w.empresa);
+    const conteudo = await conteudoDoAviso(w.empresa);
+    const corte = conteudo.servicos.find((s) => s.nome === "Corte");
+    const barba = conteudo.servicos.find((s) => s.nome === "Barba");
+    expect(corte).toMatchObject({ precoCentavos: 5000, cobrarOnline: true });
+    expect(barba).toBeDefined();
+    expect(barba).not.toHaveProperty("cobrarOnline");
+    const e = new EnviadorDeTeste();
+    await montarEnvio(e).enviarDaEmpresa(w.empresa);
+    expect(ligadas(e)[0]?.texto).toContain("Corte: R$ 50,00, pago na reserva");
+    expect(ligadas(e)[0]?.texto).toContain("Barba: ");
+    expect(ligadas(e)[0]?.texto).not.toContain("Barba: R$ 50,00, pago na reserva");
+    expect(ligadas(e)[0]?.html).toContain("Corte: R$ 50,00, pago na reserva");
   });
 });

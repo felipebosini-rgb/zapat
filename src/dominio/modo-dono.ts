@@ -487,7 +487,7 @@ export const PALAVRAS_EXTRAS_DO_SIM: Readonly<Record<TipoAcao, readonly string[]
   ligar_secretaria: [],
 };
 
-/** Frases que, nas 7 mudanças de configuração, valem como "sim" (D38). Já normalizadas. */
+/** Frases que, nas mudanças de configuração, valem como "sim" (D38). Já normalizadas. */
 export const FRASES_DO_SIM_DA_MUDANCA: readonly string[] = [
   "pode mudar",
   "pode trocar",

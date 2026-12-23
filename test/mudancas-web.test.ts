@@ -933,6 +933,41 @@ describe("EH-W: a leitura tolerante, a entrevista e os textos novos na web (etap
     expect(enviado.body).toContain("Primeira ligação: E-mail de aviso enviado.");
   });
 
+  it("EH-W7 (revisão 1, C9) mudança que não ficou para a ligação (sem entrevista): a lista não mostra a nota 'Vai no e-mail…'", async () => {
+    await configurar(mundo.empA);
+    await mudancaDePreco();
+    const dono = await entrarComo(w, EMAIL_DONO_A);
+    const r = await obter(dono, URL_HISTORICO);
+    expect(r.statusCode).toBe(200);
+    expect(r.body).toContain("<li>");
+    expect(r.body).not.toContain(NOTA_DO_AVISO_NA_LIGACAO);
+  });
+
+  it("EH-W8 (revisão 1, C10) mudança de dinheiro desfeita antes de ligar não mostra a nota; a que segue feita mostra", async () => {
+    await configurar(mundo.empA);
+    await criarEntrevistaConfig({ comEmpresa: w.db.comEmpresa }).iniciar(
+      mundo.empA,
+      mundo.contaDonoA,
+      "barbearia",
+    );
+    await mudancaDePreco();
+    const desfeita = await semearMudanca(w.db, {
+      empresa: mundo.empA,
+      conta: mundo.contaDonoA,
+      tipo: "mudar_preco",
+      itens: [precoItem(mundo.m.servico, 5500, 6000)],
+    });
+    const dono = await entrarComo(w, EMAIL_DONO_A);
+    const antes = await obter(dono, URL_HISTORICO);
+    expect(antes.body.split(NOTA_DO_AVISO_NA_LIGACAO).length - 1).toBe(2);
+
+    const p = await postarLogado(dono, linkDesfazer(desfeita), {});
+    expect(p.statusCode).toBe(303);
+    const depois = await obter(dono, URL_HISTORICO);
+    expect(depois.body.split("Desfeita em ").length - 1).toBe(1);
+    expect(depois.body.split(NOTA_DO_AVISO_NA_LIGACAO).length - 1).toBe(1);
+  });
+
   it("EH-W6 nome de profissional com marcação: escapado na lista", async () => {
     await semearMudanca(w.db, {
       empresa: mundo.empA,

@@ -1528,3 +1528,37 @@ describe("MP-D25 textos do modo dono dos tipos novos (dominio/modo-dono.ts)", ()
     }
   });
 });
+
+describe("MP-D20 (C8, revisão 1): ligar_secretaria só com 'ligada'; criar_servicos com a equipe do mesmo nome", () => {
+  it("ligar_secretaria: 'tom' junto com 'ligada' recusa; só 'ligada' passa", () => {
+    const secretaria = (antes: object, depois: object) =>
+      [{ alvo: "secretaria", antes, depois }] as ItemMudanca[];
+    expect(
+      tipoAceitaItens("ligar_secretaria", secretaria({ ligada: false }, { ligada: true })),
+    ).toBe(true);
+    expect(
+      tipoAceitaItens(
+        "ligar_secretaria",
+        secretaria({ ligada: false, tom: "informal" }, { ligada: true, tom: "formal" }),
+      ),
+    ).toBe(false);
+  });
+
+  it("criar_servicos: a equipe tem o id e o nome do serviço criado; outro nome recusa", () => {
+    const equipe = (nome: string) =>
+      ({
+        alvo: "servico_equipe",
+        id: ID1,
+        nome,
+        antes: [],
+        depois: [ID3],
+        nomes: ["Ju"],
+      }) as ItemMudanca;
+    expect(
+      tipoAceitaItens("criar_servicos", [criado("Sobrancelha", {}), equipe("Sobrancelha")]),
+    ).toBe(true);
+    expect(tipoAceitaItens("criar_servicos", [criado("Sobrancelha", {}), equipe("Barba")])).toBe(
+      false,
+    );
+  });
+});

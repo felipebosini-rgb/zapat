@@ -180,7 +180,10 @@ ${
           m,
           fuso,
           estados.get(m.id) ?? [],
-          m.avisoNaLigacao ? notaDaLigacao(primeiraLigacaoEm, textoLigada) : null,
+          // Mudança desfeita não vai no e-mail da ligação: a nota só vale para as que ficam.
+          m.avisoNaLigacao && m.desfeita === null
+            ? notaDaLigacao(primeiraLigacaoEm, textoLigada)
+            : null,
         ),
       )}</ul>`
 }

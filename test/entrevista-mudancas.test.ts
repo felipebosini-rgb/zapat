@@ -1393,3 +1393,178 @@ describe("EM-L: travas e recusa do mínimo (mutantes de ordem, classe e condiç�
     ).toEqual([{ ligada: false }]);
   });
 });
+
+// -----------------------------------------------------------------------------------------------
+// Revisão 1 (achados 2 a 7): as lacunas que os mutantes da revisão deixaram vivas
+// -----------------------------------------------------------------------------------------------
+
+describe("EM-C revisão 1: lacunas de cobertura da conferência e da leitura", () => {
+  it("EM-C2: entrevista em andamento numa empresa sem linha de secretaria_config (a empresa nova): a mudança de preço não manda aviso agora", async () => {
+    const w = await mundoDono(a);
+    await entrevista.iniciar(w.empresa, w.conta, "barbearia");
+    const linhasDaSecretaria = await consulta<{ n: number }>(
+      w,
+      "SELECT count(*)::int AS n FROM public.secretaria_config WHERE empresa_id = $1",
+      [w.empresa],
+    );
+    expect(linhasDaSecretaria).toEqual([{ n: 0 }]);
+
+    const r = await aplicar(w, "mudar_preco", [precoItem(w.servico, 5000, 5500)]);
+    expect(r).toEqual({ ok: true, mudancaId: expect.any(String), avisos: 0 });
+    expect(await contar(w, "avisos_email")).toBe(0);
+    expect(
+      await consulta<{ aviso_na_ligacao: boolean }>(
+        w,
+        "SELECT aviso_na_ligacao FROM public.mudancas_config",
+      ),
+    ).toEqual([{ aviso_na_ligacao: true }]);
+  });
+
+  it("EM-C3: vínculos com o mesmo número de serviços mas outros (Barba no antes, Corte no banco): ja_alterado, e nada gravado", async () => {
+    const w = await mundoPronto();
+    const barba = await servicoDireto(w, "Barba");
+    const escova = await servicoDireto(w, "Escova");
+    const antes = await estado(w);
+    // Mesmo tamanho (1 e 1), outro serviço: a conferência tem de olhar os ids, não só a contagem.
+    const r = await aplicar(w, "mudar_equipe", [
+      vinculosTrocados(
+        w.profissional,
+        "Ju",
+        [{ id: barba, nome: "Barba" }],
+        [{ id: escova, nome: "Escova" }],
+      ),
+    ]);
+    expect(r).toEqual({ ok: false, motivo: "ja_alterado" });
+    expect(await estado(w)).toEqual(antes);
+  });
+
+  it("EM-C4: profissional ligado a um serviço desativado que segue na lista, mais um serviço novo ativo: ok (só o novo entra na conferência)", async () => {
+    const w = await mundoPronto();
+    const escova = await servicoDireto(w, "Escova");
+    const barba = await servicoDireto(w, "Barba");
+    await painel(
+      w,
+      "INSERT INTO public.profissionais_servicos (empresa_id, profissional_id, servico_id) VALUES ($1, $2, $3)",
+      [w.empresa, w.profissional, escova],
+    );
+    await painel(w, "UPDATE public.servicos SET ativo = false WHERE id = $1", [escova]);
+    const r = await aplicar(w, "mudar_equipe", [
+      vinculosTrocados(
+        w.profissional,
+        "Ju",
+        [
+          { id: w.servico, nome: "Corte" },
+          { id: escova, nome: "Escova" },
+        ],
+        [
+          { id: w.servico, nome: "Corte" },
+          { id: escova, nome: "Escova" },
+          { id: barba, nome: "Barba" },
+        ],
+      ),
+    ]);
+    expect(r).toEqual({ ok: true, mudancaId: expect.any(String), avisos: 0 });
+    const vinculos = await consulta<{ servico_id: string }>(
+      w,
+      "SELECT servico_id FROM public.profissionais_servicos WHERE profissional_id = $1",
+      [w.profissional],
+    );
+    expect(vinculos.map((v) => v.servico_id).sort()).toEqual([w.servico, escova, barba].sort());
+  });
+
+  it("EM-C5: desfazer profissional criado que o painel desativou depois: ja_alterado com a linha da situação, e nada gravado", async () => {
+    const w = await mundoPronto();
+    const bia = profissionalCriado("Bia", [{ id: w.servico, nome: "Corte" }]);
+    const m = ok(await aplicar(w, "mudar_equipe", [bia]));
+    await painel(w, "UPDATE public.profissionais SET ativo = false WHERE id = $1", [bia.id]);
+    const antes = await estado(w);
+
+    const r = await desfazer(w, m);
+    expect(r.ok).toBe(false);
+    if (r.ok) {
+      throw new Error("o desfazer deveria recusar");
+    }
+    expect(r.motivo).toBe("ja_alterado");
+    expect(r).toMatchObject({
+      atual: expect.arrayContaining([expect.objectContaining({ rotulo: "Bia: situação" })]),
+    });
+    expect(await estado(w)).toEqual(antes);
+  });
+
+  it("EM-C6a: duas pessoas criadas na mesma lista, com nomes que só diferem em maiúsculas (Bia e bia): nome_repetido, e nada gravado", async () => {
+    const w = await mundoPronto();
+    const antes = await estado(w);
+    const r = await aplicar(w, "mudar_equipe", [
+      profissionalCriado("Bia", [{ id: w.servico, nome: "Corte" }]),
+      profissionalCriado("bia", [{ id: w.servico, nome: "Corte" }]),
+    ]);
+    expect(r).toEqual({ ok: false, motivo: "nome_repetido" });
+    expect(await estado(w)).toEqual(antes);
+  });
+
+  it("EM-C6b: outra conexão cria o mesmo nome depois da conferência e antes da gravação: nome_repetido (e não exceção), e só a outra Bia fica", async () => {
+    const w = await mundoPronto();
+    const antes = await estado(w);
+    const comCorrida = comEmpresaComGancho(
+      a,
+      (texto) => texto.includes("FROM public.profissionais WHERE lower(nome)"),
+      async (_tx, empresa) => {
+        await comoDonoAtor(a.dono, empresa, a.ator, async (c) => {
+          await c.query(
+            "INSERT INTO public.profissionais (empresa_id, nome, ativo) VALUES ($1, 'Bia', true)",
+            [empresa],
+          );
+        });
+      },
+    );
+    const r = await aplicar(
+      w,
+      "mudar_equipe",
+      [profissionalCriado("Bia", [{ id: w.servico, nome: "Corte" }])],
+      {
+        comEmpresa: comCorrida,
+      },
+    );
+    expect(r).toEqual({ ok: false, motivo: "nome_repetido" });
+    const bias = await consulta<{ n: number }>(
+      w,
+      "SELECT count(*)::int AS n FROM public.profissionais WHERE lower(nome) = 'bia'",
+    );
+    expect(bias).toEqual([{ n: 1 }]);
+    expect((await estado(w)).profissionais).toHaveLength(antes.profissionais.length + 1);
+  });
+
+  it("EM-C7: tipo que esta versão não conhece, com itens que leem: legivel false (na leitura e na lista), e o desfazer recusa com versao_nova", async () => {
+    const w = await mundoPronto();
+    const acao = await acaoDe(w, "mudar_preco");
+    const itensLegiveis = JSON.stringify([precoItem(w.servico, 5000, 5500)]);
+    const id = await comoDonoAtor(a.dono, w.empresa, w.conta, async (c) => {
+      // Como EM-U1: o CHECK de tipo sai nesta transação e volta com NOT VALID.
+      await c.query("ALTER TABLE public.mudancas_config DISABLE TRIGGER mudancas_config_2_valida");
+      await c.query(
+        "ALTER TABLE public.mudancas_config DROP CONSTRAINT mudancas_config_tipo_valido",
+      );
+      const { rows } = await c.query<{ id: string }>(
+        `INSERT INTO public.mudancas_config
+           (empresa_id, origem, acao_id, conta_id, autor_nome, tipo, itens, dinheiro, resumo)
+         VALUES ($1, 'modo_dono', $2, $3, 'Dona Ju', 'mudar_do_futuro', $4::jsonb, true, 'do futuro')
+         RETURNING id`,
+        [w.empresa, acao, w.conta, itensLegiveis],
+      );
+      await c.query(
+        `ALTER TABLE public.mudancas_config ADD CONSTRAINT mudancas_config_tipo_valido CHECK (tipo IN (
+           'mudar_preco', 'criar_servico', 'mudar_servico', 'mudar_horario',
+           'mudar_desconto', 'mudar_informacao', 'mudar_atendimento',
+           'criar_servicos', 'mudar_equipe', 'mudar_perguntas', 'ligar_secretaria')) NOT VALID`,
+      );
+      await c.query("ALTER TABLE public.mudancas_config ENABLE TRIGGER mudancas_config_2_valida");
+      return String(rows[0]?.id);
+    });
+    const lida = await mudancas.ler(w.empresa, id);
+    expect(lida?.legivel).toBe(false);
+    expect(lida?.itens).toEqual([]);
+    const listada = (await mudancas.listar(w.empresa)).mudancas.find((x) => x.id === id);
+    expect(listada?.legivel).toBe(false);
+    expect(await desfazer(w, id)).toEqual({ ok: false, motivo: "versao_nova" });
+  });
+});

@@ -1,3 +1,4 @@
+import { formatarReais } from "../dominio/dinheiro.ts";
 import { type ConteudoLigada, linhaDoServico } from "../dominio/ligar-secretaria.ts";
 import type { LinhaDaMudanca } from "../dominio/mudancas.ts";
 import { html } from "../web/html.ts";
@@ -168,6 +169,12 @@ export function modeloSecretariaLigada(d: DadosSecretariaLigada): MensagemEmail 
     : descontoGeral === 0
       ? "Desconto: a secretária não dá desconto sozinha."
       : `Desconto máximo: ${descontoGeral}%.`;
+  // Valor que o dono decide (R19). Ausente = aviso de antes desta versão: sem a linha.
+  const limite = conteudo.limiteDonoCentavos;
+  const linhaLimite =
+    limite === undefined
+      ? null
+      : `Valor acima do qual o dono decide: ${limite === null ? "sem limite" : formatarReais(limite)}.`;
   const link = new URL("/painel/secretaria", d.painelUrlBase).toString();
   const texto = [
     `Olá, ${nome}.`,
@@ -178,6 +185,7 @@ export function modeloSecretariaLigada(d: DadosSecretariaLigada): MensagemEmail 
     ...linhas,
     ...(aviso === null ? [] : [aviso]),
     linhaDesconto,
+    ...(linhaLimite === null ? [] : [linhaLimite]),
     "",
     "Para conferir ou mudar, entre no painel:",
     link,
@@ -192,6 +200,7 @@ ${linhas.map((l) => html`<li>${l}</li>`)}
 </ul>
 ${aviso === null ? "" : html`<p>${aviso}</p>`}
 <p>${linhaDesconto}</p>
+${linhaLimite === null ? "" : html`<p>${linhaLimite}</p>`}
 <p>Para conferir ou mudar, entre no painel:</p>
 <p><a href="${link}">Abrir a secretária no painel</a></p>
 <p>Não foi você? Entre no painel e toque em Desligar.</p>`;

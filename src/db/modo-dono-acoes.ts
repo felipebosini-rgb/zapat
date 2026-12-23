@@ -2478,7 +2478,7 @@ export function criarModoDonoAcoes({ comEmpresa, cofre }: OpcoesModoDonoAcoes): 
   }
 
   /**
-   * Executa um dos 7 tipos de mudança (3.6, rulings D2 e D10): uma transação só leva a mudança e
+   * Executa um dos tipos de mudança (3.6, rulings D2 e D10): uma transação só leva a mudança e
    * o estado final da ação. Se a transação cai, relê a ação: `confirmada` e `falhou` valem como
    * estão gravados; `executando` vira `interrompida` (nada gravado).
    */
@@ -2656,7 +2656,7 @@ export function criarModoDonoAcoes({ comEmpresa, cofre }: OpcoesModoDonoAcoes): 
       return consumida;
     }
     if (ehTipoMudanca(consumida.tipo)) {
-      // Os 7 tipos de mudança: o texto é decifrado aqui; quem não decifra vale como dado ilegível.
+      // Os tipos de mudança: o texto é decifrado aqui; quem não decifra vale como dado ilegível.
       let textos: { dados: string; resumo: string } | null = null;
       try {
         textos = {

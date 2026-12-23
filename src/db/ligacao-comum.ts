@@ -98,9 +98,10 @@ export async function gravarAvisosDeLigada(
     tipo_preco: TipoPreco;
     preco_centavos: number;
     desconto_maximo_pct: number | null;
+    cobrar_online: boolean;
     total: number;
   }>(
-    `SELECT s.nome, s.tipo_preco, s.preco_centavos, s.desconto_maximo_pct,
+    `SELECT s.nome, s.tipo_preco, s.preco_centavos, s.desconto_maximo_pct, s.cobrar_online,
             count(*) OVER ()::int AS total
        FROM public.servicos s
       WHERE s.ativo
@@ -108,9 +109,10 @@ export async function gravarAvisosDeLigada(
       LIMIT $1`,
     [SERVICOS_NO_AVISO_MAX],
   );
-  const regra = await tx.query<{ desconto_maximo_pct: number }>(
-    "SELECT desconto_maximo_pct FROM public.regras_orcamento",
-  );
+  const regra = await tx.query<{
+    desconto_maximo_pct: number;
+    limite_dono_centavos: number | null;
+  }>("SELECT desconto_maximo_pct, limite_dono_centavos FROM public.regras_orcamento");
   const autor = donos.rows.find((d) => d.conta_id === p.atorId);
   const conteudo: ConteudoLigada = {
     autorNome: autor?.nome ?? AUTOR_SEM_DONO,
@@ -120,10 +122,12 @@ export async function gravarAvisosDeLigada(
         tipoPreco: s.tipo_preco,
         precoCentavos: s.preco_centavos,
         descontoMaximoPct: s.desconto_maximo_pct,
+        ...(s.cobrar_online ? { cobrarOnline: true as const } : {}),
       }),
     ),
     totalServicos: servicos.rows[0]?.total ?? 0,
     descontoMaximoPct: regra.rows[0]?.desconto_maximo_pct ?? 0,
+    limiteDonoCentavos: regra.rows[0]?.limite_dono_centavos ?? null,
   };
   const json = JSON.stringify(conteudo);
   for (const dono of donos.rows) {

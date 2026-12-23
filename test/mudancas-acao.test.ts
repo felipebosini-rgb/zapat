@@ -1729,6 +1729,93 @@ describe("MP-K: concorrência", () => {
     }
   }, 90_000);
 
+  it("MP-K10b (revisão 1, C11) mudar_equipe nas 3 pessoas que o painel edita: sem 40P01 e sem erro; a mudança e o painel têm sucesso", async () => {
+    const b = await abrirAmbiente(16);
+    try {
+      const c = await cenaDono(b);
+      const m: Mundo = { c, ctx: await vezDono(c, await abrirConversaDono(c)) };
+      const nomes = ["Lia", "Teo", "Rita"] as const;
+      const pessoas: string[] = [];
+      for (const nome of nomes) {
+        pessoas.push(await semearProfissional(b, c.empresa, { nome, servicos: [c.servico] }));
+      }
+      const barba = await semearServico(b, c.empresa, { nome: "Barba" });
+      const corte = { id: c.servico, nome: "Corte" };
+      const barbaRef = { id: barba, nome: "Barba" };
+      const vinculosDe = (profissional: string) =>
+        consulta<{ id: string; nome: string }>(
+          m,
+          `SELECT s.id, s.nome FROM public.profissionais_servicos ps
+             JOIN public.servicos s ON s.id = ps.servico_id
+            WHERE ps.profissional_id = $1 ORDER BY lower(s.nome), s.id`,
+          [profissional],
+        );
+      const fimLaco = Date.now() + 20_000;
+      let rodadas = 0;
+      let mudancasConfirmadas = 0;
+      const painelOk = [0, 0, 0];
+      const erros: string[] = [];
+      while (Date.now() < fimLaco && rodadas < 1000) {
+        rodadas += 1;
+        const par = rodadas % 2 === 0;
+        // O `antes` é o que está no banco agora. O depois troca de um serviço para dois (ou volta).
+        const antesDe: { id: string; nome: string }[][] = [];
+        for (const pessoa of pessoas) {
+          antesDe.push(await vinculosDe(pessoa));
+        }
+        const trocado = (antes: { id: string; nome: string }[]) =>
+          antes.length === 1 ? [corte, barbaRef] : [corte];
+        const itens: ItemMudanca[] = pessoas.map((pessoa, i) => ({
+          alvo: "profissional",
+          id: pessoa,
+          nome: nomes[i] ?? "",
+          antes: { servicos: antesDe[i] ?? [] },
+          depois: { servicos: trocado(antesDe[i] ?? []) },
+        }));
+        const p = await preparar(m, {
+          tipo: "mudar_equipe",
+          itens,
+          resumo: "Equipe das três pessoas",
+          rotulo: "Equipe",
+        });
+        // O painel edita as mesmas três pessoas na mesma rodada. Nas rodadas pares ele troca o que a
+        // mudança troca (a mudança só passa se chegar antes); nas ímpares ele regrava o que já está
+        // (a mudança passa com certeza). Os dois caminhos brigam pelas mesmas linhas nos dois casos.
+        const resultados = await Promise.allSettled([
+          executar(m, p.acaoId),
+          ...pessoas.map((pessoa, i) => {
+            const antes = antesDe[i] ?? [];
+            const alvo = par ? trocado(antes) : antes;
+            return editarProfissionalComServicos(c.empresa, c.conta, pessoa, {
+              nome: nomes[i] ?? "",
+              servicoIds: alvo.map((s) => s.id),
+            });
+          }),
+        ]);
+        for (const [i, r] of resultados.entries()) {
+          if (r.status === "rejected") {
+            erros.push(String((r.reason as { code?: unknown } | null)?.code ?? "sem_codigo"));
+          } else if (i > 0) {
+            painelOk[i - 1] = (painelOk[i - 1] ?? 0) + 1;
+          }
+        }
+        const exec = resultados[0] as
+          | PromiseSettledResult<{ ok: boolean; estado?: string }>
+          | undefined;
+        if (exec?.status === "fulfilled" && exec.value.ok && exec.value.estado === "confirmada") {
+          mudancasConfirmadas += 1;
+        }
+      }
+      expect(erros.filter((codigo) => codigo === "40P01")).toEqual([]);
+      expect(erros).toEqual([]);
+      expect(rodadas).toBeGreaterThanOrEqual(10);
+      expect(mudancasConfirmadas).toBeGreaterThan(0);
+      expect(painelOk.every((n) => n > 0)).toBe(true);
+    } finally {
+      await fecharAmbiente(b);
+    }
+  }, 90_000);
+
   it("MP-K9 (D14) painel segura a secretária e pede a empresa: o painel consegue, sem 40P01; a mudança termina ja_alterado", async () => {
     const m = await mundo();
     // Estado de partida: sem endereço, e a linha da secretária existe.

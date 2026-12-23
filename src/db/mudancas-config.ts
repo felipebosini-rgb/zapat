@@ -956,7 +956,8 @@ async function conferirEGravar(
     if (ehErroDeBanco(e, "23503")) {
       return await recusar("nao_encontrado");
     }
-    // Só o gatilho que recusa desativar profissional com atendimento futuro levanta 23P01.
+    // 23P01 vem do gatilho que recusa desativar profissional com atendimento futuro e do que recusa
+    // horários sobrepostos (a conferência não deixa este último chegar aqui).
     if (ehErroDeBanco(e, "23P01")) {
       return await recusar("tem_agendamento");
     }
