@@ -86,9 +86,12 @@ export function perguntaNormalizada(p: string): string {
 
 /**
  * Parece contato (e-mail, telefone, CPF, CNPJ)? E-mail: `algo@algo.algo`. Ou 8 ou mais algarismos,
- * com até 3 separadores (espaço, ponto, hífen, barra ou parênteses) entre um e outro. Limite
- * conhecido: data com ano ("24/12/2026") é recusada.
+ * com até 3 separadores (espaço, ponto, hífen, barra ou parênteses) entre um e outro. Antes da conta,
+ * NFKC (algarismo de largura total vira algarismo comum) e os traços que não são o hífen comum (U+2010
+ * a U+2015 e o sinal de menos, U+2212) viram hífen: número colado de site ou de agenda (achado 6).
+ * Limite conhecido: data com ano ("24/12/2026") é recusada.
  */
 export function temContato(t: string): boolean {
-  return /\S+@\S+\.\S+/u.test(t) || /\d(?:[\s.\-/()]{0,3}\d){7,}/u.test(t);
+  const n = t.normalize("NFKC").replace(/[\u2010-\u2015\u2212]/gu, "-");
+  return /\S+@\S+\.\S+/u.test(n) || /\d(?:[\s.\-/()]{0,3}\d){7,}/u.test(n);
 }

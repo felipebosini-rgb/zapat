@@ -7,8 +7,18 @@
  *  3. contato (telefone, CPF, CNPJ, e-mail), só quando vai guardar;
  *  4. `texto_recusado`: fecho do resumo ("responda sim") e as outras recusas da guarda (R7).
  *
- * `perguntaGuardada: null` quer dizer "só desta vez": nada será guardado, então a pergunta não é
- * conferida e o contato no texto passa.
+ * Preço na resposta (achado 2 da revisão 1): se a pergunta do cliente OU a guardada fala de preço
+ * (`falaDePreco`), o texto também passa pela guarda com "custa " antes de cada número. Assim "30" como
+ * resposta de "Quanto custa o corte infantil?" é recusada, como seria se o dono escrevesse "custa 30".
+ * Limite conhecido: pergunta de preço com número que não é preço nem tem unidade ("Rua das Flores,
+ * 200") é recusada; o dono escreve de outro jeito.
+ *
+ * `perguntaOriginal` é a pergunta do cliente, já decifrada, e é sempre obrigatória: a mensagem que
+ * sai a cita também no "só desta vez". Ela só entra na regra de preço; não passa pelas outras
+ * conferências (o cliente escreveu o que quis).
+ *
+ * `perguntaGuardada: null` quer dizer "só desta vez": nada será guardado, então a pergunta guardada
+ * não é conferida e o contato no texto passa.
  *
  * Não importa `src/db/*`. A secretária do cliente (`src/secretaria/`) não pode importar este arquivo.
  */
@@ -71,6 +81,52 @@ const recusa = (motivo: MotivoDaResposta): { ok: false; motivo: MotivoDaResposta
   motivo,
 });
 
+/**
+ * Palavras que dizem que a pergunta é sobre preço. Sem acento, minúsculas, palavra inteira. "Quanto"
+ * vale também em "Quanto tempo leva?": a guarda separa "30 minutos" de preço (passa).
+ */
+const PALAVRAS_DE_PRECO: ReadonlySet<string> = new Set([
+  "quanto",
+  "preco",
+  "precos",
+  "valor",
+  "valores",
+  "taxa",
+  "taxas",
+  "custa",
+  "custam",
+  "custo",
+  "cobra",
+  "cobram",
+  "cobrado",
+  "cobrada",
+]);
+
+/** A pergunta fala de preço? Acento e maiúscula não contam; a palavra tem de ser inteira. */
+function falaDePreco(pergunta: string): boolean {
+  return pergunta
+    .normalize("NFD")
+    .replace(/\p{M}/gu, "")
+    .toLowerCase()
+    .split(/\P{L}+/u)
+    .some((palavra) => PALAVRAS_DE_PRECO.has(palavra));
+}
+
+/** Número por extenso a partir de "dez" (a primeira palavra; "trinta e cinco" é "trinta"). */
+const NUMERO_POR_EXTENSO =
+  /(?<!\p{L})(dez|onze|doze|treze|catorze|quatorze|quinze|dezesseis|dezessete|dezoito|dezenove|vinte|trinta|quarenta|cinquenta|sessenta|setenta|oitenta|noventa|cem|cento|duzentos|duzentas|trezentos|trezentas|quatrocentos|quatrocentas|quinhentos|quinhentas|seiscentos|seiscentas|setecentos|setecentas|oitocentos|oitocentas|novecentos|novecentas|mil)(?!\p{L})/giu;
+
+/**
+ * O texto com "custa " antes de cada número: algarismos (que não vêm logo depois de algarismo, `/`,
+ * `:`, `.` ou `,`) e a primeira palavra de cada número por extenso. Só serve para a guarda ler o
+ * número como preço.
+ */
+function comCusta(texto: string): string {
+  return texto
+    .replace(/(?<![\p{Nd}/:.,])\p{Nd}+/gu, (n) => `custa ${n}`)
+    .replace(NUMERO_POR_EXTENSO, (n) => `custa ${n}`);
+}
+
 /** Os motivos da guarda de saída com a conversa de orçamentos desligada e ligada. Vazio = passa. */
 function motivosDaGuarda(texto: string): MotivoBarrado[] {
   return [false, true].flatMap((orcamentosLigados) => {
@@ -103,8 +159,11 @@ function conferirConteudo(canonico: string, guardar: boolean): Conferido {
   return { ok: true, valor: canonico };
 }
 
-/** Passo 1 e 2 a 4 do texto da resposta. Espaços das pontas saem antes da leitura. */
-function conferirTexto(bruto: unknown, guardar: boolean): Conferido {
+/**
+ * Passo 1 e 2 a 4 do texto da resposta. Espaços das pontas saem antes da leitura. Com preço na
+ * pergunta, a guarda também lê o texto com "custa " antes de cada número (achado 2).
+ */
+function conferirTexto(bruto: unknown, guardar: boolean, precoNaPergunta: boolean): Conferido {
   if (typeof bruto !== "string" || bruto.trim() === "") {
     return recusa("vazia");
   }
@@ -115,6 +174,9 @@ function conferirTexto(bruto: unknown, guardar: boolean): Conferido {
   const canonico = lerTextoDaResposta(aparado);
   if (canonico === null) {
     return recusa("texto_recusado");
+  }
+  if (precoNaPergunta && motivosDaGuarda(comCusta(canonico)).some((m) => MOTIVOS_DE_PRECO.has(m))) {
+    return recusa("valor");
   }
   return conferirConteudo(canonico, guardar);
 }
@@ -140,11 +202,15 @@ function conferirPergunta(bruto: unknown): Conferido {
 
 export function conferirResposta(e: {
   texto: unknown;
+  perguntaOriginal: string;
   perguntaGuardada: unknown | null;
 }): ConferenciaDaResposta {
   const guardar = e.perguntaGuardada !== null;
+  const precoNaPergunta =
+    falaDePreco(e.perguntaOriginal) ||
+    (typeof e.perguntaGuardada === "string" && falaDePreco(e.perguntaGuardada));
 
-  const texto = conferirTexto(e.texto, guardar);
+  const texto = conferirTexto(e.texto, guardar, precoNaPergunta);
   if (!texto.ok) {
     return { ok: false, campo: "texto", motivo: texto.motivo, frase: FRASES.texto[texto.motivo] };
   }

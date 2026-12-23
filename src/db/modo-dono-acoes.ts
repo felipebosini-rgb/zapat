@@ -2461,7 +2461,7 @@ export function criarModoDonoAcoes({ comEmpresa, cofre }: OpcoesModoDonoAcoes): 
       return { ok: false, motivo: "dado_invalido" };
     }
     const depois = unico.depois;
-    if (!("pergunta" in depois)) {
+    if (!("pergunta" in depois) || !("texto" in depois)) {
       return { ok: false, motivo: "dado_invalido" };
     }
     const cifrador = await cifradorDaEmpresa(vez.empresaId);
@@ -2493,7 +2493,11 @@ export function criarModoDonoAcoes({ comEmpresa, cofre }: OpcoesModoDonoAcoes): 
       return { ok: false, motivo: "dado_invalido" };
     }
     const textoAoCliente = textoParaCliente(pergunta, depois.texto);
-    // O dono só confirma o que leu (R17): o texto que vai ao cliente tem de estar no resumo.
+    // O dono só confirma o que leu (R17): a pergunta e o texto que serão guardados têm de estar no
+    // resumo sempre; com envio, também o texto que vai ao cliente (achado 4 da revisão 1).
+    if (!resumo.includes(depois.pergunta) || !resumo.includes(depois.texto)) {
+      return { ok: false, motivo: "dado_invalido" };
+    }
     if (e.enviar && !resumo.includes(textoAoCliente)) {
       return { ok: false, motivo: "dado_invalido" };
     }
@@ -2685,11 +2689,6 @@ export function criarModoDonoAcoes({ comEmpresa, cofre }: OpcoesModoDonoAcoes): 
     };
   }
 
-  /**
-   * Executa um dos tipos de mudança (3.6, rulings D2 e D10): uma transação só leva a mudança e
-   * o estado final da ação. Se a transação cai, relê a ação: `confirmada` e `falhou` valem como
-   * estão gravados; `executando` vira `interrompida` (nada gravado).
-   */
   /** Resultado de execução interrompida (a ação diz "confira no painel"). */
   function resultadoInterrompido(): ResultadoExecucao {
     return {
@@ -2947,6 +2946,11 @@ export function criarModoDonoAcoes({ comEmpresa, cofre }: OpcoesModoDonoAcoes): 
     };
   }
 
+  /**
+   * Executa um dos tipos de mudança (3.6, rulings D2 e D10): uma transação só leva a mudança e
+   * o estado final da ação. Se a transação cai, relê a ação: `confirmada` e `falhou` valem como
+   * estão gravados; `executando` vira `interrompida` (nada gravado).
+   */
   async function executarMudanca(
     ctx: ContextoDono,
     acaoId: string,

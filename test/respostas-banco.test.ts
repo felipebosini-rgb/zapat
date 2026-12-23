@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import type pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { ATOR_LINK_PUBLICO, ATOR_SECRETARIA } from "../src/dominio/atores.ts";
+import { ATOR_LINK_PUBLICO, ATOR_PAGAMENTO, ATOR_SECRETARIA } from "../src/dominio/atores.ts";
 import type { EmpresaId } from "../src/dominio/empresa-id.ts";
 import { formatarRespostas, tamanhoDasRespostas } from "../src/dominio/respostas.ts";
 import {
@@ -148,6 +148,7 @@ describe("RS-B2 atores: resposta só de pessoa, e quem cria é o ator", () => {
   it.each([
     ["ator de link (...001)", ATOR_LINK_PUBLICO as string, "42501"],
     ["ator de secretária (...002)", ATOR_SECRETARIA as string, "42501"],
+    ["ator de pagamento (...004)", ATOR_PAGAMENTO as string, "42501"],
     ["sem ator", null, "42501"],
   ])("criar resposta com %s é recusado", async (_rotulo, ator, codigo) => {
     const w = await mundoDono(a);
@@ -192,7 +193,7 @@ describe("RS-B2 atores: resposta só de pessoa, e quem cria é o ator", () => {
     const w = await mundoDono(a);
     const conversa = await conversaNa(w.empresa, 3);
     const pergunta = await semearPergunta(a, conversa, "Aceita pix?");
-    for (const ator of [ATOR_LINK_PUBLICO, ATOR_SECRETARIA] as const) {
+    for (const ator of [ATOR_LINK_PUBLICO, ATOR_SECRETARIA, ATOR_PAGAMENTO] as const) {
       const erro = await erroDe(
         comoApp(w.empresa, ator, (c) =>
           c.query(

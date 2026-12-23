@@ -47,8 +47,10 @@ GRANT UPDATE (pergunta, texto, ativa, alterada_por, alterada_em) ON public.respo
 
 CREATE TRIGGER respostas_guardadas_0_exigir_ator BEFORE INSERT OR UPDATE OR DELETE ON public.respostas_guardadas
   FOR EACH ROW EXECUTE FUNCTION app.exigir_ator();
+-- Recusa os atores 001 (link), 002 (secretaria) e 004 (pagamento): so pessoa grava (achado 1 da
+-- revisao 1). O 003 (avisos) o banco nao conhece (D21), por isso nao entra aqui.
 CREATE TRIGGER respostas_guardadas_1_ator_pessoa BEFORE INSERT OR UPDATE ON public.respostas_guardadas
-  FOR EACH ROW EXECUTE FUNCTION app.modo_dono_ator_pessoa();
+  FOR EACH ROW EXECUTE FUNCTION app.recusa_link_secretaria_pagamento();
 
 -- A funcao do gatilho: quem grava e o ator (criada_por no INSERT, alterada_por no UPDATE), a hora
 -- vem do relogio do banco (milissegundos, como a D18) e a identidade nao muda.
@@ -106,6 +108,9 @@ GRANT EXECUTE ON FUNCTION app.tamanho_das_respostas() TO zapat_app;
 
 -- O teto (4.000 letras). AFTER: a soma ja enxerga a linha nova, entao a conta mora numa funcao so.
 -- Gatilho so quando a resposta fica ativa (desativar nunca estoura).
+-- Quem grava tem de segurar a trava 7306 (mudancas:<empresa>) antes do INSERT ou do UPDATE. Sem ela,
+-- duas transacoes nao se enxergam e as duas passam do teto juntas (sonda S3 da revisao 1: 4.826 letras).
+-- Todos os caminhos do app tomam a 7306 (src/db/respostas.ts e modo-dono-acoes.ts).
 CREATE FUNCTION app.respostas_guardadas_teto() RETURNS trigger
   LANGUAGE plpgsql SECURITY INVOKER
   SET search_path = pg_catalog
@@ -195,7 +200,8 @@ CREATE TRIGGER perguntas_ao_dono_0_exigir_ator BEFORE INSERT OR UPDATE OR DELETE
   FOR EACH ROW EXECUTE FUNCTION app.exigir_ator();
 
 -- Quem cria e a secretaria (ator de sistema '...002'); quem decide e uma pessoa (qualquer ator que
--- nao seja de sistema). A identidade nao muda; estado so sai de 'esperando' e nunca volta.
+-- nao seja de sistema: 001, 002 e 004 recusados). A identidade nao muda; estado so sai de
+-- 'esperando' e nunca volta.
 CREATE FUNCTION app.perguntas_ao_dono_valida() RETURNS trigger
   LANGUAGE plpgsql SECURITY INVOKER
   SET search_path = pg_catalog
@@ -221,8 +227,10 @@ BEGIN
     RETURN NEW;
   END IF;
 
+  -- 001 (link), 002 (secretaria) e 004 (pagamento) nao decidem; 003 (avisos) o banco nao conhece (D21).
   IF v_ator IN ('00000000-0000-4000-8000-000000000001'::uuid,
-                '00000000-0000-4000-8000-000000000002'::uuid) THEN
+                '00000000-0000-4000-8000-000000000002'::uuid,
+                '00000000-0000-4000-8000-000000000004'::uuid) THEN
     RAISE EXCEPTION 'pergunta_decidida_por_ator_de_sistema' USING ERRCODE = '42501';
   END IF;
   IF OLD.estado <> 'esperando' OR NEW.estado = 'esperando' THEN

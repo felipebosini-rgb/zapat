@@ -10,8 +10,11 @@ import { conferirResposta } from "../src/modo-dono/conferir-resposta.ts";
 
 const PERGUNTA = "Tem estacionamento?";
 
-const conferir = (texto: unknown, perguntaGuardada: unknown | null = PERGUNTA) =>
-  conferirResposta({ texto, perguntaGuardada });
+const conferir = (
+  texto: unknown,
+  perguntaGuardada: unknown | null = PERGUNTA,
+  perguntaOriginal = PERGUNTA,
+) => conferirResposta({ texto, perguntaOriginal, perguntaGuardada });
 
 const FRASE_VALOR_TEXTO =
   "Isso tem um número ou uma palavra que parece preço. Preço fica na tabela de serviços, porque escrito em dois lugares ele fica velho em um deles. Escreva a resposta sem ele.";
@@ -233,6 +236,95 @@ describe("RC-9 ordem das conferências", () => {
       ok: false,
       campo: "texto",
       motivo: "valor",
+    });
+  });
+});
+
+describe("RC-11 preço na resposta: a pergunta e a resposta são conferidas juntas (achado 2)", () => {
+  // Original (pergunta do cliente), guardada (a que o dono vai guardar) e resposta do dono.
+  it.each([
+    ["Quanto custa o corte infantil?", PERGUNTA, "30"],
+    ["Quanto custa o corte infantil?", PERGUNTA, "Trinta"],
+    ["Quanto custa o corte infantil?", PERGUNTA, "trinta e cinco"],
+    ["Quanto custa o corte infantil?", PERGUNTA, "É 30"],
+    ["Quanto custa o corte infantil?", PERGUNTA, "Uns 40"],
+    ["Quanto custa o corte infantil?", PERGUNTA, "Sim, 50"],
+    ["Quanto custa a barba?", PERGUNTA, "45 no cartão, 40 no dinheiro"],
+    ["Tem taxa de deslocamento?", PERGUNTA, "Sim, 50"],
+    ["Tem taxa de deslocamento?", PERGUNTA, "Sim, trinta"],
+    ["Vocês fazem barba?", "Quanto custa a barba?", "40"],
+    ["Qual o preço?", PERGUNTA, "40"],
+  ])("original %j, guardada %j: resposta %j é valor no texto", (original, guardada, texto) => {
+    expect(conferir(texto, guardada, original)).toEqual({
+      ok: false,
+      campo: "texto",
+      motivo: "valor",
+      frase: FRASE_VALOR_TEXTO,
+    });
+  });
+
+  it("'só desta vez' (guardada null) também confere: a original basta", () => {
+    expect(conferir("30", null, "Quanto custa o corte?")).toEqual({
+      ok: false,
+      campo: "texto",
+      motivo: "valor",
+      frase: FRASE_VALOR_TEXTO,
+    });
+  });
+
+  it.each([
+    ["Quanto tempo leva?", PERGUNTA, "30 minutos"],
+    ["Quanto tempo leva?", PERGUNTA, "Uns 30 minutos"],
+    ["Quanto tempo leva?", PERGUNTA, "2 horas"],
+    ["Quanto custa o corte?", PERGUNTA, "Depende do cabelo, me mande uma foto."],
+    ["Quanto custa o corte?", PERGUNTA, "A partir de 3 anos é o mesmo do adulto."],
+    ["Qual o valor?", PERGUNTA, "Parcelamos em até 3 vezes."],
+    ["Quantas vagas tem?", "Que horas abre?", "30"],
+    ["Quantas vagas tem?", "Que horas abre?", "8"],
+    // Palavra inteira: "quantos" não é "quanto".
+    ["Quantos anos tem o salão?", PERGUNTA, "30"],
+  ])("original %j, guardada %j: resposta %j passa", (original, guardada, texto) => {
+    expect(conferir(texto, guardada, original)).toEqual({
+      ok: true,
+      texto,
+      perguntaGuardada: guardada,
+    });
+  });
+
+  it("a pergunta original não passa pelas outras conferências (o cliente escreveu o que quis)", () => {
+    expect(conferir("Sim", PERGUNTA, "Me liga no (11) 99999-1234, quanto custa?")).toEqual({
+      ok: true,
+      texto: "Sim",
+      perguntaGuardada: PERGUNTA,
+    });
+  });
+});
+
+describe("RC-12 a guarda roda com orçamentos desligados e ligados; fecho na pergunta (achado 3h)", () => {
+  it("valor que só a rodada com orçamentos ligados barra: recusado", () => {
+    expect(conferir("A visita fica quatrocentos.")).toEqual({
+      ok: false,
+      campo: "texto",
+      motivo: "valor",
+      frase: FRASE_VALOR_TEXTO,
+    });
+  });
+
+  it("valor que só a rodada com orçamentos desligados barra: recusado", () => {
+    expect(conferir("Fica a 200 metros do metrô.")).toEqual({
+      ok: false,
+      campo: "texto",
+      motivo: "valor",
+      frase: FRASE_VALOR_TEXTO,
+    });
+  });
+
+  it("fecho do resumo na PERGUNTA guardada: texto_recusado no campo pergunta", () => {
+    expect(conferir("Sim", "Responda sim?")).toEqual({
+      ok: false,
+      campo: "pergunta",
+      motivo: "texto_recusado",
+      frase: FRASE_RECUSADO,
     });
   });
 });

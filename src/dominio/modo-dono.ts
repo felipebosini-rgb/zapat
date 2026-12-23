@@ -133,7 +133,7 @@ export const TIPOS_REFERENCIA = [
 ] as const;
 export type TipoReferencia = (typeof TIPOS_REFERENCIA)[number];
 
-/** A letra de cada tipo: P, S, A, B, O e C. */
+/** A letra de cada tipo: P, S, A, B, O, C, Q (pergunta ao dono) e R (resposta guardada). */
 export const LETRA_DA_REFERENCIA: Readonly<Record<TipoReferencia, string>> = {
   profissional: "P",
   servico: "S",

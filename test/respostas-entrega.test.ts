@@ -7,7 +7,7 @@ import {
   type ModoDaResposta,
   type Respostas,
 } from "../src/db/respostas.ts";
-import { ATOR_LINK_PUBLICO, ATOR_SECRETARIA } from "../src/dominio/atores.ts";
+import { ATOR_LINK_PUBLICO, ATOR_PAGAMENTO, ATOR_SECRETARIA } from "../src/dominio/atores.ts";
 import type { ContaId } from "../src/dominio/conta-id.ts";
 import type { EmpresaId } from "../src/dominio/empresa-id.ts";
 import { tamanhoDasRespostas } from "../src/dominio/respostas.ts";
@@ -507,11 +507,11 @@ describe("RE-13 empresa B não vê nem muda nada da empresa A (R2)", () => {
 });
 
 describe("RE-14 ator de sistema como conta", () => {
-  it("ator_invalido nas três operações do painel, para a secretária e o link", async () => {
+  it("ator_invalido nas três operações do painel, para a secretária, o link e o pagamento", async () => {
     const w = await mundoDono(a);
     const c = await conversa(w.empresa, telefoneReal(1));
     const p = await semearPergunta(a, { empresa: w.empresa, id: c }, "Tem estacionamento?");
-    for (const conta of [ATOR_SECRETARIA, ATOR_LINK_PUBLICO]) {
+    for (const conta of [ATOR_SECRETARIA, ATOR_LINK_PUBLICO, ATOR_PAGAMENTO]) {
       await expect(R().responderPeloPainel(pedido(w.empresa, conta, p))).rejects.toMatchObject({
         codigo: "ator_invalido",
       });

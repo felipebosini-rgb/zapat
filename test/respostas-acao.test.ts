@@ -126,6 +126,14 @@ function entrada(
   };
 }
 
+/**
+ * Um resumo que mostra o que será guardado (R17): a pergunta guardada e o texto, além da pergunta
+ * original e do texto ao cliente. Os preparos precisam dele (achado 4 da revisão 1).
+ */
+function resumoQueMostra(original: string, guardada: string, texto: string): string {
+  return `Um cliente perguntou: "${original}". Vou guardar "${guardada}": ${texto}. Vou responder: "${textoParaCliente(original, texto)}". Quer que eu responda assim sempre?`;
+}
+
 async function preparar(m: Mundo, e: EntradaGuardarResposta): Promise<Preparo> {
   return preparoOk(await m.c.m.acoes.prepararGuardarResposta(m.ctx, e));
 }
@@ -1070,15 +1078,15 @@ describe("RA-9 desfazer e a varredura LGPD", () => {
     const original = `Vocês têm ${palavra} no quintal?`;
     const conversa = await inserirConversaDireta(a, m.c.empresa, { telefone: telefoneReal(31) });
     const pergunta = await semearPergunta(a, { empresa: m.c.empresa, id: conversa }, original);
-    const p = await preparar(
-      m,
-      entrada(
+    const p = await preparar(m, {
+      ...entrada(
         original,
         pergunta,
         [criar(randomUUID(), PERGUNTA_GUARDADA, TEXTO_RESPOSTA)],
         TEXTO_RESPOSTA,
       ),
-    );
+      resumo: resumoQueMostra(original, PERGUNTA_GUARDADA, TEXTO_RESPOSTA),
+    });
     expect(await executar(m, p.acaoId)).toMatchObject({ ok: true, estado: "confirmada" });
 
     const achados = await comoDonoAtor(a.dono, m.c.empresa, ATOR_SECRETARIA, async (q) => {
@@ -1168,15 +1176,15 @@ describe("RA-11 a mensagem cita a pergunta original, não a guardada", () => {
     const original = "Vocês têm Jabuticabeira no quintal?";
     const conversa = await inserirConversaDireta(a, m.c.empresa, { telefone: telefoneReal(41) });
     const pergunta = await semearPergunta(a, { empresa: m.c.empresa, id: conversa }, original);
-    const p = await preparar(
-      m,
-      entrada(
+    const p = await preparar(m, {
+      ...entrada(
         original,
         pergunta,
         [criar(randomUUID(), "Tem quintal?", "Temos quintal.")],
         "Temos quintal.",
       ),
-    );
+      resumo: resumoQueMostra(original, "Tem quintal?", "Temos quintal."),
+    });
     expect(await executar(m, p.acaoId)).toMatchObject({ ok: true, estado: "confirmada" });
     expect(await enviadasAoCliente(conversa, m.c.empresa)).toEqual([
       textoParaCliente(original, "Temos quintal."),
@@ -1248,13 +1256,56 @@ describe("RA-12 entrada do preparo: as recusas de forma", () => {
       TEXTO_RESPOSTA,
       false,
     );
-    const p = await preparar(m, { ...e, resumo: "Guardar a resposta, sem enviar agora." });
+    const p = await preparar(m, {
+      ...e,
+      resumo: `Guardar a resposta, sem enviar agora: "${PERGUNTA_GUARDADA}": ${TEXTO_RESPOSTA}.`,
+    });
     expect(await executar(m, p.acaoId)).toMatchObject({
       ok: true,
       estado: "confirmada",
       texto: TEXTO_NAO_ENTREGUE,
     });
     expect(await enviadasAoCliente(c.conversa, m.c.empresa)).toHaveLength(0);
+  });
+});
+
+describe("RA-12b o resumo mostra a pergunta guardada e o texto, sempre (achado 4 da revisão 1)", () => {
+  const ORIGINAL = "Vocês têm Jabuticabeira?";
+  const GUARDADA = "Tem estacionamento?";
+  const TEXTO = "Temos quintal.";
+
+  it.each([
+    [
+      "com envio, sem a pergunta guardada",
+      true,
+      `Um cliente perguntou: "${ORIGINAL}". Vou responder: "${textoParaCliente(ORIGINAL, TEXTO)}".`,
+    ],
+    [
+      "sem envio, sem a pergunta guardada",
+      false,
+      `Guardar a resposta, sem enviar agora. Texto: "${TEXTO}".`,
+    ],
+    ["sem envio, sem o texto guardado", false, `Guardar "${GUARDADA}", sem enviar agora.`],
+  ])("%s: dado_invalido e nada na fila", async (_nome, enviar, resumo) => {
+    const m = await mundo();
+    const c = await clienteComPergunta(m, 48, ORIGINAL);
+    const e = entrada(ORIGINAL, c.pergunta, [criar(randomUUID(), GUARDADA, TEXTO)], TEXTO, enviar);
+    expect(await m.c.m.acoes.prepararGuardarResposta(m.ctx, { ...e, resumo })).toEqual({
+      ok: false,
+      motivo: "dado_invalido",
+    });
+    expect(await contar(m, "acoes_dono")).toBe(0);
+  });
+
+  it("o resumo com a pergunta guardada e o texto passa, sem envio", async () => {
+    const m = await mundo();
+    const c = await clienteComPergunta(m, 49, ORIGINAL);
+    const e = entrada(ORIGINAL, c.pergunta, [criar(randomUUID(), GUARDADA, TEXTO)], TEXTO, false);
+    const r = await m.c.m.acoes.prepararGuardarResposta(m.ctx, {
+      ...e,
+      resumo: `Guardar "${GUARDADA}": ${TEXTO}. Sem enviar agora.`,
+    });
+    expect(r).toMatchObject({ ok: true });
   });
 });
 
@@ -1341,3 +1392,91 @@ describe("RA-13 forma errada nos dados guardados: a ação não passa do 'sim'",
     expect(await enviadasAoCliente(c.conversa, m.c.empresa)).toEqual([quatroMil]);
   });
 });
+
+describe("RA-8b queda com a resposta gravada: 'feito' só com a leitura da pergunta; recusa gravada não vira 'interrompida' (achado 3g)", () => {
+  it("queda depois do COMMIT e a pergunta não se lê de volta: interrompida, nunca 'feito'", async () => {
+    const m = await mundo();
+    const c = await clienteComPergunta(m, 41);
+    const p = await preparar(
+      m,
+      entrada(
+        PERGUNTA_ORIGINAL,
+        c.pergunta,
+        [criar(randomUUID(), PERGUNTA_GUARDADA, TEXTO_RESPOSTA)],
+        TEXTO_RESPOSTA,
+      ),
+    );
+    const quebrado = criarModoDonoAcoes({
+      comEmpresa: quedaDepoisDoCommit("confirmada", true),
+      cofre: obterCofre(),
+    });
+    const r = await quebrado.executarAcao(m.ctx, p.acaoId);
+    expect(r).toMatchObject({ ok: true, estado: "interrompida", texto: TEXTO_ACAO_INTERROMPIDA });
+  });
+
+  it("recusa gravada (janela fechada, só desta vez) e depois queda: o motivo gravado, não 'interrompida'", async () => {
+    const m = await mundo();
+    const c = await clienteComPergunta(m, 42);
+    await fecharJanela(m, c.conversa);
+    const p = await preparar(
+      m,
+      entrada(
+        PERGUNTA_ORIGINAL,
+        c.pergunta,
+        [criar(randomUUID(), PERGUNTA_GUARDADA, TEXTO_RESPOSTA)],
+        TEXTO_RESPOSTA,
+      ),
+    );
+    const quebrado = criarModoDonoAcoes({
+      comEmpresa: quedaDepoisDoCommit("falhou"),
+      cofre: obterCofre(),
+    });
+    const r = await quebrado.executarAcao(m.ctx, p.acaoId, "so_desta_vez");
+    expect(r).toMatchObject({ ok: true, estado: "falhou", resultado: "janela_fechada" });
+    expect(await acaoDe(m, p.acaoId)).toMatchObject({
+      estado: "falhou",
+      resultado: "janela_fechada",
+    });
+    expect(await contar(m, "mudancas_config")).toBe(0);
+  });
+});
+
+/**
+ * Queda logo depois do COMMIT da transação com o `estado` dado na ação (parâmetro 5 do UPDATE de
+ * `gravarEstadoFinal`). Com `lerPerguntaQuebrada`, a leitura da pergunta também falha depois da queda.
+ */
+function quedaDepoisDoCommit(
+  estado: "confirmada" | "falhou",
+  lerPerguntaQuebrada = false,
+): ComEmpresa {
+  let caiu = false;
+  return async <T>(
+    empresaId: EmpresaId,
+    fn: (tx: Transacao) => Promise<T>,
+    opcoes?: OpcoesComEmpresa,
+  ): Promise<T> => {
+    let viu = false;
+    const espiar = (tx: Transacao): Transacao =>
+      ({
+        query: <L extends Linha = Linha>(texto: string, valores?: readonly unknown[]) => {
+          if (caiu && lerPerguntaQuebrada && texto.includes("public.perguntas_ao_dono")) {
+            return Promise.reject(new Error("leitura da pergunta quebrada"));
+          }
+          if (
+            opcoes?.atorId !== undefined &&
+            texto.includes("UPDATE public.acoes_dono SET estado = $5") &&
+            valores?.[4] === estado
+          ) {
+            viu = true;
+          }
+          return tx.query<L>(texto, valores);
+        },
+      }) as unknown as Transacao;
+    const r = await a.comEmpresa(empresaId, (tx) => fn(espiar(tx)), opcoes);
+    if (viu) {
+      caiu = true;
+      throw new Error("queda depois do COMMIT");
+    }
+    return r;
+  };
+}

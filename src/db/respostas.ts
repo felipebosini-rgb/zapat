@@ -21,7 +21,7 @@
 // negócio).
 
 import { randomUUID } from "node:crypto";
-import { ATOR_LINK_PUBLICO, ATOR_SECRETARIA } from "../dominio/atores.ts";
+import { ATOR_LINK_PUBLICO, ATOR_PAGAMENTO, ATOR_SECRETARIA } from "../dominio/atores.ts";
 import { type ContaId, parseContaId } from "../dominio/conta-id.ts";
 import type { EmpresaId } from "../dominio/empresa-id.ts";
 import { type ItemMudanca, lerItens, tipoAceitaItens } from "../dominio/mudancas.ts";
@@ -179,7 +179,10 @@ export interface OpcoesRespostas {
 // Apoio
 // ---------------------------------------------------------------------------------------------
 
-/** A conta da sessão é uma pessoa? Os atores de sistema nunca decidem nem configuram. */
+/**
+ * A conta da sessão é uma pessoa? Os atores de sistema nunca decidem nem configuram: link (001),
+ * secretária (002) e pagamento (004). O avisos (003) não entra aqui: o banco não o conhece (D21).
+ */
 function exigirPessoa(conta: unknown): ContaId {
   let id: ContaId;
   try {
@@ -187,7 +190,7 @@ function exigirPessoa(conta: unknown): ContaId {
   } catch {
     throw new ErroRespostas("ator_invalido");
   }
-  if (id === ATOR_SECRETARIA || id === ATOR_LINK_PUBLICO) {
+  if (id === ATOR_SECRETARIA || id === ATOR_LINK_PUBLICO || id === ATOR_PAGAMENTO) {
     throw new ErroRespostas("ator_invalido");
   }
   return id;

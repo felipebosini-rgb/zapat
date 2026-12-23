@@ -161,6 +161,25 @@ describe("RS-D7 temContato: e-mail e 8 ou mais algarismos com separadores", () =
   });
 });
 
+describe("RS-D7b temContato com traço que não é o hífen comum e algarismo de largura total (achado 6)", () => {
+  it.each([
+    "(11) 98765\u20114321", // hífen que não quebra (U+2011)
+    "(11) 98765\u20134321", // travessão (U+2013)
+    "(11) 98765\u22124321", // sinal de menos (U+2212)
+    "\uff0811\uff09 98765\uff0d4321", // parênteses e hífen de largura total
+    "(11) \uff19\uff18\uff17\uff16\uff15-4321", // algarismos de largura total
+  ])("recusa como contato: %j", (texto) => {
+    expect(temContato(texto)).toBe(true);
+  });
+
+  it.each(["Temos \uff11\uff10 vagas.", "Rua das Flores, 200", "das 8h \u2013 18h"])(
+    "continua deixando passar: %j",
+    (texto) => {
+      expect(temContato(texto)).toBe(false);
+    },
+  );
+});
+
 describe("RS-D8 textoTemValor (movida de modo-dono/mudancas-conversa.ts, sem mudança)", () => {
   it.each([
     ["Custa R$ 30", true],
