@@ -605,8 +605,8 @@ describe("M3. marcação feliz com cliente novo", () => {
     const dia = diaDeHoje(3);
     const token = tokenNovo();
     const r = await marcarLink(m, dia, "10:00", { token, telefone: "(11) 91000-0001", nome: NOME });
-    expect(r).toEqual({ ok: true, token, repetido: false });
-    expect(Object.keys(r).sort()).toEqual(["ok", "repetido", "token"]);
+    expect(r).toEqual({ ok: true, token, repetido: false, pagamento: null });
+    expect(Object.keys(r).sort()).toEqual(["ok", "pagamento", "repetido", "token"]);
 
     const clientes = await clientesDe(a, m.empresa);
     expect(clientes).toHaveLength(1);
@@ -677,7 +677,7 @@ describe("M4. telefone que já é de um cliente cadastrado", () => {
       nome: "Nome Digitado",
     });
     expect(novo.ok).toBe(true);
-    expect(Object.keys(novo).sort()).toEqual(["ok", "repetido", "token"]);
+    expect(Object.keys(novo).sort()).toEqual(["ok", "pagamento", "repetido", "token"]);
     expect(novo).toMatchObject({ ok: true, repetido: false });
 
     const clientes = await clientesDe(a, m.empresa);
@@ -995,6 +995,11 @@ describe("M8. gestaoPorToken", () => {
       dia: longe,
       rotulo: "10:00",
       limite: `${maisDias(longe, -2)} 10:00`,
+      reservaAte: null,
+      checkoutUrl: null,
+      pago: false,
+      devolucao: null,
+      devolucaoMotivo: null,
     });
     expect((await link.gestaoPorToken(m.empresa, ativo, true))?.precoCentavos).toBe(5000);
 
@@ -1058,6 +1063,11 @@ describe("M8. gestaoPorToken", () => {
         "rotulo",
         "servicoId",
         "servicoNome",
+        "checkoutUrl",
+        "devolucao",
+        "devolucaoMotivo",
+        "pago",
+        "reservaAte",
       ].sort(),
     );
     const texto = JSON.stringify(lido);
@@ -1345,11 +1355,11 @@ describe("M11. o mesmo token duas vezes (duplo clique)", () => {
     const dia = diaDeHoje(3);
     const token = tokenNovo();
     const primeira = await marcarLink(m, dia, "10:00", { token });
-    expect(primeira).toEqual({ ok: true, token, repetido: false });
+    expect(primeira).toEqual({ ok: true, token, repetido: false, pagamento: null });
     const segunda = await marcarLink(m, dia, "10:00", { token });
-    expect(segunda).toEqual({ ok: true, token, repetido: true });
+    expect(segunda).toEqual({ ok: true, token, repetido: true, pagamento: null });
     const terceira = await marcarLink(m, dia, "15:00", { token, telefone: fone(7), nome: "Outro" });
-    expect(terceira).toEqual({ ok: true, token, repetido: true });
+    expect(terceira).toEqual({ ok: true, token, repetido: true, pagamento: null });
     expect(await agendamentosDe(a, m.empresa)).toHaveLength(1);
     expect(await gestoesDe(a, m.empresa)).toHaveLength(1);
     expect(await clientesDe(a, m.empresa)).toHaveLength(1);

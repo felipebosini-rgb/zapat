@@ -448,6 +448,12 @@ const PRECO_NAO_INFORMADO = "o estabelecimento informa";
 const ORIENTACAO_DONO =
   "Diga ao cliente que o responsável vai continuar o atendimento por aqui, em breve.";
 
+const MENSAGEM_EXIGE_PAGAMENTO =
+  "Este serviço é pago ao reservar e ainda não dá para marcar por aqui: use chamar_dono.";
+
+const MENSAGEM_PAGO_FALE_COM_A_EMPRESA =
+  "Este atendimento já foi pago: não cancele. Use chamar_dono para o responsável combinar o cancelamento com o cliente.";
+
 function lerInicio(texto: string): Date | null {
   const d = new Date(texto);
   return ehMinutoInteiro(d) ? d : null;
@@ -655,6 +661,10 @@ async function executar(
           );
         case "fora_do_prazo":
           return recusa("fora_do_prazo", "Já passou do prazo para alterar: chame o responsável.");
+        case "exige_pagamento":
+          return recusa("exige_pagamento", MENSAGEM_EXIGE_PAGAMENTO);
+        case "pago_fale_com_a_empresa":
+          return recusa("pago_fale_com_a_empresa", MENSAGEM_PAGO_FALE_COM_A_EMPRESA);
       }
       return recusa("erro_interno");
     }
@@ -1082,9 +1092,11 @@ async function exigeAceiteNaConfirmacao(
 
 async function recusaDaProposta(
   amb: AmbienteFerramentas,
-  motivo: "indisponivel" | "limite_agendamentos" | "dado_invalido",
+  motivo: "indisponivel" | "limite_agendamentos" | "dado_invalido" | "exige_pagamento",
 ): Promise<ResultadoFerramenta> {
   switch (motivo) {
+    case "exige_pagamento":
+      return recusa("exige_pagamento", MENSAGEM_EXIGE_PAGAMENTO);
     case "indisponivel":
       return recusa(
         "horario_indisponivel",
@@ -1109,7 +1121,12 @@ async function respostaDeProposta(
     | { readonly ok: true; readonly propostaId: string; readonly resumo: string }
     | {
         readonly ok: false;
-        readonly motivo: "indisponivel" | "dado_invalido" | "nao_encontrado" | "fora_do_prazo";
+        readonly motivo:
+          | "indisponivel"
+          | "dado_invalido"
+          | "nao_encontrado"
+          | "fora_do_prazo"
+          | "pago_fale_com_a_empresa";
       },
 ): Promise<ResultadoFerramenta> {
   if (r.ok) {
@@ -1131,6 +1148,8 @@ async function respostaDeProposta(
       return recusa("agendamento_nao_encontrado", "Use um id de meus_agendamentos.");
     case "fora_do_prazo":
       return recusa("fora_do_prazo", "Já passou do prazo para alterar: chame o responsável.");
+    case "pago_fale_com_a_empresa":
+      return recusa("pago_fale_com_a_empresa", MENSAGEM_PAGO_FALE_COM_A_EMPRESA);
     case "dado_invalido":
       return recusa("dado_invalido");
   }

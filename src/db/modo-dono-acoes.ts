@@ -64,6 +64,7 @@ import { ErroCifra } from "../seguranca/cifra.ts";
 import {
   cancelar,
   criarBloqueio,
+  lerAgendamento,
   listarProfissionais,
   marcar,
   remarcar,
@@ -119,6 +120,7 @@ export type MotivoRecusaDono =
   | "alvo_nao_encontrado"
   | "alvo_ja_decidido"
   | "alvo_ja_comecou"
+  | "aguardando_pagamento"
   | "bloqueio_duracao"
   | "horario_indisponivel"
   | "profissional_inativo"
@@ -149,6 +151,8 @@ export interface ItemDeAgenda {
   readonly origem: "painel" | "link" | "secretaria" | null;
   /** Só bloqueio: o título do compromisso. */
   readonly titulo: string | null;
+  /** Só atendimento proposto (reserva ainda sem pagamento). Ausente nos demais. */
+  readonly aguardandoPagamento?: true;
 }
 
 export type ResultadoVerAgenda =
@@ -1046,7 +1050,8 @@ export function criarModoDonoAcoes({ comEmpresa, cofre }: OpcoesModoDonoAcoes): 
         }
         const ag = await tx.query<LinhaAtendimento>(
           `${SELECT_ATENDIMENTO}
-            WHERE a.empresa_id = $2 AND a.periodo && ${janela} AND a.status = 'confirmado'
+            WHERE a.empresa_id = $2 AND a.periodo && ${janela}
+              AND a.status IN ('proposto', 'confirmado')
               AND ($3::uuid IS NULL OR a.profissional_id = $3::uuid)
             ORDER BY lower(a.periodo), a.id LIMIT $4`,
           [dia, ctx.empresaId, profissionalId, limite + 1],
@@ -1060,7 +1065,8 @@ export function criarModoDonoAcoes({ comEmpresa, cofre }: OpcoesModoDonoAcoes): 
         );
         const contagem = await tx.query<{ a: number; b: number }>(
           `SELECT (SELECT count(*)::int FROM public.agendamentos a
-                    WHERE a.empresa_id = $2 AND a.periodo && ${janela} AND a.status = 'confirmado'
+                    WHERE a.empresa_id = $2 AND a.periodo && ${janela}
+                      AND a.status IN ('proposto', 'confirmado')
                       AND ($3::uuid IS NULL OR a.profissional_id = $3::uuid)) AS a,
                   (SELECT count(*)::int FROM public.bloqueios b
                     WHERE b.empresa_id = $2 AND b.periodo && ${janela}
@@ -1114,6 +1120,7 @@ export function criarModoDonoAcoes({ comEmpresa, cofre }: OpcoesModoDonoAcoes): 
           cliente: t.x.cliente,
           origem: t.x.l.origem,
           titulo: null,
+          ...(t.x.l.status === "proposto" ? { aguardandoPagamento: true as const } : {}),
         };
       }
       const b = t.bloqueio as LinhaBloqueio;
@@ -1808,6 +1815,7 @@ export function criarModoDonoAcoes({ comEmpresa, cofre }: OpcoesModoDonoAcoes): 
         | "alvo_nao_encontrado"
         | "alvo_ja_decidido"
         | "alvo_ja_comecou"
+        | "aguardando_pagamento"
       >
   > {
     const r = await resolverCodigo(ctx, codigo, "agendamento");
@@ -1817,6 +1825,11 @@ export function criarModoDonoAcoes({ comEmpresa, cofre }: OpcoesModoDonoAcoes): 
     const a = await lerAtendimento(ctx, r.alvoId);
     if (a === null) {
       return { ok: false, motivo: "alvo_nao_encontrado" };
+    }
+    // Reserva que espera o pagamento: não está decidida, só ainda não foi paga. Ela se libera sozinha
+    // (ou o painel cancela já), e a mensagem diz isso, em vez de "já foi decidido".
+    if (a.l.status === "proposto") {
+      return { ok: false, motivo: "aguardando_pagamento" };
     }
     if (a.l.status !== "confirmado") {
       return { ok: false, motivo: "alvo_ja_decidido" };
@@ -2184,6 +2197,12 @@ export function criarModoDonoAcoes({ comEmpresa, cofre }: OpcoesModoDonoAcoes): 
     entregue: false,
   });
 
+  /** A reserva ainda espera o pagamento (o "sim" chegou antes do pagamento, ou a reserva é nova). */
+  async function aindaProposto(empresa: EmpresaId, agendamentoId: string): Promise<boolean> {
+    const linha = await lerAgendamento(empresa, agendamentoId);
+    return linha?.status === "proposto";
+  }
+
   /** Chama a função do painel com a CONTA da conversa como ator. O canal `modo_dono` vai na auditoria. */
   async function chamarPainel(ctx: ContextoDono, d: DadosDaAcao): Promise<Efeito> {
     const empresa = ctx.empresaId;
@@ -2253,6 +2272,9 @@ export function criarModoDonoAcoes({ comEmpresa, cofre }: OpcoesModoDonoAcoes): 
         if (r.ok) {
           return { resultado: "ok", alvoId: r.id, entregue: true };
         }
+        if (r.motivo === "ja_alterado" && (await aindaProposto(empresa, d.agendamentoId))) {
+          return falha("aguardando_pagamento");
+        }
         return falha(
           r.motivo === "dados_invalidos"
             ? "dado_invalido"
@@ -2263,9 +2285,13 @@ export function criarModoDonoAcoes({ comEmpresa, cofre }: OpcoesModoDonoAcoes): 
       }
       case "cancelar": {
         const r = await cancelar(empresa, conta, d.agendamentoId, d.motivo);
-        return r === "ok"
-          ? { resultado: "ok", alvoId: d.agendamentoId, entregue: true }
-          : falha(r === "dados_invalidos" ? "dado_invalido" : r);
+        if (r === "ok") {
+          return { resultado: "ok", alvoId: d.agendamentoId, entregue: true };
+        }
+        if (r === "ja_alterado" && (await aindaProposto(empresa, d.agendamentoId))) {
+          return falha("aguardando_pagamento");
+        }
+        return falha(r === "dados_invalidos" ? "dado_invalido" : r);
       }
       case "aprovar_orcamento": {
         const r = await orcamentos.aprovarOrcamento(empresa, d.orcamentoId, conta, {

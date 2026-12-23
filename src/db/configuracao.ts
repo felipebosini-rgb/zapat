@@ -215,12 +215,16 @@ export async function criarServico(
   }
 }
 
+/**
+ * Salva o serviço. A cobrança online só vale com preço fixo acima de zero: se este salvamento a
+ * desliga (estava ligada e o preço vai a zero), devolve `ok_cobranca_desligada`, e a tela avisa.
+ */
 export async function alterarServico(
   empresaId: EmpresaId,
   atorId: ContaId,
   id: string,
   dados: DadosServico,
-): Promise<"ok" | "nao_encontrado" | "nome_repetido"> {
+): Promise<"ok" | "ok_cobranca_desligada" | "nao_encontrado" | "nome_repetido"> {
   try {
     return await comEmpresa(
       empresaId,
@@ -232,13 +236,30 @@ export async function alterarServico(
         if (repetido.rowCount) {
           return "nome_repetido" as const;
         }
-        const r = await tx.query(
+        // Lê antes de gravar, com a linha travada: é disso que sai o aviso de cobrança desligada.
+        const antes = await tx.query<{ cobrar_online: boolean }>(
+          "SELECT cobrar_online FROM public.servicos WHERE id = $1 FOR NO KEY UPDATE",
+          [id],
+        );
+        const linhaAntes = antes.rows[0];
+        if (linhaAntes === undefined) {
+          return "nao_encontrado" as const;
+        }
+        const r = await tx.query<{ cobrar_online: boolean }>(
           `UPDATE public.servicos
-              SET nome = $1, descricao = $2, duracao_min = $3, preco_centavos = $4
-            WHERE id = $5`,
+              SET nome = $1, descricao = $2, duracao_min = $3, preco_centavos = $4,
+                  cobrar_online = cobrar_online AND tipo_preco = 'fixo' AND $4 > 0
+            WHERE id = $5
+            RETURNING cobrar_online`,
           [dados.nome, dados.descricao, dados.duracaoMin, dados.precoCentavos, id],
         );
-        return r.rowCount ? ("ok" as const) : ("nao_encontrado" as const);
+        const depois = r.rows[0];
+        if (depois === undefined) {
+          return "nao_encontrado" as const;
+        }
+        return linhaAntes.cobrar_online && !depois.cobrar_online
+          ? ("ok_cobranca_desligada" as const)
+          : ("ok" as const);
       },
       { atorId },
     );

@@ -518,6 +518,29 @@ Decisões da PR C (conversa), rulings do diretor em 22/12/2026, a informar ao Fe
 | D89 · Prompt para vários pedidos | Com mais de um pedido, consulta tudo antes e só depois prepara, numa resposta única; se falta dado de um, não prepara nenhum e pede tudo de novo | Um pedido sem dado não pode gravar os outros. Custo: uma mensagem a mais quando falta dado |
 | D90 · Aviso falso de recusa | Quando a `preparar_` recusada e a aceita, na mesma resposta, têm o mesmo nome e a aceita tem todos os campos da recusada com os mesmos valores (mais um dado), não é outro pedido: não há aviso de pedido de fora | É o modelo se corrigindo. Custo: um pedido verdadeiro igual ao recusado, com um dado a mais, fica sem aviso |
 
+## 26. Decisões da fatia B1 (pagamento na reserva, 22/12/2026)
+
+Aprovadas pelo Felipe em 22/12/2026, com o plano: o cliente paga o valor todo (sem sinal); a Axiordos não cobra comissão; cada empresa liga a própria conta do Mercado Pago; reserva de 15 minutos; o dono escolhe por serviço entre "paga no local" (padrão) e "paga ao reservar"; a secretária reserva e manda o link (PR C). Entrega em três PRs: A (banco e regras), B (Mercado Pago simulado), C (secretária).
+
+### PR A (banco e regras)
+
+| Tema | Decisão | Motivo e custo |
+| --- | --- | --- |
+| `proposto` e `expirado` | A reserva é um agendamento `proposto`, que já ocupa a agenda; sem pagamento vira `expirado`, que não ocupa e ainda pode voltar a `confirmado` | Descartado: tabela de reservas à parte (a R1 teria duas fontes). `cancelado` não serve para a reserva vencida, porque é final |
+| Quem confirma | Só o ator `...0004` tira de `proposto` ou `expirado` para `confirmado`, e o gatilho exige o pagamento aprovado, sem devolução e do valor exato | Um defeito no TypeScript não marca de graça |
+| Pagamento atrasado | Confirma se o horário ainda cabe; senão devolve. Não exige a antecedência mínima de novo | A antecedência protege o dono de pedido em cima da hora, e este foi feito dentro dela. Exigir de novo devolveria o dinheiro com o horário vazio |
+| Todo aprovado tem destino | O pagamento e o que foi feito com ele (`confirmou` ou `devolver`) são gravados juntos; restrições adiadas conferem no COMMIT. Exceção: o que já chega devolvido em parte ou volta de contestação fica `nenhum`, porque o dinheiro já está sendo tratado no Mercado Pago | Não existe "recebemos e não sabemos o que fazer" |
+| Respostas fora de ordem | Pagamento já decidido não volta atrás: situação em aberto não substitui a final, `refunded` não sai e o devolvido só cresce | Duas consultas em paralelo podem chegar trocadas |
+| Fila fora da RLS | `plataforma.tarefas_pagamento` e `cobrancas_referencia` guardam só ids e hora, por gatilho que usa só NEW e OLD | O laço precisa achar trabalho de todas as empresas sem furar a R2 |
+| Nada se apaga | `nao_apagavel` também em `mp_conexoes`, `mp_chaves` e `cobrancas_avisos` | R10. Custo: limpeza futura exige migração |
+| Limite por telefone | `proposto` conta nos 2 futuros do link e nos 4 da secretária | Senão daria para segurar a agenda inteira sem pagar |
+| Desistir | O cliente cancela a reserva sem olhar a antecedência; o dinheiro que chegar depois é devolvido | A reserva ainda não vale nada para a empresa. O botão é da B2 |
+| Cancelar o que já foi pago | Link e secretária recusam (`pago_fale_com_a_empresa`); o dono cancela pelo painel | A regra de devolução é da B3. Até lá a devolução é combinada com o cliente; o aviso na tela é da B2 |
+| Serviço pago desligado por padrão | `cobrancaDisponivel` é `false` na aplicação: serviço que cobra online é recusado pelo link até a PR B, e pela secretária até a PR C | Nunca marca de graça. Nenhuma tela liga `cobrar_online` nesta PR |
+| Preço que deixa de ser fixo | Mudar o preço para zero ou a forma para "a partir de" ou "sob orçamento" desliga a cobrança junto e avisa; por mensagem, entra na versão e no e-mail, e o desfazer religa | Descartado: recusar a mudança (o dono ficaria preso) ou deixar falhar no banco (erro interno) |
+| Modo Dono | Mostra a reserva com `aguardando_pagamento`, mas não a cancela nem remarca | A reserva se resolve sozinha em cerca de 15 minutos; o painel cancela |
+| Adiado para a PR B | `assinaturaValida` (PG40 a PG42), funções TypeScript da fila, chaves cifradas e lista de endereços aceitos do checkout | São da conversa com o Mercado Pago; aqui não teriam quem as usasse |
+
 ## 27. Decisões da fatia 2.1c-2 (entrevista guiada e ligar a secretária, 22/12/2026)
 
 O plano com as 7 recomendações foi aprovado pelo Felipe por cartão em 22/12/2026 ("Aprovar tudo e começar a A já"). Abaixo, o que vale para a PR A (ligar e desligar).

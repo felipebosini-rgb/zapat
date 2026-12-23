@@ -78,6 +78,8 @@ export interface CamposServico {
   readonly ativo?: boolean;
   /** null = usa o da empresa. */
   readonly descontoMaximoPct?: number | null;
+  /** Cobrança na reserva. Só o sistema a acrescenta (ao desligar); nenhum tipo de mudança a pede. */
+  readonly cobrarOnline?: boolean;
 }
 export interface ServicoNovo {
   readonly nome: string;
@@ -192,6 +194,7 @@ const camposServicoSchema = z.strictObject({
   tipoPreco: z.enum(TIPOS_PRECO).optional(),
   ativo: z.boolean().optional(),
   descontoMaximoPct: z.number().nullable().optional(),
+  cobrarOnline: z.boolean().optional(),
 });
 
 const servicoNovoSchema = z.strictObject({
@@ -338,6 +341,8 @@ function valorDeServicoValido(campo: string, valor: unknown): boolean {
       return typeof valor === "boolean";
     case "descontoMaximoPct":
       return valor === null || (typeof valor === "number" && lerDescontoMaximo(valor) !== null);
+    case "cobrarOnline":
+      return typeof valor === "boolean";
     default:
       return false;
   }
@@ -633,6 +638,8 @@ export function lerItens(json: unknown): ItemMudanca[] | null {
 // ---------------------------------------------------------------------------------------------
 
 const CAMPOS_DO_PRECO = ["precoCentavos", "tipoPreco"] as const;
+/** Ligar ou desligar a cobrança na reserva mexe em dinheiro (vai para o e-mail). */
+const CAMPOS_DA_COBRANCA = ["cobrarOnline"] as const;
 const CAMPOS_DO_DESCONTO_SERVICO = ["descontoMaximoPct"] as const;
 const CAMPOS_DAS_REGRAS_DE_DESCONTO = ["descontoMaximoPct", "limiteDonoCentavos"] as const;
 const CAMPOS_DO_SERVICO_EDITADO = ["nome", "duracaoMin", "ativo"] as const;
@@ -755,6 +762,7 @@ export function mexeEmDinheiro(itens: readonly ItemMudanca[]): boolean {
         chavesDe(antes).some(
           (k) =>
             (CAMPOS_DO_PRECO as readonly string[]).includes(k) ||
+            (CAMPOS_DA_COBRANCA as readonly string[]).includes(k) ||
             (CAMPOS_DO_DESCONTO_SERVICO as readonly string[]).includes(k),
         )
       ) {
@@ -784,6 +792,7 @@ const ORDEM_DO_SERVICO = [
   "tipoPreco",
   "ativo",
   "descontoMaximoPct",
+  "cobrarOnline",
 ] as const;
 const ORDEM_DAS_REGRAS = ["descontoMaximoPct", "limiteDonoCentavos"] as const;
 const ORDEM_DA_SECRETARIA = [
@@ -813,6 +822,8 @@ function textoDoServico(campo: (typeof ORDEM_DO_SERVICO)[number], valor: unknown
       return valor === true ? "ativo" : "desativado";
     case "descontoMaximoPct":
       return valor === null ? "o da empresa" : `${valor} %`;
+    case "cobrarOnline":
+      return valor === true ? "ligada" : "desligada";
     default:
       return String(valor);
   }
@@ -825,6 +836,7 @@ const ROTULO_DO_CAMPO_DO_SERVICO: Readonly<Record<(typeof ORDEM_DO_SERVICO)[numb
   tipoPreco: "forma de cobrança",
   ativo: "situação",
   descontoMaximoPct: "desconto máximo",
+  cobrarOnline: "cobrança na reserva",
 };
 
 /** Uma linha por campo, na ordem dos itens e, dentro do item, na ordem das chaves da interface. */

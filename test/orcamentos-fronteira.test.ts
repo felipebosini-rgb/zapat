@@ -214,9 +214,13 @@ describe("OA25d. a agenda da secretária", () => {
     for (const caminho of imports) {
       expect(caminho, caminho).not.toMatch(/orcamentos|armazenamento|cifra/);
       expect(
-        ["./com-empresa.ts", "./chaves.ts", "./clientes.ts", "./disponibilidade.ts"].includes(
-          caminho,
-        ) || caminho.startsWith("../dominio/"),
+        [
+          "./com-empresa.ts",
+          "./chaves.ts",
+          "./clientes.ts",
+          "./cobrancas.ts",
+          "./disponibilidade.ts",
+        ].includes(caminho) || caminho.startsWith("../dominio/"),
         `import proibido: ${caminho}`,
       ).toBe(true);
     }

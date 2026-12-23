@@ -57,6 +57,8 @@ const SUCESSOS = {
   empresa: "Os dados da empresa foram salvos.",
   servico_criado: "Serviço criado.",
   servico_salvo: "Serviço salvo.",
+  servico_salvo_sem_cobranca:
+    "Serviço salvo. A cobrança online deste serviço foi desligada, porque ela só funciona com preço fixo acima de zero.",
   servico_desativado: "Serviço desativado. Ele não será mais oferecido, mas continua guardado.",
   servico_reativado: "Serviço reativado.",
   horarios: "Os horários foram salvos.",
@@ -463,7 +465,8 @@ ${formulario({ acao: `/painel/servicos/${s.id}/reativar`, csrf, filhos: botao("R
         erros: { nome: "Já existe outro serviço com este nome." },
       });
     }
-    return reply.redirect(`/painel/servicos/${id}?ok=servico_salvo`, 303);
+    const chave = r === "ok_cobranca_desligada" ? "servico_salvo_sem_cobranca" : "servico_salvo";
+    return reply.redirect(`/painel/servicos/${id}?ok=${chave}`, 303);
   });
 
   for (const [caminho, ativar, chave] of [

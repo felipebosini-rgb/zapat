@@ -35,6 +35,8 @@ const FUNCOES_DA_APP = [
   "link_da_empresa(bytea)",
   "listar_empresas(bytea)",
   "marcacao_do_link(text)",
+  "empresa_da_cobranca(text)",
+  "pagamentos_a_fazer(text[],integer)",
   "pedir_redefinicao(text,bytea,inet)",
   "permite_marcar_link(bytea)",
   "redefinir_senha(bytea,text)",
@@ -45,11 +47,13 @@ const FUNCOES_DA_APP = [
 
 const TABELAS = [
   "chaves_empresa",
+  "cobrancas_referencia",
   "contas",
   "empresas",
   "eventos_acesso",
   "links_agendamento",
   "sessoes",
+  "tarefas_pagamento",
   "tentativas_login",
   "tokens_redefinicao",
 ];
