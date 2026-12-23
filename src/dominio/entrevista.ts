@@ -142,6 +142,24 @@ function sugestaoDeLista(perguntas: readonly string[] | undefined): string | nul
 
 const PERGUNTA_DE_PULAR = 'Se preferir ver depois, escreva "pular".';
 
+/** A pergunta de desconto sem a sugestão do ramo (igual em todos os ramos sem sugestão). */
+const PERGUNTA_DE_DESCONTO_SEM_SUGESTAO =
+  "Tem alguma pergunta que eu deva fazer antes de um orçamento? E qual é o maior desconto que posso dar sem falar com você?";
+
+/**
+ * O texto antigo da pergunta 7, com "Costumam ser:" depois da pergunta de desconto (até a PR A do
+ * "responda assim sempre"). Não se pergunta mais assim, mas uma entrevista parada nele tem de continuar
+ * reconhecida: `blocoPerguntado` confere este texto além do novo. Sem sugestão, é o mesmo texto de hoje.
+ */
+function perguntaAntigaDeDescontos(ramo: Ramo | null): string {
+  const modelo = ramo === null ? null : MODELOS_DE_RAMO[ramo];
+  return juntar(
+    PERGUNTA_DE_DESCONTO_SEM_SUGESTAO,
+    sugestaoDeLista(modelo?.perguntasDoOrcamento?.perguntas),
+    PERGUNTA_DE_PULAR,
+  );
+}
+
 /** A pergunta fixa de cada assunto, com a sugestão do ramo (sem a sugestão quando o ramo não tem dado). */
 export function perguntaDoBloco(bloco: Bloco, ramo: Ramo | null): string {
   const modelo = ramo === null ? null : MODELOS_DE_RAMO[ramo];
@@ -169,12 +187,18 @@ export function perguntaDoBloco(bloco: Bloco, ramo: Ramo | null): string {
         modelo?.politica ? `Um exemplo: ${modelo.politica}` : null,
         PERGUNTA_DE_PULAR,
       );
-    case "descontos":
+    case "descontos": {
+      // Com sugestão (salão e oficina): texto novo, com a pergunta do desconto no fim das perguntas.
+      // Sem sugestão, o texto não muda.
+      const perguntasDoRamo = modelo?.perguntasDoOrcamento?.perguntas;
+      if (perguntasDoRamo === undefined || perguntasDoRamo.length === 0) {
+        return juntar(PERGUNTA_DE_DESCONTO_SEM_SUGESTAO, PERGUNTA_DE_PULAR);
+      }
       return juntar(
-        "Tem alguma pergunta que eu deva fazer antes de um orçamento? E qual é o maior desconto que posso dar sem falar com você?",
-        sugestaoDeLista(modelo?.perguntasDoOrcamento?.perguntas),
+        `Antes de um orçamento, o que devo perguntar ao cliente? Costumam ser: ${perguntasDoRamo.join(" ")} E qual é o maior desconto que posso dar sem falar com você?`,
         PERGUNTA_DE_PULAR,
       );
+    }
     case "perguntas":
       return juntar(
         "O que os clientes mais perguntam, e o que devo responder?",
@@ -189,6 +213,10 @@ export function blocoPerguntado(ultimaFala: string, ramo: Ramo | null): Bloco | 
   const fala = ultimaFala.trim();
   for (const bloco of BLOCOS) {
     if (fala.endsWith(perguntaDoBloco(bloco, ramo))) {
+      return bloco;
+    }
+    // Acerto 6: a pergunta de desconto mudou; a antiga continua reconhecida (entrevista parada nela).
+    if (bloco === "descontos" && fala.endsWith(perguntaAntigaDeDescontos(ramo))) {
       return bloco;
     }
   }

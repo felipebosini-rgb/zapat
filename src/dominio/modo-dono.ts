@@ -378,6 +378,8 @@ export const TEXTO_PEDIDO_SEM_RESUMO =
 /**
  * A fila acabou sem resumo novo e sem pedido sem resumo: todos os pedidos já estavam como o dono quer
  * (`nada_muda`). Sem esta frase, o dono fica sem saber se o pedido foi feito (correção 4 da PR C, achado 3).
+ * Hoje o laço diz a frase de cada pedido (`fraseNadaMuda`, acerto 5); esta fica só de reserva, para quando
+ * a fila não tiver frase nenhuma.
  */
 export const TEXTO_PEDIDO_JA_FEITO = "O outro pedido já estava como você queria.";
 

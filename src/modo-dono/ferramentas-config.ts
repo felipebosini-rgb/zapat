@@ -96,7 +96,13 @@ export type NomeFerramentaDeConfig =
 
 export type ResultadoDeConfig =
   | { readonly tipo: "dados"; readonly dados: Record<string, unknown> }
-  | { readonly tipo: "recusa"; readonly codigo: string; readonly orientacao: string }
+  /** `frase` só vem em `nada_muda`: a frase que o dono ouve dita pelo sistema (acerto 5). */
+  | {
+      readonly tipo: "recusa";
+      readonly codigo: string;
+      readonly orientacao: string;
+      readonly frase?: string;
+    }
   | { readonly tipo: "motivo"; readonly motivo: MotivoRecusaDono }
   | { readonly tipo: "preparar"; readonly entrada: EntradaMudanca };
 
@@ -266,7 +272,12 @@ const motivo = (m: MotivoRecusaDono): ResultadoDeConfig => ({ tipo: "motivo", mo
 /** A montagem vira o resultado da ferramenta: nada muda vira recusa; grande demais vira recusa; senão prepara. */
 function daMontagem(r: ResultadoMontagem, orientacaoSeGrande: string): ResultadoDeConfig {
   if (r.tipo === "nada_muda") {
-    return recusa("nada_muda", `Diga ao dono, com estas palavras: ${r.frase}`);
+    return {
+      tipo: "recusa",
+      codigo: "nada_muda",
+      orientacao: `Diga ao dono, com estas palavras: ${r.frase}`,
+      frase: r.frase,
+    };
   }
   if (!cabeNoResumo(r.entrada.resumo)) {
     return recusa("resumo_grande", orientacaoSeGrande);

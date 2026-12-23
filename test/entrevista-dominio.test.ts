@@ -4,6 +4,7 @@ import {
   BLOCOS_OPCIONAIS,
   type Bloco,
   type BlocoOpcional,
+  blocoDaFala,
   blocoPerguntado,
   type Entrevista,
   ehComecar,
@@ -19,7 +20,7 @@ import {
   TEXTO_PULAR_OBRIGATORIO,
   textoDoTetoDaEntrevista,
 } from "../src/dominio/entrevista.ts";
-import { RAMOS, type Ramo } from "../src/dominio/ramos.ts";
+import { MODELOS_DE_RAMO, RAMOS, type Ramo } from "../src/dominio/ramos.ts";
 import { termoQueAfirmaGravou } from "../src/modo-dono/guardas-dono.ts";
 
 /**
@@ -320,7 +321,7 @@ describe("EN-P7 perguntas e textos exatos (plano de textos, seções 1 e 3)", ()
       'Como funciona atraso e cancelamento? Um exemplo: Para cancelar, avise no dia anterior. O serviço só começa depois que você aprovar o orçamento. Se preferir ver depois, escreva "pular".',
     );
     expect(perguntaDoBloco("descontos", "oficina")).toBe(
-      'Tem alguma pergunta que eu deva fazer antes de um orçamento? E qual é o maior desconto que posso dar sem falar com você? Costumam ser: Qual é a marca, o modelo e o ano do carro? Qual é a quilometragem? O que está acontecendo com o carro? Se preferir ver depois, escreva "pular".',
+      'Antes de um orçamento, o que devo perguntar ao cliente? Costumam ser: Qual é a marca, o modelo e o ano do carro? Qual é a quilometragem? O que está acontecendo com o carro? E qual é o maior desconto que posso dar sem falar com você? Se preferir ver depois, escreva "pular".',
     );
     expect(perguntaDoBloco("perguntas", "oficina")).toBe(
       'O que os clientes mais perguntam, e o que devo responder? Costumam ser: O serviço tem garantia? Posso levar a peça? Quanto tempo o carro fica na oficina? Se preferir ver depois, escreva "pular".',
@@ -333,9 +334,9 @@ describe("EN-P7 perguntas e textos exatos (plano de textos, seções 1 e 3)", ()
     );
   });
 
-  it("descontos, salão: a lista do orçamento vira 'Costumam ser: ...' no lugar da sugestão", () => {
+  it("descontos, salão: a lista do orçamento vira 'Costumam ser: ...' antes da pergunta do desconto", () => {
     expect(perguntaDoBloco("descontos", "salao")).toBe(
-      'Tem alguma pergunta que eu deva fazer antes de um orçamento? E qual é o maior desconto que posso dar sem falar com você? Costumam ser: Qual é o comprimento do cabelo? Já tem tinta ou química? Que cor você quer? Se preferir ver depois, escreva "pular".',
+      'Antes de um orçamento, o que devo perguntar ao cliente? Costumam ser: Qual é o comprimento do cabelo? Já tem tinta ou química? Que cor você quer? E qual é o maior desconto que posso dar sem falar com você? Se preferir ver depois, escreva "pular".',
     );
   });
 
@@ -362,5 +363,67 @@ describe("EN-P8 de onde vem cada assunto", () => {
   it("os obrigatórios vêm de foto.minimo; os opcionais, de resolvidos", () => {
     const f = foto({ nome: true, horario: true });
     expect(proximoPasso(f, entrevista({ resolvidos: ["contato"] }))).toEqual(bloco("servicos"));
+  });
+});
+
+// Acerto 6 (PR A): a pergunta 7 nova em salão e oficina; a antiga continua reconhecida nesses ramos.
+describe("acerto 6: pergunta 7 nova e antiga", () => {
+  const DESCONTO_FIM = 'Se preferir ver depois, escreva "pular".';
+  const NOVA_SALAO =
+    "Antes de um orçamento, o que devo perguntar ao cliente? Costumam ser: Qual é o comprimento do cabelo? Já tem tinta ou química? Que cor você quer? E qual é o maior desconto que posso dar sem falar com você? " +
+    DESCONTO_FIM;
+  const NOVA_OFICINA =
+    "Antes de um orçamento, o que devo perguntar ao cliente? Costumam ser: Qual é a marca, o modelo e o ano do carro? Qual é a quilometragem? O que está acontecendo com o carro? E qual é o maior desconto que posso dar sem falar com você? " +
+    DESCONTO_FIM;
+  const ANTIGA_SALAO =
+    "Tem alguma pergunta que eu deva fazer antes de um orçamento? E qual é o maior desconto que posso dar sem falar com você? Costumam ser: Qual é o comprimento do cabelo? Já tem tinta ou química? Que cor você quer? " +
+    DESCONTO_FIM;
+  const ANTIGA_OFICINA =
+    "Tem alguma pergunta que eu deva fazer antes de um orçamento? E qual é o maior desconto que posso dar sem falar com você? Costumam ser: Qual é a marca, o modelo e o ano do carro? Qual é a quilometragem? O que está acontecendo com o carro? " +
+    DESCONTO_FIM;
+  const SEM_SUGESTAO =
+    "Tem alguma pergunta que eu deva fazer antes de um orçamento? E qual é o maior desconto que posso dar sem falar com você? " +
+    DESCONTO_FIM;
+
+  it("salão e oficina: a pergunta nova; barbearia, outro e nulo: o texto de sempre", () => {
+    expect(perguntaDoBloco("descontos", "salao")).toBe(NOVA_SALAO);
+    expect(perguntaDoBloco("descontos", "oficina")).toBe(NOVA_OFICINA);
+    expect(perguntaDoBloco("descontos", "barbearia")).toBe(SEM_SUGESTAO);
+    expect(perguntaDoBloco("descontos", "outro")).toBe(SEM_SUGESTAO);
+    expect(perguntaDoBloco("descontos", null)).toBe(SEM_SUGESTAO);
+  });
+
+  it("o texto antigo de salão e de oficina é 'descontos', com e sem a abertura antes", () => {
+    for (const [antiga, ramo] of [
+      [ANTIGA_SALAO, "salao"],
+      [ANTIGA_OFICINA, "oficina"],
+    ] as const) {
+      expect(blocoPerguntado(antiga, ramo), antiga).toBe("descontos");
+      expect(blocoPerguntado(`${TEXTO_ABERTURA} ${antiga}`, ramo), antiga).toBe("descontos");
+      expect(blocoDaFala(antiga, ramo), antiga).toBe("descontos");
+      expect(blocoDaFala(`${TEXTO_ABERTURA} ${antiga}`, ramo), antiga).toBe("descontos");
+    }
+  });
+
+  it("uma sugestão de uma só pergunta também entra na pergunta nova (só a lista vazia fica de fora)", () => {
+    // O modelo do salão é trocado por uma lista de uma pergunta, e volta ao fim do teste.
+    const modelos = MODELOS_DE_RAMO as Record<Ramo, (typeof MODELOS_DE_RAMO)[Ramo]>;
+    const original = modelos.salao;
+    modelos.salao = {
+      ...original,
+      perguntasDoOrcamento: { servicos: ["Coloração"], perguntas: ["Que cor você quer?"] },
+    };
+    try {
+      expect(perguntaDoBloco("descontos", "salao")).toBe(
+        `Antes de um orçamento, o que devo perguntar ao cliente? Costumam ser: Que cor você quer? E qual é o maior desconto que posso dar sem falar com você? ${DESCONTO_FIM}`,
+      );
+    } finally {
+      modelos.salao = original;
+    }
+  });
+
+  it("o texto antigo de salão, com o dono tendo trocado o ramo para oficina, ainda é 'descontos' (blocoDaFala)", () => {
+    expect(blocoDaFala(ANTIGA_SALAO, "oficina")).toBe("descontos");
+    expect(blocoDaFala(ANTIGA_OFICINA, "salao")).toBe("descontos");
   });
 });

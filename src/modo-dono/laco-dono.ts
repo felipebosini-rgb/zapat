@@ -604,6 +604,8 @@ export function criarLacoDono(o: OpcoesLacoDono): LacoDono {
       // A preparação é recalculada com o banco como ficou depois do primeiro pedido.
       const preparacaoAgora = (await estadoDaEntrevista(empresaId)).preparacao;
       let semResumo = false;
+      // Acerto 5: a frase de cada pedido `nada_muda`, na ordem, sem repetir frase igual.
+      const frasesJaFeitas: string[] = [];
       let resumoDoProximo: { readonly resumo: string; readonly ainda: boolean } | null = null;
       for (const [indice, pedido] of fila.pedidos.entries()) {
         const posteriores = fila.pedidos.slice(indice + 1);
@@ -645,6 +647,11 @@ export function criarLacoDono(o: OpcoesLacoDono): LacoDono {
         // Correção 2 da PR C: `nada_muda` quer dizer que o pedido já está gravado: não é pedido sem resumo.
         if (!ehRecusaNadaMuda(resultadoDaFila)) {
           semResumo = true;
+        } else if (
+          resultadoDaFila.fraseNadaMuda !== undefined &&
+          !frasesJaFeitas.includes(resultadoDaFila.fraseNadaMuda)
+        ) {
+          frasesJaFeitas.push(resultadoDaFila.fraseNadaMuda);
         }
       }
       // Entrega na ordem: o resumo (gravado pelo `preparar*`), o aviso de pedido sem resumo, e o
@@ -663,9 +670,12 @@ export function criarLacoDono(o: OpcoesLacoDono): LacoDono {
         entregues.push(TEXTO_HA_MAIS_PEDIDOS);
       }
       // Correção 4 (achado 3): a fila acabou só em `nada_muda`: nenhum resumo novo e nenhum pedido sem resumo.
+      // Acerto 5: diz quais pedidos já estavam feitos, uma frase por linha; sem frase, a genérica.
       if (resumoDoProximo === null && !semResumo) {
-        await entregar(TEXTO_PEDIDO_JA_FEITO);
-        entregues.push(TEXTO_PEDIDO_JA_FEITO);
+        const textoJaFeito =
+          frasesJaFeitas.length > 0 ? frasesJaFeitas.join("\n") : TEXTO_PEDIDO_JA_FEITO;
+        await entregar(textoJaFeito);
+        entregues.push(textoJaFeito);
       }
       if (seguir && resumoDoProximo === null) {
         entregues.push(...(await seguirEntrevista()));

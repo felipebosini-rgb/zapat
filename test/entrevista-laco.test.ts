@@ -26,7 +26,6 @@ import {
   TEXTO_ACAO_VENCIDA,
   TEXTO_FILA_DESCARTADA,
   TEXTO_HA_MAIS_PEDIDOS,
-  TEXTO_PEDIDO_JA_FEITO,
   TEXTO_PEDIDO_SEM_RESUMO,
   TEXTO_SIM_CEDO,
   textoDoTeto,
@@ -458,6 +457,20 @@ describe("EL pular e o assunto perguntado", () => {
     expect((await lerEntrevista(w))?.resolvidos).toEqual(
       expect.arrayContaining(["contato", "politicas", "descontos"]),
     );
+  });
+
+  it("EL-A6 entrevista parada na pergunta antiga de descontos (salão): o 'pular' resolve o assunto e sai a pergunta seguinte", async () => {
+    // A pergunta 7 antiga de salão (até a PR A): o modelo a repete; o 'pular' tem de reconhecê-la.
+    const QS = (b: Bloco): string => perguntaDoBloco(b, "salao");
+    const ANTIGA =
+      'Tem alguma pergunta que eu deva fazer antes de um orçamento? E qual é o maior desconto que posso dar sem falar com você? Costumam ser: Qual é o comprimento do cabelo? Já tem tinta ou química? Que cor você quer? Se preferir ver depois, escreva "pular".';
+    const w = await mundo([texto(ANTIGA)], { ramo: "salao", ofertas: 1 });
+    expect(await falar(w, "Quero configurar")).toEqual([ABERTURA, QS("contato")]);
+    expect(await falar(w, "pular")).toEqual([QS("politicas")]);
+    expect(await falar(w, "pular")).toEqual([QS("descontos")]);
+    expect(await falar(w, "Quanto custa a coloração?")).toEqual([ANTIGA]);
+    expect(await falar(w, "pular")).toEqual([QS("perguntas")]);
+    expect((await lerEntrevista(w))?.resolvidos).toContain("descontos");
   });
 
   it("EL13 'pular' num assunto obrigatório explica e repete a pergunta, sem chamar o modelo", async () => {
@@ -1509,7 +1522,11 @@ describe("EL pedido repetido na mesma resposta (correção 2 da PR C)", () => {
     const depois = await falar(w, "sim");
     expect(depois).not.toContain(TEXTO_PEDIDO_SEM_RESUMO);
     // Correção 4 (achado 3): a fila que acabou só em nada_muda avisa antes da próxima pergunta.
-    expect(depois).toEqual([expect.any(String), TEXTO_PEDIDO_JA_FEITO, Q("politicas")]);
+    expect(depois).toEqual([
+      expect.any(String),
+      "Esse já é o horário de funcionamento. Nada muda.",
+      Q("politicas"),
+    ]);
   });
 
   it("EL-R6 o pagamento na frente e o mesmo pagamento logo depois: um resumo só, sem 'há mais' (o igual é repetido, não fila)", async () => {
