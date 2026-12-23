@@ -5,9 +5,12 @@ import { TEXTOS_FIXOS_DE_CONFIG } from "../src/modo-dono/ferramentas-config.ts";
 import { termoQueAfirmaGravou } from "../src/modo-dono/guardas-dono.ts";
 import {
   minutosEscritos,
+  montarAtendimento,
+  montarDesconto,
   montarEquipe,
   montarLigacao,
   montarPerguntas,
+  montarPreco,
   montarSemana,
   montarServicosIniciais,
   type PedidoDeDia,
@@ -371,7 +374,7 @@ describe("EP5 montarPerguntas (3.5)", () => {
     const igual = servico("S1", "Revisão", { perguntasDoOrcamento: ["Qual é a marca?"] });
     expect(montarPerguntas([igual], ["Qual é a marca?"])).toEqual({
       tipo: "nada_muda",
-      frase: "Essas perguntas já estão assim. Nada muda.",
+      frase: "As perguntas antes do orçamento de Revisão já estão assim. Nada muda.",
     });
     const mudaUm = montarPerguntas([igual, diagnostico], ["Qual é a marca?"]);
     if (mudaUm.tipo !== "mudanca") throw new Error("esperava mudança");
@@ -478,5 +481,115 @@ describe("EP9 textos fixos novos entram na varredura", () => {
     expect(TEXTOS_FIXOS_DE_CONFIG.some((t) => t.startsWith("Ainda não dá para ligar: "))).toBe(
       true,
     );
+  });
+});
+
+// Acerto 5 (PR A): cada montagem que já está como o dono quer diz o item, nomeado (a frase vai ao dono).
+describe("acerto 5: a frase de cada montagem diz o que já está assim", () => {
+  const revisao = servico("S1", "Revisão", {
+    id: "00000000-0000-4000-8000-000000000011",
+    descontoMaximoPct: 10,
+  });
+  const diagnostico = servico("S2", "Diagnóstico", {
+    id: "00000000-0000-4000-8000-000000000012",
+  });
+  const corte = servico("S3", "Corte", { id: "00000000-0000-4000-8000-000000000013" });
+  const regras = { descontoMaximoPct: 20, limiteDonoCentavos: 50000 };
+
+  it("desconto de um serviço igual ao atual: diz o serviço", () => {
+    expect(montarDesconto({ tipo: "servico", servico: revisao, pctNova: 10 })).toEqual({
+      tipo: "nada_muda",
+      frase: "O desconto do serviço Revisão já está assim. Nada muda.",
+    });
+  });
+
+  it("desconto da empresa: só porcentagem, só limite, ou os dois (conforme o pedido)", () => {
+    expect(montarDesconto({ tipo: "geral", regras, pctNova: 20 })).toEqual({
+      tipo: "nada_muda",
+      frase: "O desconto máximo da empresa já está assim. Nada muda.",
+    });
+    expect(montarDesconto({ tipo: "geral", regras, limiteNovo: 50000 })).toEqual({
+      tipo: "nada_muda",
+      frase: "O valor acima do qual você decide já está assim. Nada muda.",
+    });
+    expect(montarDesconto({ tipo: "geral", regras, pctNova: 20, limiteNovo: 50000 })).toEqual({
+      tipo: "nada_muda",
+      frase: "As regras de desconto da empresa já estão assim. Nada muda.",
+    });
+  });
+
+  it("preço: um serviço diz o preço dele; dois ou mais dizem os nomes, na ordem do pedido", () => {
+    expect(
+      montarPreco([{ servico: revisao, precoCentavos: 5000, tipoPreco: "fixo" }], null),
+    ).toEqual({ tipo: "nada_muda", frase: "Revisão já está em R$ 50,00. Nada muda." });
+    expect(
+      montarPreco(
+        [
+          { servico: revisao, precoCentavos: 5000, tipoPreco: "fixo" },
+          { servico: diagnostico, precoCentavos: 5000, tipoPreco: "fixo" },
+        ],
+        null,
+      ),
+    ).toEqual({
+      tipo: "nada_muda",
+      frase: "Os preços de Revisão e Diagnóstico já estão assim. Nada muda.",
+    });
+    expect(
+      montarPreco(
+        [
+          { servico: corte, precoCentavos: 5000, tipoPreco: "fixo" },
+          { servico: revisao, precoCentavos: 5000, tipoPreco: "fixo" },
+          { servico: diagnostico, precoCentavos: 5000, tipoPreco: "fixo" },
+        ],
+        null,
+      ),
+    ).toEqual({
+      tipo: "nada_muda",
+      frase: "Os preços de Corte, Revisão e Diagnóstico já estão assim. Nada muda.",
+    });
+  });
+
+  it("perguntas de orçamento: diz os serviços, também com um só", () => {
+    const perguntas = ["Qual é a marca?"];
+    const comPerguntas = (base: ServicoDaConfiguracao): ServicoDaConfiguracao => ({
+      ...base,
+      perguntasDoOrcamento: perguntas,
+    });
+    expect(montarPerguntas([comPerguntas(revisao)], perguntas)).toEqual({
+      tipo: "nada_muda",
+      frase: "As perguntas antes do orçamento de Revisão já estão assim. Nada muda.",
+    });
+    expect(montarPerguntas([comPerguntas(revisao), comPerguntas(diagnostico)], perguntas)).toEqual({
+      tipo: "nada_muda",
+      frase: "As perguntas antes do orçamento de Revisão e Diagnóstico já estão assim. Nada muda.",
+    });
+  });
+
+  it("atendimento: diz só os campos pedidos, na ordem do texto; um campo usa 'já está'", () => {
+    expect(
+      montarAtendimento(
+        { nomeAtendente: "Bia", tom: "informal", informarPrecos: true, endereco: "Rua X, 1" },
+        { tom: "informal" },
+      ),
+    ).toEqual({ tipo: "nada_muda", frase: "O tom já está assim. Nada muda." });
+    expect(
+      montarAtendimento(
+        { nomeAtendente: "Bia", tom: "informal", informarPrecos: true, endereco: "Rua X, 1" },
+        { nome: "Bia", tom: "informal" },
+      ),
+    ).toEqual({
+      tipo: "nada_muda",
+      frase: "O nome da atendente e o tom já estão assim. Nada muda.",
+    });
+    expect(
+      montarAtendimento(
+        { nomeAtendente: "Bia", tom: "informal", informarPrecos: true, endereco: "Rua X, 1" },
+        { dizerQuantoCusta: true, endereco: "Rua X, 1", tom: "informal", nome: "Bia" },
+      ),
+    ).toEqual({
+      tipo: "nada_muda",
+      frase:
+        "O nome da atendente, o tom, o endereço e a regra de dizer quanto custa já estão assim. Nada muda.",
+    });
   });
 });

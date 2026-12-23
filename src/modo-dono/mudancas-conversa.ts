@@ -378,13 +378,11 @@ export function conferirPrecoDoDono(
 // 3.4.5 e 3.4.6 Texto com valor e texto com fecho
 // ---------------------------------------------------------------------------------------------
 
-/** Valor escrito no texto (R$, reais, porcentagem)? Número de endereço e de telefone passa (D49). */
-export function textoTemValor(texto: string): boolean {
-  // M2 (rodada 2): número com vírgula e duas casas ("50,00") também é valor; "Rua X, 123" não.
-  return /R\$\s*\d|\d\s*(?:reais|real)(?!\p{L})|\d\s*%|\d\s*por\s*cento|\d\s*porcento|\d,\d{2}(?!\d)/iu.test(
-    texto,
-  );
-}
+/**
+ * `textoTemValor` foi para `dominio/respostas.ts` (PR A de respostas guardadas): a secretária do
+ * cliente não pode importar daqui (EN-F1). Esta reexportação mantém os imports de sempre.
+ */
+export { textoTemValor } from "../dominio/respostas.ts";
 
 const VALOR_NO_TEXTO =
   /R\$\s*\d+(?:[.,]\d+)*|\d+(?:[.,]\d+)*\s*(?:reais|real)(?!\p{L})|\d+(?:[.,]\d+)*\s*(?:%|por\s*cento|porcento)|\d+(?:\.\d+)*,\d{2}(?!\d)/giu;
@@ -493,10 +491,14 @@ export function montarPreco(
   );
   if (mudam.length === 0) {
     const primeira = linhas[0];
+    // Dois serviços ou mais: a frase diz quais (acerto 5). Sem nenhuma linha (não chega aqui pela
+    // ferramenta), fica a frase genérica de antes.
     const frase =
       linhas.length === 1 && primeira !== undefined
         ? `${primeira.servico.nome} ${jaEsta(primeira.servico.tipoPreco, primeira.servico.precoCentavos)}. Nada muda.`
-        : "Esses preços já estão assim. Nada muda.";
+        : linhas.length === 0
+          ? "Esses preços já estão assim. Nada muda."
+          : `Os preços de ${listaComE(linhas.map((l) => l.servico.nome))} já estão assim. Nada muda.`;
     return { tipo: "nada_muda", frase };
   }
   const itens: ItemMudanca[] = mudam.map((l) => {
@@ -870,7 +872,10 @@ export function montarDesconto(p: PedidoDeDesconto): ResultadoMontagem {
   if (p.tipo === "servico") {
     const atual = p.servico.descontoMaximoPct;
     if (atual === p.pctNova) {
-      return { tipo: "nada_muda", frase: "Isso já está assim. Nada muda." };
+      return {
+        tipo: "nada_muda",
+        frase: `O desconto do serviço ${p.servico.nome} já está assim. Nada muda.`,
+      };
     }
     // Sem desconto próprio, o serviço usa o da empresa: a frase diz isso (B2, português).
     const de =
@@ -899,7 +904,16 @@ export function montarDesconto(p: PedidoDeDesconto): ResultadoMontagem {
   const mudaPct = p.pctNova !== undefined && p.pctNova !== p.regras.descontoMaximoPct;
   const mudaLimite = p.limiteNovo !== undefined && p.limiteNovo !== p.regras.limiteDonoCentavos;
   if (!mudaPct && !mudaLimite) {
-    return { tipo: "nada_muda", frase: "Isso já está assim. Nada muda." };
+    // A frase diz o que foi pedido (acerto 5): só porcentagem, só limite, ou os dois.
+    const pediuPct = p.pctNova !== undefined;
+    const pediuLimite = p.limiteNovo !== undefined;
+    const frase =
+      pediuPct && pediuLimite
+        ? "As regras de desconto da empresa já estão assim. Nada muda."
+        : pediuPct
+          ? "O desconto máximo da empresa já está assim. Nada muda."
+          : "O valor acima do qual você decide já está assim. Nada muda.";
+    return { tipo: "nada_muda", frase };
   }
   const frases: string[] = [];
   const antes: CamposRegras = {
@@ -1049,7 +1063,17 @@ export function montarAtendimento(
     pedido.dizerQuantoCusta !== undefined && pedido.dizerQuantoCusta !== atual.informarPrecos;
   const mudaEndereco = pedido.endereco !== undefined && pedido.endereco !== atual.endereco;
   if (!mudaNome && !mudaTom && !mudaPrecos && !mudaEndereco) {
-    return { tipo: "nada_muda", frase: "O atendimento já está assim. Nada muda." };
+    // Só os campos pedidos, na ordem do texto (acerto 5). Um campo: "já está"; mais: "já estão".
+    const pedidos = [
+      ...(pedido.nome !== undefined ? ["o nome da atendente"] : []),
+      ...(pedido.tom !== undefined ? ["o tom"] : []),
+      ...(pedido.endereco !== undefined ? ["o endereço"] : []),
+      ...(pedido.dizerQuantoCusta !== undefined ? ["a regra de dizer quanto custa"] : []),
+    ];
+    const lista = listaComE(pedidos);
+    const dita = lista.charAt(0).toUpperCase() + lista.slice(1);
+    const verbo = pedidos.length > 1 ? "já estão" : "já está";
+    return { tipo: "nada_muda", frase: `${dita} ${verbo} assim. Nada muda.` };
   }
   const partes: string[] = [];
   if (mudaNome) {
@@ -1359,7 +1383,10 @@ export function montarPerguntas(
 ): ResultadoMontagem {
   const mudam = servicos.filter((s) => !mesmasPerguntas(s.perguntasDoOrcamento, perguntas));
   if (mudam.length === 0) {
-    return { tipo: "nada_muda", frase: "Essas perguntas já estão assim. Nada muda." };
+    return {
+      tipo: "nada_muda",
+      frase: `As perguntas antes do orçamento de ${listaComE(servicos.map((s) => s.nome))} já estão assim. Nada muda.`,
+    };
   }
   const itens: ItemMudanca[] = mudam.map((s) => ({
     alvo: "servico_perguntas",

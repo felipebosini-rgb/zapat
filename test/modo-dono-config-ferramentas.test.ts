@@ -2813,7 +2813,32 @@ describe("4.6 ferramentas com banco", () => {
         ["desconto máximo de 10%"],
       );
       expect(r.json.erro).toBe("nada_muda");
-      expect(String(r.json.orientacao)).toContain("Isso já está assim. Nada muda.");
+      expect(String(r.json.orientacao)).toContain(
+        "O desconto máximo da empresa já está assim. Nada muda.",
+      );
+    });
+
+    it("acerto 5: o nada_muda leva a frase no campo próprio; o conteúdo não a traz, e outras recusas não têm o campo", async () => {
+      const alvo = {
+        ...amb,
+        mensagensDoDono: ["desconto máximo de 10%"],
+        turno: { preparou: false, resumo: null },
+      };
+      const igual = await executarFerramentaDono(alvo, "preparar_desconto", {
+        alvo: "geral",
+        porcentagem_escrita_pelo_dono: "10",
+      });
+      expect(igual.erro).toBe(true);
+      expect(igual.fraseNadaMuda).toBe("O desconto máximo da empresa já está assim. Nada muda.");
+      expect(JSON.parse(igual.conteudo)).toEqual({
+        erro: "nada_muda",
+        orientacao:
+          "Diga ao dono, com estas palavras: O desconto máximo da empresa já está assim. Nada muda.",
+      });
+      expect(igual.conteudo).not.toContain("fraseNadaMuda");
+      const semCampo = await executarFerramentaDono(alvo, "preparar_desconto", { alvo: "geral" });
+      expect(JSON.parse(semCampo.conteudo).erro).toBe("falta_campo");
+      expect(semCampo).not.toHaveProperty("fraseNadaMuda");
     });
 
     it("desconto máximo 100%: prepara com o aviso do zero", async () => {
@@ -3234,7 +3259,9 @@ describe("4.6 ferramentas com banco", () => {
     it("nome Bia e tom informal (já estão assim): nada_muda", async () => {
       const r = await rodar("preparar_atendente", { nome: "Bia", tom: "informal" }, ["x"]);
       expect(r.json.erro).toBe("nada_muda");
-      expect(String(r.json.orientacao)).toContain("O atendimento já está assim. Nada muda.");
+      expect(String(r.json.orientacao)).toContain(
+        "O nome da atendente e o tom já estão assim. Nada muda.",
+      );
     });
 
     it("sem campo: falta_campo; nome inválido: nome_invalido; endereço vazio ou longo: endereco_invalido", async () => {

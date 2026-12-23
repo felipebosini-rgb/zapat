@@ -915,6 +915,11 @@ export interface ResultadoFerramentaDono {
   readonly conteudo: string;
   /** `is_error`: a recusa conta para o gatilho das 2 recusas seguidas (M2). */
   readonly erro: boolean;
+  /**
+   * Só na recusa `nada_muda`: a frase que o sistema diz ao dono quando a fila acaba sem resumo (acerto 5).
+   * Campo próprio: não vai no `conteudo`, o modelo não a recebe, e ninguém a tira da `orientacao`.
+   */
+  readonly fraseNadaMuda?: string;
 }
 
 const ok = (dados: Record<string, unknown>): ResultadoFerramentaDono => ({
@@ -927,6 +932,12 @@ const recusa = (codigoDaRecusa: string, orientacao?: string): ResultadoFerrament
     orientacao === undefined ? { erro: codigoDaRecusa } : { erro: codigoDaRecusa, orientacao },
   ),
   erro: true,
+});
+
+/** `nada_muda`: o `conteudo` é o de sempre; a frase vai no campo próprio (acerto 5). */
+const recusaNadaMuda = (orientacao: string, frase: string): ResultadoFerramentaDono => ({
+  ...recusa("nada_muda", orientacao),
+  fraseNadaMuda: frase,
 });
 
 const LISTE_DE_NOVO =
@@ -1122,7 +1133,9 @@ async function executar(
       case "dados":
         return ok(r.dados);
       case "recusa":
-        return recusa(r.codigo, r.orientacao);
+        return r.frase === undefined
+          ? recusa(r.codigo, r.orientacao)
+          : recusaNadaMuda(r.orientacao, r.frase);
       case "motivo":
         return recusaDoMotivo(r.motivo);
       case "preparar":

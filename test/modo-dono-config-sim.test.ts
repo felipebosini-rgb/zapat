@@ -130,6 +130,21 @@ describe("4.4 rodada 2: as frases de mudança não são sim nos 8 tipos antigos 
   }
 });
 
+const FRASES_DE_NADA_MUDA_NOVAS = [
+  "O desconto do serviço Barba já está assim. Nada muda.",
+  "O desconto máximo da empresa já está assim. Nada muda.",
+  "O valor acima do qual você decide já está assim. Nada muda.",
+  "As regras de desconto da empresa já estão assim. Nada muda.",
+  "Os preços de Corte e Barba já estão assim. Nada muda.",
+  "As perguntas antes do orçamento de Corte e Barba já estão assim. Nada muda.",
+  "As perguntas antes do orçamento de Corte já estão assim. Nada muda.",
+  "O nome da atendente e o tom já estão assim. Nada muda.",
+  "O nome da atendente, o tom e o endereço já estão assim. Nada muda.",
+  "O tom já está assim. Nada muda.",
+  "O endereço já está assim. Nada muda.",
+  "A regra de dizer quanto custa já está assim. Nada muda.",
+] as const;
+
 // Rodada 2, 4.5: a varredura. Cada texto fixo que a configuração devolve passa na guarda (D59: só
 // as duas frases de controle são barradas).
 describe("4.5 rodada 2: varredura dos textos fixos da configuração e dos avisos", () => {
@@ -143,9 +158,7 @@ describe("4.5 rodada 2: varredura dos textos fixos da configuração e dos aviso
     "Corte já está em R$ 50,00. Nada muda.",
     "Esse já é o horário de funcionamento. Nada muda.",
     "O texto de informações já está assim. Nada muda.",
-    "O atendimento já está assim. Nada muda.",
-    "Isso já está assim. Nada muda.",
-    "Esses preços já estão assim. Nada muda.",
+    ...FRASES_DE_NADA_MUDA_NOVAS,
     "O serviço Corte já está assim. Nada muda.",
     "Mudar o desconto máximo de Corte, que hoje é o da empresa, para 20 %.",
     // o aviso do preço (M1), os avisos da fila de pedidos (D74 a D83) e a lista de novo (M4)
@@ -169,6 +182,17 @@ describe("4.5 rodada 2: varredura dos textos fixos da configuração e dos aviso
   it.each(textosDaConfig)("passa na guarda: %s", (texto) => {
     expect(termoQueAfirmaGravou(texto), texto).toBeNull();
   });
+
+  // Acerto 5: as frases de "nada muda" com nome do item não são sim e não afirmam gravação.
+  it.each(FRASES_DE_NADA_MUDA_NOVAS)(
+    "frase de nada muda não é sim nem afirma gravação: %s",
+    (frase) => {
+      for (const tipo of TIPOS_MUDANCA) {
+        expect(ehSimDoDono([frase], tipo), `${tipo}: ${frase}`).toBe(false);
+      }
+      expect(termoQueAfirmaGravou(frase), frase).toBeNull();
+    },
+  );
 
   it.each(["O corte já está desativado, quer reativar?", "Já está atualizado: R$ 55,00"])(
     "controle barrado (D59, não mexer): %s",
@@ -207,9 +231,9 @@ describe("4.5 a guarda: frases que afirmam gravação", () => {
     "Preço zero só no painel.",
     "Posso mudar o preço do corte. Qual o valor?",
     "Esse já é o horário de funcionamento. Nada muda.",
-    "O atendimento já está assim. Nada muda.",
     "O serviço Corte já está assim. Nada muda.",
-    "Isso já está assim. Nada muda.",
+    "O tom já está assim. Nada muda.",
+    "O desconto máximo da empresa já está assim. Nada muda.",
   ])("passa: %s", (frase) => {
     expect(termoQueAfirmaGravou(frase), frase).toBeNull();
   });

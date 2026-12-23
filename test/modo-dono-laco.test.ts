@@ -18,7 +18,6 @@ import {
   TEXTO_GUARDA_DONO,
   TEXTO_HA_MAIS_PEDIDOS,
   TEXTO_LIMITE_DO_TURNO_DONO,
-  TEXTO_PEDIDO_JA_FEITO,
   TEXTO_PEDIDO_SEM_RESUMO,
   TEXTO_SIM_CEDO,
   TITULO_BLOQUEIO_PADRAO,
@@ -2627,7 +2626,7 @@ describe("D74 correção 4 da PR C (revisão 3)", () => {
     expect(await acoesEm(w, "aberta")).toBe(0);
   });
 
-  it("fila que termina só em nada_muda, fora da entrevista: depois do resultado sai 'O outro pedido já estava como você queria.'", async () => {
+  it("fila que termina só em nada_muda, fora da entrevista: depois do resultado sai a frase do pedido já feito", async () => {
     const w = await montarLacoDono(a, (m) => [turno(m, P55, INFO_IGUAL), texto("Certo.")], {
       esperaDoResumoDaFilaMs: 0,
     });
@@ -2635,7 +2634,10 @@ describe("D74 correção 4 da PR C (revisão 3)", () => {
       RESUMO_DO_CORTE_55,
       T_MAIS,
     ]);
-    expect(respostasDe(await w.enviar("sim"))).toEqual([OK55, TEXTO_PEDIDO_JA_FEITO]);
+    expect(respostasDe(await w.enviar("sim"))).toEqual([
+      OK55,
+      "Isso já está no texto de informações. Nada muda.",
+    ]);
     expect(await acoesEm(w, "aberta")).toBe(0);
   });
 });
@@ -2662,5 +2664,90 @@ describe("D74 correção 4: a fila que tem recusa e depois nada_muda não diz 'j
       T_MAIS,
     ]);
     expect(respostasDe(await w.enviar("sim"))).toEqual([OK55, T_SEM]);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// Acerto 5 (PR A): a fila que acaba só em pedidos já feitos diz quais, uma frase por linha.
+// ---------------------------------------------------------------------------------------------
+
+describe("acerto 5: a frase do pedido já feito, por pedido", () => {
+  const FRASE_INFO = "Isso já está no texto de informações. Nada muda.";
+  const INFO_IGUAL: Uso = () => ({
+    nome: "preparar_informacao",
+    entrada: { modo: "acrescentar", texto_novo: "Atendemos de segunda a sábado. Aceitamos Pix." },
+  });
+  // Mesmo texto do de informações, em minúsculas: o `jaEstaNoTexto` compara sem caixa; a entrada é outra.
+  const INFO_CAIXA: Uso = () => ({
+    nome: "preparar_informacao",
+    entrada: {
+      modo: "acrescentar",
+      texto_novo: "atendemos de segunda a sábado. aceitamos pix",
+    },
+  });
+  const TOM_INFORMAL: Uso = () => ({ nome: "preparar_atendente", entrada: { tom: "informal" } });
+  const TRECHO_QUE_NAO_EXISTE: Uso = () => ({
+    nome: "preparar_informacao",
+    entrada: { modo: "trocar", trecho_atual: "trecho que não existe", texto_novo: "Outro." },
+  });
+
+  it("três pedidos: o 1º recusado ao preparar, P55 gravado e o INFO já feito: o último aviso nomeia o já feito", async () => {
+    const w = await montarLacoDono(
+      a,
+      (m) => [turno(m, TRECHO_QUE_NAO_EXISTE, P55, INFO_IGUAL), texto("Certo.")],
+      { esperaDoResumoDaFilaMs: 0 },
+    );
+    // O trecho recusado antes do resumo ganha o aviso de pedido sem resumo (já existia).
+    expect(respostasDe(await w.enviar("o trecho, corte 55 e o texto de sempre"))).toEqual([
+      RESUMO_DO_CORTE_55,
+      T_SEM,
+      T_MAIS,
+    ]);
+    expect(respostasDe(await w.enviar("sim"))).toEqual([OK55, FRASE_INFO]);
+    expect(await acoesEm(w, "aberta")).toBe(0);
+  });
+
+  it("dois já feitos diferentes na fila: uma mensagem com as duas frases, uma por linha, na ordem", async () => {
+    const w = await montarLacoDono(
+      a,
+      (m) => [turno(m, P55, INFO_IGUAL, TOM_INFORMAL), texto("Certo.")],
+      {
+        esperaDoResumoDaFilaMs: 0,
+      },
+    );
+    expect(respostasDe(await w.enviar("corte 55, o texto que já está e o tom de sempre"))).toEqual([
+      RESUMO_DO_CORTE_55,
+      T_MAIS,
+    ]);
+    expect(respostasDe(await w.enviar("sim"))).toEqual([
+      OK55,
+      `${FRASE_INFO}\nO tom já está assim. Nada muda.`,
+    ]);
+  });
+
+  it("dois já feitos com a mesma frase: a frase sai uma vez", async () => {
+    const w = await montarLacoDono(
+      a,
+      (m) => [turno(m, P55, INFO_IGUAL, INFO_CAIXA), texto("Certo.")],
+      {
+        esperaDoResumoDaFilaMs: 0,
+      },
+    );
+    expect(respostasDe(await w.enviar("corte 55, o texto de sempre e o Pix"))).toEqual([
+      RESUMO_DO_CORTE_55,
+      T_MAIS,
+    ]);
+    expect(respostasDe(await w.enviar("sim"))).toEqual([OK55, FRASE_INFO]);
+  });
+
+  it("já feito e depois um pedido que vira resumo: a frase do já feito não sai, e o resumo sai como hoje", async () => {
+    const w = await montarLacoDono(a, (m) => [turno(m, P55, INFO_IGUAL, P60), texto("Certo.")], {
+      esperaDoResumoDaFilaMs: 0,
+    });
+    expect(respostasDe(await w.enviar("corte 55, o texto de sempre e corte 60"))).toEqual([
+      RESUMO_DO_CORTE_55,
+      T_MAIS,
+    ]);
+    expect(respostasDe(await w.enviar("sim"))).toEqual([OK55, RESUMO_DO_CORTE_60_DE_55]);
   });
 });

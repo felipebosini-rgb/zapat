@@ -128,10 +128,12 @@ export const TIPOS_REFERENCIA = [
   "bloqueio",
   "orcamento",
   "conversa",
+  "pergunta",
+  "resposta",
 ] as const;
 export type TipoReferencia = (typeof TIPOS_REFERENCIA)[number];
 
-/** A letra de cada tipo: P, S, A, B, O e C. */
+/** A letra de cada tipo: P, S, A, B, O, C, Q (pergunta ao dono) e R (resposta guardada). */
 export const LETRA_DA_REFERENCIA: Readonly<Record<TipoReferencia, string>> = {
   profissional: "P",
   servico: "S",
@@ -139,10 +141,12 @@ export const LETRA_DA_REFERENCIA: Readonly<Record<TipoReferencia, string>> = {
   bloqueio: "B",
   orcamento: "O",
   conversa: "C",
+  pergunta: "Q",
+  resposta: "R",
 };
 
 /** Igual ao `CHECK referencias_dono_codigo_valido`: uma letra e 1 a 3 dígitos, sem zero à esquerda. */
-const FORMATO_CODIGO = /^[PSABOC][1-9][0-9]{0,2}$/;
+const FORMATO_CODIGO = /^[PSABOCQR][1-9][0-9]{0,2}$/;
 
 /** O código curto bem formado ("A3"), ou `null`. Aceita minúsculas e espaços nas pontas. */
 export function lerCodigo(valor: unknown): string | null {
@@ -197,6 +201,8 @@ export const RESULTADOS_DE_FALHA = [
   "recusado",
   "nome_repetido",
   "minimo_incompleto",
+  "lista_cheia",
+  "janela_fechada",
 ] as const;
 export type ResultadoDeFalha = (typeof RESULTADOS_DE_FALHA)[number];
 export type ResultadoDaAcao = "ok" | ResultadoDeFalha;
@@ -372,6 +378,8 @@ export const TEXTO_PEDIDO_SEM_RESUMO =
 /**
  * A fila acabou sem resumo novo e sem pedido sem resumo: todos os pedidos já estavam como o dono quer
  * (`nada_muda`). Sem esta frase, o dono fica sem saber se o pedido foi feito (correção 4 da PR C, achado 3).
+ * Hoje o laço diz a frase de cada pedido (`fraseNadaMuda`, acerto 5); esta fica só de reserva, para quando
+ * a fila não tiver frase nenhuma.
  */
 export const TEXTO_PEDIDO_JA_FEITO = "O outro pedido já estava como você queria.";
 
@@ -422,6 +430,8 @@ const TEXTO_DA_FALHA: Readonly<Record<ResultadoDeFalha, string>> = {
   nome_repetido: "já existe um serviço com esse nome",
   minimo_incompleto:
     "ainda falta completar o básico para eu poder atender. Veja o que falta em Secretária, no painel",
+  lista_cheia: "a lista de respostas está cheia (4.000 letras)",
+  janela_fechada: "já passaram 24 horas da última mensagem do cliente",
 };
 
 /**
@@ -429,11 +439,44 @@ const TEXTO_DA_FALHA: Readonly<Record<ResultadoDeFalha, string>> = {
  * (ali o nome repetido é de profissional, não de serviço).
  */
 export function textoDaFalha(resultado: ResultadoDeFalha, tipo?: TipoAcao): string {
+  if (tipo === "guardar_resposta") {
+    const proprio = TEXTO_DA_FALHA_DA_RESPOSTA[resultado as FalhaDaResposta];
+    if (proprio !== undefined) {
+      return proprio;
+    }
+  }
   const motivo =
     resultado === "nome_repetido" && tipo === "mudar_equipe"
       ? "já existe um profissional com esse nome"
       : TEXTO_DA_FALHA[resultado];
   return `Não deu: ${motivo}. Nada foi gravado.`;
+}
+
+/** As três falhas de "guardar resposta" têm texto próprio (sem o "Não deu:" e sem o "Nada foi gravado."). */
+type FalhaDaResposta = "lista_cheia" | "ja_decidido" | "janela_fechada";
+const TEXTO_DA_FALHA_DA_RESPOSTA: Readonly<Record<FalhaDaResposta, string>> = {
+  lista_cheia:
+    "A lista de respostas está cheia (4.000 letras). Desative uma antes de guardar outra. Nada foi enviado.",
+  ja_decidido: "Essa pergunta já foi respondida ou dispensada. Nada foi enviado de novo.",
+  janela_fechada:
+    "Não deu para enviar: já passaram 24 horas da última mensagem do cliente. A pergunta continua na lista.",
+};
+
+/**
+ * O texto de uma resposta do dono. `guardou` é "vale para os próximos"; `entregue` é "a mensagem
+ * saiu". "Só desta vez" sem entrega não existe (a janela fechada falha antes de gravar): quem chama
+ * não passa esse caso.
+ */
+export function textoDaRespostaDoDono(p: {
+  readonly guardou: boolean;
+  readonly entregue: boolean;
+}): string {
+  if (!p.guardou) {
+    return "Pronto. O cliente recebeu a resposta. Não guardei para os próximos.";
+  }
+  return p.entregue
+    ? "Pronto. O cliente recebeu a resposta, e eu vou responder assim sempre."
+    : "Guardei a resposta. O cliente não recebeu, porque já passaram 24 horas da última mensagem dele.";
 }
 
 /** O resultado é um dos fechados? */
@@ -463,6 +506,8 @@ const TEXTO_DO_SUCESSO: Readonly<Record<TipoAcao, string>> = {
   mudar_equipe: "Pronto, mudança gravada",
   mudar_perguntas: "Pronto, mudança gravada",
   ligar_secretaria: "Pronto, mudança gravada",
+  guardar_resposta: "Pronto, mudança gravada",
+  mudar_resposta: "Pronto, mudança gravada",
 };
 
 /**
@@ -521,6 +566,8 @@ export const PALAVRAS_EXTRAS_DO_SIM: Readonly<Record<TipoAcao, readonly string[]
   mudar_perguntas: [],
   // Vazio de propósito: o mesmo tipo serve para desligar, e "pode ligar" num resumo de desligar seria um "sim" errado.
   ligar_secretaria: [],
+  guardar_resposta: [],
+  mudar_resposta: [],
 };
 
 /** Frases que, nas mudanças de configuração, valem como "sim" (D38). Já normalizadas. */
