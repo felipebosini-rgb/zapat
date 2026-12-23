@@ -2,6 +2,7 @@ import type { ContaId } from "../dominio/conta-id.ts";
 import type { EmpresaId } from "../dominio/empresa-id.ts";
 import type { BlocoOpcional, Entrevista, FotoDaConfiguracao } from "../dominio/entrevista.ts";
 import type { Ramo } from "../dominio/ramos.ts";
+import { lerUuid } from "../dominio/uuid.ts";
 import { type ComEmpresa, comEmpresa as comEmpresaPadrao } from "./com-empresa.ts";
 import { criarSecretariaLigar } from "./secretaria-ligar.ts";
 
@@ -35,6 +36,8 @@ export interface EntrevistaConfig {
   lerFoto(empresaId: EmpresaId): Promise<FotoDaConfiguracao>;
   /** Soma o custo (microcentavos) das chamadas da entrevista. Vazio: 0n. */
   custoDaEntrevista(empresaId: EmpresaId): Promise<bigint>;
+  /** Soma o custo das chamadas da entrevista de UMA conversa do dono. Id que não é UUID: 0n. */
+  custoNaConversa(empresaId: EmpresaId, conversaDonoId: string): Promise<bigint>;
 }
 
 interface LinhaDaEntrevista {
@@ -195,6 +198,22 @@ export function criarEntrevistaConfig({ comEmpresa }: OpcoesEntrevista): Entrevi
       );
       return BigInt(rows[0]?.total ?? "0");
     },
+
+    async custoNaConversa(empresaId, conversaDonoId) {
+      const conversaId = lerUuid(conversaDonoId);
+      if (conversaId === null) {
+        return 0n;
+      }
+      const { rows } = await comEmpresa(empresaId, (tx) =>
+        tx.query<{ total: string }>(
+          `SELECT coalesce(sum(custo_microcentavos), 0)::text AS total
+             FROM public.chamadas_dono
+            WHERE empresa_id = $1 AND conversa_dono_id = $2 AND entrevista`,
+          [empresaId, conversaId],
+        ),
+      );
+      return BigInt(rows[0]?.total ?? "0");
+    },
   };
 }
 
@@ -225,3 +244,6 @@ export const lerFoto: EntrevistaConfig["lerFoto"] = (empresaId) => padrao().lerF
 /** Custo da entrevista, com o pool da aplicação. */
 export const custoDaEntrevista: EntrevistaConfig["custoDaEntrevista"] = (empresaId) =>
   padrao().custoDaEntrevista(empresaId);
+/** Custo da entrevista numa conversa do dono, com o pool da aplicação. */
+export const custoNaConversa: EntrevistaConfig["custoNaConversa"] = (empresaId, conversaDonoId) =>
+  padrao().custoNaConversa(empresaId, conversaDonoId);

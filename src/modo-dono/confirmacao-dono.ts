@@ -17,7 +17,7 @@ import {
   TIPO_DO_SIM,
   type TipoAcao,
 } from "../dominio/modo-dono.ts";
-import { TIPOS_MUDANCA } from "../dominio/mudancas.ts";
+import { type ItemMudanca, TIPOS_MUDANCA } from "../dominio/mudancas.ts";
 import { ehSimClaro } from "../secretaria/confirmacao.ts";
 import { normalizarTexto } from "../secretaria/texto.ts";
 
@@ -33,24 +33,66 @@ export function ehFraseDoSimDaMudanca(texto: string): boolean {
   return FRASES_DO_SIM_DA_MUDANCA.some((frase) => n === frase || n === `sim ${frase}`);
 }
 
+/** As frases de "sim" de cada direção de `ligar_secretaria` (já normalizadas, sem "sim " antes). */
+const FRASES_DE_LIGAR: Readonly<Record<"ligar" | "desligar", readonly string[]>> = {
+  ligar: ["pode ligar", "liga", "ligar"],
+  desligar: ["pode desligar", "desliga", "desligar"],
+};
+
+/**
+ * A direção de um resumo de `ligar_secretaria`, pelos itens (`depois.ligada`). `null` sem itens ou
+ * com itens de direções misturadas.
+ */
+function direcaoDaLigacao(
+  itens: readonly ItemMudanca[] | null | undefined,
+): "ligar" | "desligar" | null {
+  if (itens === null || itens === undefined || itens.length === 0) {
+    return null;
+  }
+  if (itens.every((i) => i.alvo === "secretaria" && i.depois.ligada === true)) {
+    return "ligar";
+  }
+  if (itens.every((i) => i.alvo === "secretaria" && i.depois.ligada === false)) {
+    return "desligar";
+  }
+  return null;
+}
+
+/** A frase é uma das de `FRASES_DE_LIGAR` da direção, por igualdade exata, sem "?". */
+function ehFraseDeLigar(texto: string, direcao: "ligar" | "desligar"): boolean {
+  if (/[?？]/.test(texto)) {
+    return false;
+  }
+  const n = normalizarTexto(texto);
+  return FRASES_DE_LIGAR[direcao].some((frase) => n === frase || n === `sim ${frase}`);
+}
+
 /**
  * Todas as mensagens são um "sim" claro para uma ação deste tipo? Sem mensagem, nunca. Nas
  * mudanças de configuração, cada mensagem também pode ser uma frase de `ehFraseDoSimDaMudanca`
- * (D38); nos outros tipos, só o "sim" claro de sempre.
+ * (D38); nos outros tipos, só o "sim" claro de sempre. Em `ligar_secretaria`, com os `itens` da
+ * ação, valem também as frases da direção do resumo ("pode ligar" num resumo de ligar; "pode
+ * desligar" num de desligar). "pode ligar" num resumo de desligar não é sim, e o contrário também não.
  */
-export function ehSimDoDono(textos: readonly string[], tipo: TipoAcao): boolean {
+export function ehSimDoDono(
+  textos: readonly string[],
+  tipo: TipoAcao,
+  itens?: readonly ItemMudanca[] | null,
+): boolean {
   if (textos.length === 0) {
     return false;
   }
   const tipoDoSim = TIPO_DO_SIM[tipo];
   const ehMudanca = (TIPOS_MUDANCA as readonly string[]).includes(tipo);
+  const direcao = tipo === "ligar_secretaria" ? direcaoDaLigacao(itens) : null;
   return textos.every(
     (t) =>
       ehSimClaro(t, {
         ...(tipoDoSim === undefined ? {} : { tipo: tipoDoSim }),
         palavrasExtras: PALAVRAS_EXTRAS_DO_SIM[tipo],
       }) ||
-      (ehMudanca && ehFraseDoSimDaMudanca(t)),
+      (ehMudanca && ehFraseDoSimDaMudanca(t)) ||
+      (direcao !== null && ehFraseDeLigar(t, direcao)),
   );
 }
 

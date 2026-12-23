@@ -269,6 +269,11 @@ export interface ConfigAmbienteSecretaria {
   readonly estrategia: EstrategiaSecretaria;
   /** Mensagens de teste do simulador por empresa por dia (pergunta 9). */
   readonly simuladorPorDia: number;
+  /**
+   * Teto de custo da entrevista guiada, por empresa, em microcentavos (SECRETARIA_ENTREVISTA_TETO_CENTAVOS,
+   * padrão 300 centavos). Separado do teto comum de cada conversa.
+   */
+  readonly tetoEntrevistaMicrocentavos: bigint;
 }
 
 function lerInteiroNaFaixa(
@@ -385,6 +390,16 @@ export function lerConfigSecretaria(env: Ambiente = process.env): ConfigAmbiente
       1,
       100_000,
     ),
+    tetoEntrevistaMicrocentavos:
+      BigInt(
+        lerInteiroNaFaixa(
+          "SECRETARIA_ENTREVISTA_TETO_CENTAVOS",
+          env.SECRETARIA_ENTREVISTA_TETO_CENTAVOS,
+          300,
+          1,
+          10_000,
+        ),
+      ) * MICROCENTAVOS_POR_CENTAVO,
   };
 }
 

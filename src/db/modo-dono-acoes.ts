@@ -300,6 +300,11 @@ export interface AcaoDaConversa {
    * `fila` não decifra, não é JSON ou não tem a forma certa (nunca lança por dado ilegível).
    */
   readonly fila: FilaDaAcao;
+  /**
+   * Os itens da mudança (só de ação de configuração), lidos dos mesmos dados decifrados da fila. `null`
+   * se a ação é de agenda ou se os dados não decifram ou não têm a forma certa (nunca lança).
+   */
+  readonly itens: readonly ItemMudanca[] | null;
 }
 
 export type ResultadoExecucao =
@@ -2114,26 +2119,34 @@ export function criarModoDonoAcoes({ comEmpresa, cofre }: OpcoesModoDonoAcoes): 
       expiraEm: l.expira_em,
       venceu: l.venceu,
       resumo: resumoLegivel(cifrador, l.resumo),
-      fila: filaLegivel(cifrador, l.dados),
+      ...dadosLegiveis(cifrador, l.dados, l.tipo),
     };
   }
 
   /**
-   * A fila da ação (D74). `FILA_VAZIA` quando a chave `fila` não existe, os dados não decifram, não
-   * são JSON ou a fila não tem a forma certa. Nunca lança por dado ilegível.
+   * A fila da ação (D74) e os itens da mudança, de UMA decifragem dos dados. A fila é `FILA_VAZIA`
+   * quando a chave `fila` não existe, os dados não decifram, não são JSON ou a fila não tem a forma
+   * certa. Os itens são `null` para ação de agenda ou dado ilegível. Nunca lança por dado ilegível.
    */
-  function filaLegivel(cifrador: CifradorEmpresa, valor: Buffer): FilaDaAcao {
+  function dadosLegiveis(
+    cifrador: CifradorEmpresa,
+    valor: Buffer,
+    tipo: TipoAcao,
+  ): { readonly fila: FilaDaAcao; readonly itens: readonly ItemMudanca[] | null } {
     const json = decifrarOu(cifrador, "acoes_dono.dados", valor, "");
     let bruto: unknown;
     try {
       bruto = JSON.parse(json);
     } catch {
-      return FILA_VAZIA;
+      return { fila: FILA_VAZIA, itens: null };
     }
     if (typeof bruto !== "object" || bruto === null || Array.isArray(bruto)) {
-      return FILA_VAZIA;
+      return { fila: FILA_VAZIA, itens: null };
     }
-    return lerFila((bruto as Record<string, unknown>).fila) ?? FILA_VAZIA;
+    const fila = lerFila((bruto as Record<string, unknown>).fila) ?? FILA_VAZIA;
+    const dados = lerDados(tipo, json);
+    const itens = dados !== null && "itens" in dados ? dados.itens : null;
+    return { fila, itens };
   }
 
   /** O resumo decifrado, ou `null` se não decifra (nunca lança, nunca leva texto de erro). */
