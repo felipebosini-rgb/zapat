@@ -213,6 +213,45 @@ describe("lerConteudoLigada", () => {
   });
 });
 
+describe("conteúdo do aviso: valor que o dono decide e pago na reserva (revisão 1, R19)", () => {
+  it("C1c: aviso antigo, sem a chave limiteDonoCentavos, continua legível (e sem o campo)", () => {
+    const lido = lerConteudoLigada(conteudoBase());
+    expect(lido).not.toBeNull();
+    expect(lido).not.toHaveProperty("limiteDonoCentavos");
+  });
+
+  it("C1d: limiteDonoCentavos é inteiro de 0 a 100.000.000, ou nulo (sem limite); o resto é ilegível", () => {
+    const com = (limite: unknown) => ({ ...conteudoBase(), limiteDonoCentavos: limite });
+    expect(lerConteudoLigada(com(null))?.limiteDonoCentavos).toBeNull();
+    expect(lerConteudoLigada(com(0))?.limiteDonoCentavos).toBe(0);
+    expect(lerConteudoLigada(com(100_000_000))?.limiteDonoCentavos).toBe(100_000_000);
+    expect(lerConteudoLigada(com(99_900))?.limiteDonoCentavos).toBe(99_900);
+    expect(lerConteudoLigada(com(-1))).toBeNull();
+    expect(lerConteudoLigada(com(1.5))).toBeNull();
+    expect(lerConteudoLigada(com(100_000_001))).toBeNull();
+  });
+
+  it("C1e: cobrarOnline só aceita true; false é ilegível (o campo só existe quando cobra)", () => {
+    const com = (valor: unknown) => ({
+      ...conteudoBase(),
+      servicos: [{ ...conteudoBase().servicos[0], cobrarOnline: valor }],
+    });
+    expect(lerConteudoLigada(com(true))).not.toBeNull();
+    expect(lerConteudoLigada(com(false))).toBeNull();
+  });
+
+  it("C1e: a linha do serviço que cobra na reserva termina em ', pago na reserva'", () => {
+    const base = { nome: "Corte", tipoPreco: "fixo" as const, precoCentavos: 5000 };
+    expect(linhaDoServico({ ...base, descontoMaximoPct: null, cobrarOnline: true })).toBe(
+      "Corte: R$ 50,00, pago na reserva",
+    );
+    expect(linhaDoServico({ ...base, descontoMaximoPct: 10, cobrarOnline: true })).toBe(
+      "Corte: R$ 50,00, desconto de até 10%, pago na reserva",
+    );
+    expect(linhaDoServico({ ...base, descontoMaximoPct: null })).toBe("Corte: R$ 50,00");
+  });
+});
+
 describe("textoDasConversasAbertas", () => {
   it("zero, um e mais de um", () => {
     expect(textoDasConversasAbertas(0)).toBe("Nenhuma conversa de cliente está aberta agora.");

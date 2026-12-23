@@ -48,6 +48,13 @@ Armadilhas já medidas neste repositório, com origem e data. Só entra o que fo
 - **O relógio do banco (`clock_timestamp()`) não deixa testar o instante exato de um limite.** Mutante de `>=` por `>` contra ele sobrevive; teste um pouco antes e um pouco depois. Origem: idem.
 - **Dois clones no mesmo ambiente:** crie um banco `*_teste` por clone (dono `zapat_owner`) e aponte `DATABASE_URL_*_TESTE` para ele; o Vitest não sobrescreve variável já definida. O dbmate exige `?sslmode=disable`. Origem: idem.
 - **`mp_pagamento` só aceita de 1 a 20 dígitos**; identificador de teste como "B1" é recusado. Origem: idem.
+- **Reserva `proposto` em teste: use `semearReserva`** (`test/ajudantes/pagamento.ts`). O banco só aceita `proposto` com ator do link ou da secretária e com a cobrança na mesma transação. Origem: fatia 2.1c-2 PR B, 23/12/2026.
+- **`aplicar` recusa item com `antes` igual a `depois`** (`dado_invalido`). Para testar divergência, o `depois` precisa mudar. Origem: idem.
+- **`UPDATE` de semeadura em empresa sem linha em `secretaria_config` não muda nada e não avisa** (`forcarLigadaComoDono`). Crie a linha antes, com `darNomeAtendente`. Origem: idem.
+- **O cenário de orçamentos já cria a profissional "Bia"**, e `semearProfissional` usa "Ju". Outro nome igual na empresa dá `23505`. Origem: idem.
+- **Com `exactOptionalPropertyTypes`, campo `.optional()` do zod pede `?: T | undefined` na interface.** Origem: idem.
+- **Desativar serviço não confere o mínimo da secretária:** ela fica ligada, mas parada (R20). Origem: idem.
+- **A suíte inteira leva mais de 25 min num contêiner de 4 núcleos com outra tarefa rodando.** O reporter só escreve no fim: arquivo de log vazio não é travamento. Origem: idem.
 
 ## Modelo e ferramentas
 

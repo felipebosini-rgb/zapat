@@ -80,6 +80,8 @@ export interface ServicoNoAviso {
   readonly precoCentavos: number;
   /** Desconto próprio do serviço (`null` = o serviço segue o desconto geral). */
   readonly descontoMaximoPct: number | null;
+  /** Só presente (`true`) quando a cobrança na reserva está ligada para o serviço. */
+  readonly cobrarOnline?: true | undefined;
 }
 
 export interface ConteudoLigada {
@@ -89,6 +91,11 @@ export interface ConteudoLigada {
   readonly totalServicos: number;
   /** Desconto máximo que a secretária dá sozinha, nos serviços sem desconto próprio. */
   readonly descontoMaximoPct: number;
+  /**
+   * Valor (em centavos) acima do qual o dono decide a mudança; `null` = sem limite. Ausente nos
+   * avisos gravados antes desta versão: o e-mail não tem a linha.
+   */
+  readonly limiteDonoCentavos?: number | null | undefined;
 }
 
 const servicoSchema = z.strictObject({
@@ -96,6 +103,7 @@ const servicoSchema = z.strictObject({
   tipoPreco: z.enum(TIPOS_PRECO),
   precoCentavos: z.number().int().min(0).max(100_000_000),
   descontoMaximoPct: z.number().int().min(0).max(100).nullable(),
+  cobrarOnline: z.literal(true).optional(),
 });
 
 const conteudoSchema = z
@@ -104,6 +112,7 @@ const conteudoSchema = z
     servicos: z.array(servicoSchema).max(SERVICOS_NO_AVISO_MAX),
     totalServicos: z.number().int().min(0),
     descontoMaximoPct: z.number().int().min(0).max(100),
+    limiteDonoCentavos: z.number().int().min(0).max(100_000_000).nullable().optional(),
   })
   .refine((c) => c.totalServicos >= c.servicos.length, {
     message: "totalServicos menor que a lista",
@@ -115,11 +124,15 @@ export function lerConteudoLigada(bruto: unknown): ConteudoLigada | null {
   return lido.success ? lido.data : null;
 }
 
-/** Uma linha da lista de preços: "Corte: R$ 50,00", "Barba: a partir de R$ 35,00, desconto de até 10%". */
+/**
+ * Uma linha da lista de preços: "Corte: R$ 50,00", "Barba: a partir de R$ 35,00, desconto de até 10%",
+ * "Corte: R$ 50,00, pago na reserva" (o serviço cobra na reserva).
+ */
 export function linhaDoServico(s: ServicoNoAviso): string {
   const preco = rotuloDoPreco(s.tipoPreco, s.precoCentavos) ?? "sob orçamento";
   const desconto = s.descontoMaximoPct === null ? "" : `, desconto de até ${s.descontoMaximoPct}%`;
-  return `${s.nome}: ${preco}${desconto}`;
+  const reserva = s.cobrarOnline === true ? ", pago na reserva" : "";
+  return `${s.nome}: ${preco}${desconto}${reserva}`;
 }
 
 // ---------------------------------------------------------------------------------------------

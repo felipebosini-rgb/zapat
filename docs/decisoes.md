@@ -567,3 +567,19 @@ Rulings do diretor na PR A, a informar ao Felipe:
 | Mensagem que saiu da fila sem resposta ganha no histórico do modelo um texto neutro logo depois dela | Sem ele, o modelo veria a antiga e a nova como duas perguntas em aberto e responderia as duas. Limites: não foi medido se o modelo real obedece; e o texto não entra se a mensagem nova chegar no meio de um turno que atravessou o desligar e ligar e depois caiu |
 | Desligar e ligar enquanto o modelo pensa: a resposta em curso sai, e a mensagem que chegou nesse intervalo é dada como tratada | Mesma regra do que fica para trás. Custo: o cliente precisa escrever de novo |
 | A tela e o e-mail dizem que ela responde "assim que o WhatsApp estiver conectado" | Até a 1.4 não há WhatsApp ligado ao sistema. Custo: trocar o texto na 1.4 |
+
+### PR B (banco da entrevista, 23/12/2026)
+
+Rulings do diretor, a informar ao Felipe:
+
+| Decisão | Motivo e custo se eu estiver errado |
+| --- | --- |
+| O diretor foi o Opus 5.6, não o Fable | Era o modelo da sessão. Programador (Haiku) e revisor (Opus) seguiram a regra |
+| O assunto "contato" também fica resolvido quando o dono informa o endereço | O endereço é gravado por outro tipo de mudança (`mudar_atendimento`); como estava no plano, a pergunta se repetiria. Custo: nenhum conhecido |
+| Coluna `aviso_na_ligacao`, que não estava no plano | O histórico precisa dizer que o e-mail daquela mudança sai ao ligar. Custo: uma coluna |
+| O e-mail da primeira ligação ganhou o valor acima do qual o dono decide e a marca "pago na reserva" | O e-mail da mudança é adiado para ele; sem isso, essas duas nunca chegariam. Custo: uma linha a mais |
+| Quem já ligou a secretária uma vez não recebe oferta de ligar na entrevista | Se está desligada, foi escolha do dono. Custo: ele liga no painel ou pedindo |
+| `ligar_secretaria` não aceita "pode ligar" como "sim" | O mesmo tipo serve para desligar, e "pode ligar" num resumo de desligar seria um "sim" errado. Custo: o dono responde "sim" |
+| Por mensagem, ninguém fica sem nenhum serviço | Profissional sem serviço some da agenda sem aviso. Custo: tirar o último serviço só no painel |
+| Mudança gravada por versão mais nova aparece como "Mudança de uma versão mais nova do sistema.", sem desfazer | Desfazer sem entender poderia gravar errado. Custo: esperar a atualização |
+| Na pergunta 7, a sugestão "Costumam ser: ..." continua como no texto aprovado | Vem depois da pergunta do desconto e pode soar estranha. O Felipe pode corrigir o texto na PR C |

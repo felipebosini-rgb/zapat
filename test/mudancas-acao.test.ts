@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { cancelar, editarProfissionalComServicos } from "../src/db/agenda.ts";
 import { comCanalDeAuditoria } from "../src/db/canal-auditoria.ts";
 import { obterCofre } from "../src/db/chaves.ts";
 import type { ComEmpresa, OpcoesComEmpresa, Transacao } from "../src/db/com-empresa.ts";
@@ -23,13 +24,17 @@ import {
   abrirTransacaoApp,
   cifradoDeTeste,
   comoDonoAtor,
+  diaDeHoje,
   esperarBloqueioPor,
   fecharAmbiente,
+  inserirAgendamento,
   limparTudo,
   pidDe,
   semearProfissional,
   semearServico,
+  sp,
 } from "./ajudantes/agenda.ts";
+import { darNomeAtendente } from "./ajudantes/ligar.ts";
 import {
   abrirConversaDono,
   type CenaDono,
@@ -137,6 +142,15 @@ async function preparar(m: Mundo, e: EntradaMudanca) {
 
 const executar = (m: Mundo, acaoId: string, ctx: VezDono = m.ctx) =>
   m.c.m.acoes.executarAcao(ctx, acaoId);
+
+/** Executa e exige o caminho de sucesso (o tipo do resultado fica estreito para ler o texto). */
+async function executarOk(m: Mundo, acaoId: string) {
+  const r = await executar(m, acaoId);
+  if (!r.ok) {
+    throw new Error("executar recusado");
+  }
+  return r;
+}
 
 /** Dono de outra empresa, para as cifras de teste (MP-E15) e a fronteira de MP-K6. */
 async function outraEmpresa(): Promise<EmpresaId> {
@@ -469,6 +483,142 @@ describe("MP-E: preparar e executar", () => {
       expect(tipos).toEqual([{ tipo: entrada.tipo }]);
       expect(await estadoDaAcao(m, p.acaoId)).toMatchObject({ estado: "confirmada" });
     }
+  });
+
+  it("MP-E16 os quatro tipos da entrevista, preparados e executados: confirmada, o texto de sucesso de cada um e o efeito no banco", async () => {
+    const m = await mundo();
+    const c = m.c;
+    await painel(
+      m,
+      "INSERT INTO public.secretaria_config (empresa_id) VALUES ($1) ON CONFLICT (empresa_id) DO NOTHING",
+      [c.empresa],
+    );
+    await darNomeAtendente(a, c.empresa);
+    const criarDois = await preparar(m, {
+      tipo: "criar_servicos",
+      itens: [
+        {
+          alvo: "servico",
+          id: randomUUID(),
+          nome: "Pé",
+          antes: null,
+          depois: { nome: "Pé", duracaoMin: 30, precoCentavos: 4000, tipoPreco: "fixo" },
+        },
+        {
+          alvo: "servico",
+          id: randomUUID(),
+          nome: "Mão",
+          antes: null,
+          depois: { nome: "Mão", duracaoMin: 30, precoCentavos: 3500, tipoPreco: "fixo" },
+        },
+      ],
+      resumo: "Criar Pé e Mão.",
+      rotulo: "Pé e Mão",
+    });
+    const r1 = await executarOk(m, criarDois.acaoId);
+    expect(r1).toMatchObject({ estado: "confirmada", resultado: "ok" });
+    expect(r1.texto).toBe(textoDoSucesso("criar_servicos", "Pé e Mão"));
+    expect(
+      await consulta<{ nome: string }>(
+        m,
+        "SELECT nome FROM public.servicos WHERE nome IN ('Pé', 'Mão') ORDER BY nome",
+      ),
+    ).toEqual([{ nome: "Mão" }, { nome: "Pé" }]);
+
+    const equipe = await preparar(m, {
+      tipo: "mudar_equipe",
+      itens: [
+        {
+          alvo: "profissional",
+          id: randomUUID(),
+          nome: "Renata",
+          antes: null,
+          depois: { nome: "Renata", servicos: [{ id: c.servico, nome: "Corte" }] },
+        },
+      ],
+      resumo: "Incluir a Renata.",
+      rotulo: "Renata",
+    });
+    const r2 = await executarOk(m, equipe.acaoId);
+    expect(r2).toMatchObject({ estado: "confirmada", resultado: "ok" });
+    expect(r2.texto).toBe(textoDoSucesso("mudar_equipe", "Renata"));
+    expect(
+      await consulta<{ nome: string }>(
+        m,
+        "SELECT p.nome FROM public.profissionais p JOIN public.profissionais_servicos ps ON ps.profissional_id = p.id WHERE p.nome = 'Renata' AND ps.servico_id = $1",
+        [c.servico],
+      ),
+    ).toEqual([{ nome: "Renata" }]);
+
+    const perguntas = await preparar(m, {
+      tipo: "mudar_perguntas",
+      itens: [
+        {
+          alvo: "servico_perguntas",
+          id: c.servico,
+          nome: "Corte",
+          antes: [],
+          depois: ["Qual o tamanho do cabelo?"],
+        },
+      ],
+      resumo: "Uma pergunta no Corte.",
+      rotulo: "Corte",
+    });
+    const r3 = await executarOk(m, perguntas.acaoId);
+    expect(r3).toMatchObject({ estado: "confirmada", resultado: "ok" });
+    expect(r3.texto).toBe(textoDoSucesso("mudar_perguntas", "Corte"));
+    expect(
+      await consulta<{ perguntas: string[] }>(
+        m,
+        "SELECT perguntas_orcamento AS perguntas FROM public.servicos WHERE id = $1",
+        [c.servico],
+      ),
+    ).toEqual([{ perguntas: ["Qual o tamanho do cabelo?"] }]);
+
+    const ligar = await preparar(m, {
+      tipo: "ligar_secretaria",
+      itens: [{ alvo: "secretaria", antes: { ligada: false }, depois: { ligada: true } }],
+      resumo: "Ligar a secretária.",
+      rotulo: "Ligar",
+    });
+    const r4 = await executarOk(m, ligar.acaoId);
+    expect(r4).toMatchObject({ estado: "confirmada", resultado: "ok" });
+    expect(r4.texto).toBe(textoDoSucesso("ligar_secretaria", "Ligar"));
+    expect(
+      await consulta<{ ligada: boolean }>(
+        m,
+        "SELECT ligada FROM public.secretaria_config WHERE empresa_id = $1",
+        [c.empresa],
+      ),
+    ).toEqual([{ ligada: true }]);
+    expect(await contar(m, "mudancas_config")).toBe(4);
+  });
+
+  it("MP-E8b nome de profissional repetido na execução (a equipe mudou no meio): falhou nome_repetido com o texto de profissional", async () => {
+    const m = await mundo();
+    const p = await preparar(m, {
+      tipo: "mudar_equipe",
+      itens: [
+        {
+          alvo: "profissional",
+          id: randomUUID(),
+          nome: "Renata",
+          antes: null,
+          depois: { nome: "Renata", servicos: [{ id: m.c.servico, nome: "Corte" }] },
+        },
+      ],
+      resumo: "Incluir a Renata.",
+      rotulo: "Renata",
+    });
+    await semearProfissional(a, m.c.empresa, { nome: "Renata" });
+    const r = await executar(m, p.acaoId);
+    expect(r).toMatchObject({ ok: true, estado: "falhou", resultado: "nome_repetido" });
+    if (!r.ok) {
+      throw new Error("executar recusado");
+    }
+    expect(r.texto).toBe(textoDaFalha("nome_repetido", "mudar_equipe"));
+    expect(r.texto).toContain("já existe um profissional com esse nome");
+    expect(await contar(m, "mudancas_config")).toBe(0);
   });
 
   it("MP-E4 entradas recusadas: dado_invalido (5) e vez_perdida (1), nenhuma ação criada", async () => {
@@ -1405,6 +1555,264 @@ describe("MP-K: concorrência", () => {
       // O caso só prova o impasse se houve preço gravado e preço desfeito (não só horário).
       expect(precoGravado).toBeGreaterThan(0);
       expect(precoDesfeito).toBeGreaterThan(0);
+    } finally {
+      await fecharAmbiente(b);
+    }
+  }, 90_000);
+
+  it("MP-K10 (D14, T1) carga por tipo: mudar_equipe e mudar_perguntas, cada uma aplicada e desfeita, com o painel mexendo em profissionais, serviços, regras, empresa e agenda; 16 conexões, 20 s; nenhum 40P01", async () => {
+    // Ambiente próprio com 16 conexões, como MP-K8. Dentro de 20 s o laço roda o que couber.
+    const b = await abrirAmbiente(16);
+    try {
+      const c = await cenaDono(b);
+      const m: Mundo = { c, ctx: await vezDono(c, await abrirConversaDono(c)) };
+      const mudancas = criarMudancasConfig({ comEmpresa: b.comEmpresa });
+      const painelOrc = criarOrcamentosPainel({
+        comEmpresa: b.comEmpresa,
+        cofre: obterCofre(),
+        armazenamento: null,
+      });
+      const barba = await semearServico(b, c.empresa, { nome: "Barba" });
+      const lia = await semearProfissional(b, c.empresa, { nome: "Lia", servicos: [c.servico] });
+      const teo = await semearProfissional(b, c.empresa, { nome: "Teo", servicos: [c.servico] });
+      const corte = { id: c.servico, nome: "Corte" };
+      const barbaRef = { id: barba, nome: "Barba" };
+      const vinculosDe = (profissional: string) =>
+        consulta<{ id: string; nome: string }>(
+          m,
+          `SELECT s.id, s.nome FROM public.profissionais_servicos ps
+             JOIN public.servicos s ON s.id = ps.servico_id
+            WHERE ps.profissional_id = $1 ORDER BY lower(s.nome), s.id`,
+          [profissional],
+        );
+      const perguntasDe = async (): Promise<string[]> =>
+        (
+          await consulta<{ perguntas: string[] }>(
+            m,
+            "SELECT perguntas_orcamento AS perguntas FROM public.servicos WHERE id = $1",
+            [c.servico],
+          )
+        )[0]?.perguntas ?? [];
+      // Um dia útil novo a cada rodada, às 10h (o sábado da cena tem horário curto).
+      const diaUtil = (k: number): string => {
+        let d = new Date(`${diaDeHoje(3)}T12:00:00Z`);
+        let uteis = -1;
+        for (;;) {
+          const dia = d.getUTCDay();
+          if (dia >= 1 && dia <= 5) {
+            uteis += 1;
+            if (uteis === k) {
+              return d.toISOString().slice(0, 10);
+            }
+          }
+          d = new Date(d.getTime() + 86_400_000);
+        }
+      };
+      const fimLaco = Date.now() + 20_000;
+      let rodadas = 0;
+      const aplicadas = { mudar_equipe: 0, mudar_perguntas: 0 };
+      const desfeitas = { mudar_equipe: 0, mudar_perguntas: 0 };
+      const erros: string[] = [];
+      let anterior: {
+        readonly id: string;
+        readonly tipo: "mudar_equipe" | "mudar_perguntas";
+      } | null = null;
+      while (Date.now() < fimLaco && rodadas < 1000) {
+        rodadas += 1;
+        const par = rodadas % 2 === 0;
+        const tipo = par ? "mudar_equipe" : "mudar_perguntas";
+        // T1: o `antes` é o que está no banco agora (a rodada anterior pode ter mexido nele).
+        let entrada: EntradaMudanca;
+        if (tipo === "mudar_equipe") {
+          const antes = await vinculosDe(lia);
+          const depois = antes.length === 1 ? [corte, barbaRef] : [corte];
+          entrada = {
+            tipo,
+            itens: [
+              {
+                alvo: "profissional",
+                id: lia,
+                nome: "Lia",
+                antes: { servicos: antes },
+                depois: { servicos: depois },
+              },
+            ],
+            resumo: "Equipe da Lia",
+            rotulo: "Lia",
+          };
+        } else {
+          const antes = await perguntasDe();
+          const depois = antes.length === 0 ? ["Qual o tamanho do cabelo?"] : [];
+          entrada = {
+            tipo,
+            itens: [{ alvo: "servico_perguntas", id: c.servico, nome: "Corte", antes, depois }],
+            resumo: "Perguntas do Corte",
+            rotulo: "Corte",
+          };
+        }
+        const p = await preparar(m, entrada);
+        // O painel grava as perguntas que leu agora (como o resto da rodada): não apaga a mudança.
+        const perguntasDoPainel = await perguntasDe();
+        // Agenda: marca um atendimento num horário novo e cancela, na mesma rodada.
+        const inicio = sp(diaUtil(rodadas), "10:00");
+        const fim = new Date(inicio.getTime() + 30 * 60_000);
+        const agenda = async () => {
+          const agendamento = await inserirAgendamento(b, {
+            empresa: c.empresa,
+            profissional: teo,
+            servico: c.servico,
+            inicio,
+            fim,
+          });
+          return cancelar(c.empresa, c.conta, agendamento, "Carga");
+        };
+        const resultados = await Promise.allSettled([
+          executar(m, p.acaoId),
+          anterior === null
+            ? Promise.resolve(null)
+            : mudancas.desfazer(c.empresa, c.conta, anterior.id),
+          editarProfissionalComServicos(c.empresa, c.conta, teo, {
+            nome: "Teo",
+            servicoIds: par ? [c.servico] : [c.servico, barba],
+          }),
+          salvarEmpresa(c.empresa, c.conta, {
+            nome: "Salão de teste",
+            endereco: par ? "Rua A, 1" : "Rua B, 2",
+            fusoHorario: "America/Sao_Paulo",
+          }),
+          alterarServico(c.empresa, c.conta, c.servico, {
+            nome: "Corte",
+            descricao: `d${rodadas}`,
+            duracaoMin: 30,
+            precoCentavos: 5000,
+          }),
+          painelOrc.salvarRegrasDoServico(c.empresa, c.conta, c.servico, {
+            tipoPreco: "fixo",
+            descontoMaximoPct: rodadas % 20,
+            perguntas: perguntasDoPainel,
+          }),
+          agenda(),
+        ]);
+        for (const r of resultados) {
+          if (r.status === "rejected") {
+            erros.push(String((r.reason as { code?: unknown } | null)?.code ?? "sem_codigo"));
+          }
+        }
+        const desfeita = resultados[1];
+        if (anterior !== null && desfeita?.status === "fulfilled" && desfeita.value?.ok) {
+          desfeitas[anterior.tipo] += 1;
+        }
+        const exec = resultados[0] as
+          | PromiseSettledResult<{ ok: boolean; estado?: string; alvoId?: string | null }>
+          | undefined;
+        if (
+          exec?.status === "fulfilled" &&
+          exec.value.ok &&
+          exec.value.estado === "confirmada" &&
+          exec.value.alvoId
+        ) {
+          aplicadas[tipo] += 1;
+          anterior = { id: exec.value.alvoId, tipo };
+        } else {
+          anterior = null;
+        }
+      }
+      expect(erros.filter((codigo) => codigo === "40P01")).toEqual([]);
+      expect(erros).toEqual([]);
+      expect(rodadas).toBeGreaterThanOrEqual(10);
+      expect(aplicadas.mudar_equipe).toBeGreaterThan(0);
+      expect(aplicadas.mudar_perguntas).toBeGreaterThan(0);
+      expect(desfeitas.mudar_equipe).toBeGreaterThan(0);
+      expect(desfeitas.mudar_perguntas).toBeGreaterThan(0);
+    } finally {
+      await fecharAmbiente(b);
+    }
+  }, 90_000);
+
+  // Carga, não prova da trava de profissionais: tirar essa trava (src/db/mudancas-config.ts) não faz
+  // este teste falhar. Quem protege a trava é o EM-L1 (test/entrevista-mudancas.test.ts), que falha.
+  it("MP-K10b (revisão 1, C11) mudar_equipe nas 3 pessoas que o painel edita: sem 40P01 e sem erro; a mudança e o painel têm sucesso", async () => {
+    const b = await abrirAmbiente(16);
+    try {
+      const c = await cenaDono(b);
+      const m: Mundo = { c, ctx: await vezDono(c, await abrirConversaDono(c)) };
+      const nomes = ["Lia", "Teo", "Rita"] as const;
+      const pessoas: string[] = [];
+      for (const nome of nomes) {
+        pessoas.push(await semearProfissional(b, c.empresa, { nome, servicos: [c.servico] }));
+      }
+      const barba = await semearServico(b, c.empresa, { nome: "Barba" });
+      const corte = { id: c.servico, nome: "Corte" };
+      const barbaRef = { id: barba, nome: "Barba" };
+      const vinculosDe = (profissional: string) =>
+        consulta<{ id: string; nome: string }>(
+          m,
+          `SELECT s.id, s.nome FROM public.profissionais_servicos ps
+             JOIN public.servicos s ON s.id = ps.servico_id
+            WHERE ps.profissional_id = $1 ORDER BY lower(s.nome), s.id`,
+          [profissional],
+        );
+      const fimLaco = Date.now() + 20_000;
+      let rodadas = 0;
+      let mudancasConfirmadas = 0;
+      const painelOk = [0, 0, 0];
+      const erros: string[] = [];
+      while (Date.now() < fimLaco && rodadas < 1000) {
+        rodadas += 1;
+        const par = rodadas % 2 === 0;
+        // O `antes` é o que está no banco agora. O depois troca de um serviço para dois (ou volta).
+        const antesDe: { id: string; nome: string }[][] = [];
+        for (const pessoa of pessoas) {
+          antesDe.push(await vinculosDe(pessoa));
+        }
+        const trocado = (antes: { id: string; nome: string }[]) =>
+          antes.length === 1 ? [corte, barbaRef] : [corte];
+        const itens: ItemMudanca[] = pessoas.map((pessoa, i) => ({
+          alvo: "profissional",
+          id: pessoa,
+          nome: nomes[i] ?? "",
+          antes: { servicos: antesDe[i] ?? [] },
+          depois: { servicos: trocado(antesDe[i] ?? []) },
+        }));
+        const p = await preparar(m, {
+          tipo: "mudar_equipe",
+          itens,
+          resumo: "Equipe das três pessoas",
+          rotulo: "Equipe",
+        });
+        // O painel edita as mesmas três pessoas na mesma rodada. Nas rodadas pares ele troca o que a
+        // mudança troca (a mudança só passa se chegar antes); nas ímpares ele regrava o que já está
+        // (a mudança passa com certeza). Os dois caminhos brigam pelas mesmas linhas nos dois casos.
+        const resultados = await Promise.allSettled([
+          executar(m, p.acaoId),
+          ...pessoas.map((pessoa, i) => {
+            const antes = antesDe[i] ?? [];
+            const alvo = par ? trocado(antes) : antes;
+            return editarProfissionalComServicos(c.empresa, c.conta, pessoa, {
+              nome: nomes[i] ?? "",
+              servicoIds: alvo.map((s) => s.id),
+            });
+          }),
+        ]);
+        for (const [i, r] of resultados.entries()) {
+          if (r.status === "rejected") {
+            erros.push(String((r.reason as { code?: unknown } | null)?.code ?? "sem_codigo"));
+          } else if (i > 0) {
+            painelOk[i - 1] = (painelOk[i - 1] ?? 0) + 1;
+          }
+        }
+        const exec = resultados[0] as
+          | PromiseSettledResult<{ ok: boolean; estado?: string }>
+          | undefined;
+        if (exec?.status === "fulfilled" && exec.value.ok && exec.value.estado === "confirmada") {
+          mudancasConfirmadas += 1;
+        }
+      }
+      expect(erros.filter((codigo) => codigo === "40P01")).toEqual([]);
+      expect(erros).toEqual([]);
+      expect(rodadas).toBeGreaterThanOrEqual(10);
+      expect(mudancasConfirmadas).toBeGreaterThan(0);
+      expect(painelOk.every((n) => n > 0)).toBe(true);
     } finally {
       await fecharAmbiente(b);
     }
