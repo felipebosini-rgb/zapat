@@ -1025,6 +1025,17 @@ function recusaDoErro(
   return recusa("erro_interno");
 }
 
+/**
+ * A recusa é `nada_muda` (o que o dono pediu já está como ele quer). Lê o código do resultado, nunca a
+ * frase. Uma recusa que não é `nada_muda` continua sendo recusa.
+ */
+export function ehRecusaNadaMuda(resultado: ResultadoFerramentaDono): boolean {
+  if (!resultado.erro) {
+    return false;
+  }
+  return (JSON.parse(resultado.conteudo) as { erro?: unknown }).erro === "nada_muda";
+}
+
 /** Executa uma chamada de ferramenta. Nunca lança, exceto `VezPerdidaNoTurnoDono`. */
 export async function executarFerramentaDono(
   amb: AmbienteFerramentasDono,

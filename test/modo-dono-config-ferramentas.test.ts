@@ -3020,6 +3020,38 @@ describe("4.6 ferramentas com banco", () => {
       ).toBe("trecho_repetido");
     });
 
+    it("correção 2: acrescentar um texto que já está por inteiro (sem maiúscula, acento ou pontuação final) é nada_muda; trecho parecido prepara", async () => {
+      const parecido = await rodar(
+        "preparar_informacao",
+        { modo: "acrescentar", texto_novo: "Estacionamento" },
+        ["Estacionamento"],
+      );
+      expect(parecido.json.preparado).toBe(true);
+
+      // O texto inteiro, com outra caixa e sem o ponto final.
+      const inteiro = await rodar(
+        "preparar_informacao",
+        { modo: "acrescentar", texto_novo: "aceitamos pix. estacionamento na porta" },
+        ["aceitamos pix. estacionamento na porta"],
+      );
+      expect(inteiro.json.erro).toBe("nada_muda");
+      expect(String(inteiro.json.orientacao)).toContain(
+        "Isso já está no texto de informações. Nada muda.",
+      );
+
+      // Uma linha do texto, por inteiro.
+      await ajustar(
+        "UPDATE public.secretaria_config SET informacoes_negocio = $2 WHERE empresa_id = $1",
+        [c.empresa, "Aceitamos Pix.\nEstacionamento na porta."],
+      );
+      const linha = await rodar(
+        "preparar_informacao",
+        { modo: "acrescentar", texto_novo: "Estacionamento na porta!" },
+        ["Estacionamento na porta!"],
+      );
+      expect(linha.json.erro).toBe("nada_muda");
+    });
+
     it("M1 e M2 pela ferramenta: trocar Corte 50,00 por Corte 55,00 é texto_com_valor, com o texto novo; nenhuma ação", async () => {
       await ajustar(
         "UPDATE public.secretaria_config SET informacoes_negocio = $2 WHERE empresa_id = $1",

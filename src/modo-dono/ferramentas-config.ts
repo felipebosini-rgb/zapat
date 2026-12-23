@@ -845,6 +845,33 @@ function prepararDesconto(
 // preparar_informacao (3.5)
 // ---------------------------------------------------------------------------------------------
 
+/** Para comparar texto que já está: sem acento, sem maiúscula, espaço repetido nem pontuação final. */
+function chaveDoTextoJaEscrito(t: string): string {
+  return t
+    .normalize("NFD")
+    .replace(/\p{M}/gu, "")
+    .toLowerCase()
+    .replace(/\s+/g, " ")
+    .trim()
+    .replace(/[.!?;:,]+$/u, "")
+    .trim();
+}
+
+/**
+ * O texto novo já está no texto de informações por inteiro: é o texto todo ou uma linha dele (correção
+ * 2 da PR C). Trecho parecido, como uma parte de uma linha, não conta.
+ */
+function jaEstaNoTexto(atual: string | null, novo: string): boolean {
+  if (atual === null) {
+    return false;
+  }
+  const chave = chaveDoTextoJaEscrito(novo);
+  if (chave === "") {
+    return false;
+  }
+  return [atual, ...atual.split("\n")].some((parte) => chaveDoTextoJaEscrito(parte) === chave);
+}
+
 function prepararInformacao(
   cfg: ConfiguracaoDoDono,
   e: Record<string, unknown>,
@@ -873,6 +900,13 @@ function prepararInformacao(
     textoLido = lido;
   }
   const atual = cfg.atendimento.informacoesNegocio;
+  // Correção 2 da PR C: acrescentar o que já está no texto, por inteiro, não muda nada.
+  if (modo === "acrescentar" && textoLido !== undefined && jaEstaNoTexto(atual, textoLido)) {
+    return daMontagem(
+      { tipo: "nada_muda", frase: "Isso já está no texto de informações. Nada muda." },
+      RESUMO_GRANDE_OUTRO,
+    );
+  }
   if (trecho !== undefined) {
     const n = trecho.trim() === "" || atual === null ? 0 : ocorrencias(atual, trecho);
     if (n === 0) {

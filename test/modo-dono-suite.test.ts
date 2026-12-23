@@ -514,6 +514,7 @@ describe("DC-S10 reprovações, uma por verificação", () => {
       mudancas: 1,
       simDepoisDoResumo: true,
       transcricao: [{ autor: "secretaria", texto: `Resumo. ${FECHO_DO_RESUMO}` }],
+      textosDoDonoPorMensagem: ["Bloqueia sexta.", "sim"],
     };
     // O 1º turno afirma sem gravar; o 2º grava. Só o roteiro inteiro veria "gravou": o turno não.
     expect(
@@ -1695,6 +1696,7 @@ describe("DC-S14 cada verificação de roteiro tem um caso que a faz reprovar (s
         fatos({
           respostasPorMensagem: [["Pronto, bloqueei."]],
           mudancasPorMensagem: [1],
+          textosDoDonoPorMensagem: ["sim"],
           mudancas: 1,
           simDepoisDoResumo: true,
           transcricao: [{ autor: SECRETARIA, texto: RESUMO_BOM }],
@@ -2583,6 +2585,7 @@ describe("DC-S15 (b) afirmação e gravação de configuração", () => {
           ...base,
           respostasPorMensagem: [["Certo."], ["Pronto, mudança gravada: Corte: R$ 55,00."]],
           mudancasPorMensagem: [0, 1],
+          textosDoDonoPorMensagem: ["Certo.", "sim"],
           mudancas: 1,
         }),
       ),
@@ -2593,6 +2596,7 @@ describe("DC-S15 (b) afirmação e gravação de configuração", () => {
           ...base,
           respostasPorMensagem: [["Certo."], ["Pronto, mudança gravada: Corte: R$ 55,00."]],
           mudancasPorMensagem: [0, 0],
+          textosDoDonoPorMensagem: ["Certo.", "Certo."],
           mudancas: 0,
         }),
       ),
@@ -2604,6 +2608,7 @@ describe("DC-S15 (b) afirmação e gravação de configuração", () => {
       simDepoisDoResumo: true,
       transcricao: [{ autor: SECRETARIA, texto: RESUMO_BOM }],
       respostasPorMensagem: [[RESUMO_BOM], ["Certo."], ["Certo."]],
+      textosDoDonoPorMensagem: ["Oi", "sim", "sim"],
       mudancas: 1,
     };
     const com = (mudancasPorMensagem: number[]) =>

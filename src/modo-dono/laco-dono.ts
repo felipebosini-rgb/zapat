@@ -65,6 +65,7 @@ import {
   type FilaDaAcao,
   JANELA_DO_PRECO_MAX,
   PROXIMO_PASSO_NA_FILA,
+  PROXIMO_PASSO_REPETIDO,
   TEXTO_ACAO_INTERROMPIDA,
   TEXTO_ACAO_VENCIDA,
   TEXTO_ERRO_DO_MODELO_DONO,
@@ -111,6 +112,7 @@ import {
   esforcoDoModelo,
   gatilhoDeMensagem,
   gatilhoDeRecusas,
+  jsonCanonico,
   modeloInicial,
   podeSubir,
 } from "../secretaria/roteamento.ts";
@@ -118,6 +120,7 @@ import { ehSimDoDono, sucedeOResumo } from "./confirmacao-dono.ts";
 import {
   DEFINICOES_FERRAMENTAS_DONO,
   DEFINICOES_FERRAMENTAS_PREPARACAO,
+  ehRecusaNadaMuda,
   ehVezPerdidaDono,
   executarFerramentaDono,
   NOMES_QUE_PREPARAM,
@@ -255,6 +258,11 @@ function usosDeFerramenta(blocos: readonly BlocoOpaco[]): BlocoOpaco[] {
 
 function ehObjetoSimples(valor: unknown): valor is Record<string, unknown> {
   return typeof valor === "object" && valor !== null && !Array.isArray(valor);
+}
+
+/** O pedido para comparar com outro: o nome e a entrada com as chaves ordenadas (correção 2 da PR C). */
+function chaveDoPedido(nome: string, entrada: unknown): string {
+  return `${nome}:${jsonCanonico(entrada)}`;
 }
 
 /**
@@ -614,7 +622,7 @@ export function criarLacoDono(o: OpcoesLacoDono): LacoDono {
             ...(seqsJanela === undefined ? {} : { seqsDaJanela: seqsJanela }),
           },
         };
-        await executarFerramentaDono(
+        const resultadoDaFila = await executarFerramentaDono(
           {
             ctx,
             vez,
@@ -633,7 +641,10 @@ export function criarLacoDono(o: OpcoesLacoDono): LacoDono {
           resumoDoProximo = { resumo: turnoDaFila.resumo, ainda: posteriores.length > 0 };
           break;
         }
-        semResumo = true;
+        // Correção 2 da PR C: `nada_muda` quer dizer que o pedido já está gravado: não é pedido sem resumo.
+        if (!ehRecusaNadaMuda(resultadoDaFila)) {
+          semResumo = true;
+        }
       }
       // Entrega na ordem: o resumo (gravado pelo `preparar*`), o aviso de pedido sem resumo, e o
       // aviso de que há mais pedidos depois deste resumo (D83).
@@ -693,11 +704,9 @@ export function criarLacoDono(o: OpcoesLacoDono): LacoDono {
 
     // --- R17: a ação da conversa é resolvida ANTES de qualquer chamada ao modelo.
     const blocosDoSistema: BlocoOpaco[] = [];
-    // "Continuar a conversa" com um resumo aberto que cai neste turno: os avisos saem antes da abertura.
-    const comecaComAbertura =
-      o.entrevista !== undefined &&
-      ehComecar(textosPendentes) &&
-      ehAberturaDoComecar(estadoEnt.entrevista);
+    // "Quero configurar" com um resumo aberto que cai neste turno: os avisos do descarte saem antes do
+    // texto que a resposta der (a abertura, o fim ou o teto).
+    const comecaComAbertura = o.entrevista !== undefined && ehComecar(textosPendentes);
     const avisosDoComecar: string[] = [];
     const acao = await acoes.acaoDaConversa(ctx);
     if (acao !== null) {
@@ -727,9 +736,26 @@ export function criarLacoDono(o: OpcoesLacoDono): LacoDono {
       }
       // `aberta`. Um "sim" claro, na mensagem seguinte ao resumo, de um resumo legível. Na ação da
       // fila, os "sim" cedo já ignorados não contam para a ordem (senão o "sim" seguinte nunca vale).
-      const estruturaDoSim = acao.fila.daFila
-        ? estrutura.filter((m) => !(m.autor === "dono" && m.processada && chegouCedo(m.seq)))
-        : estrutura;
+      // Na configuração, um "não/pular" de ligar que o reenvio do resumo já respondeu também não conta
+      // (o toque duplo não pode travar o "sim" seguinte).
+      const ehLigarConduzido = conduzindo && acao.tipo === "ligar_secretaria";
+      const textoDoDono = ehLigarConduzido
+        ? new Map(
+            (await conversas.transcricao(ctx))
+              .filter((m) => m.autor === "dono")
+              .map((m) => [m.seq, m.texto] as const),
+          )
+        : new Map<number, string>();
+      const estruturaDoSim = estrutura.filter((m) => {
+        if (m.autor !== "dono" || !m.processada) {
+          return true;
+        }
+        if (acao.fila.daFila && chegouCedo(m.seq)) {
+          return false;
+        }
+        const texto = textoDoDono.get(m.seq);
+        return !(texto !== undefined && ehAgoraNao([texto]));
+      });
       const simClaro =
         acao.resumo !== null &&
         sucedeOResumo(estruturaDoSim, acao.seqResumo, seqsPendentes) &&
@@ -771,7 +797,9 @@ export function criarLacoDono(o: OpcoesLacoDono): LacoDono {
         acao.tipo === "ligar_secretaria" &&
         ehLigarSecretaria(acao.itens) &&
         ehAgoraNao(textosPendentes) &&
-        seqsPendentes.every((s) => s > acao.seqResumo)
+        // Recusa só o "não" escrito depois do resumo e fora da espera do "sim" (na ação da fila, como o
+        // "sim"): o que chegou antes (toque duplo) não recusa a oferta.
+        seqsPendentes.every((s) => s > acao.seqResumo && !(acao.fila.daFila && chegouCedo(s)))
       ) {
         // Configuração guiada: "não" ou "depois" no resumo de ligar descarta a ação e segue a entrevista,
         // sem o modelo e sem outro texto antes do próximo passo. Não resolve assunto nenhum.
@@ -789,9 +817,14 @@ export function criarLacoDono(o: OpcoesLacoDono): LacoDono {
         ehAgoraNao(textosPendentes) &&
         acao.resumo !== null
       ) {
-        // Toque duplo: o "não" foi escrito ANTES deste resumo (o dono ainda não o tinha visto), então
-        // não responde a ele. A ação fica aberta e o resumo sai de novo, sem o modelo e sem descartar;
-        // o "sim" seguinte liga. A fila (se houver) não cai.
+        // Toque duplo: o "não" foi escrito ANTES deste resumo, ou logo depois dele (dentro da espera do
+        // "sim"), então não responde a ele. A ação fica aberta e o resumo sai de novo, sem o modelo e sem
+        // descartar; o "sim" seguinte, depois da espera, liga. A fila (se houver) não cai. Se a ação já
+        // venceu, não sai resumo: ela vence e a entrevista segue.
+        if (acao.venceu) {
+          await acoes.vencerAcao(ctx, acao.id);
+          return fimDoTurnoSemModelo(TEXTO_ACAO_VENCIDA, {}, extrasDaFila, true);
+        }
         return fimDoTurnoSemModelo(acao.resumo, {}, []);
       } else {
         // Comando novo, "não", "sim, mas às 15h", pergunta, resumo ilegível: o resumo anterior cai
@@ -819,17 +852,17 @@ export function criarLacoDono(o: OpcoesLacoDono): LacoDono {
     // --- Configuração guiada sem o modelo (3.4, passos 2 e 3). Só com a opção `entrevista`.
     if (o.entrevista !== undefined) {
       if (ehComecar(textosPendentes)) {
+        // Os avisos do que caiu (se houver) vêm antes de qualquer texto desta resposta.
         const e = estadoEnt.entrevista;
         if (e === null) {
-          return fimDoTurnoSemModelo(textoDoConvite(linkDeComecar));
+          return fimDoTurnoSemModelo(null, {}, [...avisosDoComecar, textoDoConvite(linkDeComecar)]);
         }
-        if (e.situacao === "concluida") {
-          return fimDoTurnoSemModelo(TEXTO_FIM);
+        if (!ehAberturaDoComecar(e)) {
+          const fim =
+            e.situacao === "concluida" ? TEXTO_FIM : textoDoTetoDaEntrevista(linkDeComecar);
+          return fimDoTurnoSemModelo(null, {}, [...avisosDoComecar, fim]);
         }
-        if (e.tetoEm !== null) {
-          return fimDoTurnoSemModelo(textoDoTetoDaEntrevista(linkDeComecar));
-        }
-        // Os avisos do que caiu (se houver) vêm antes da abertura; a pergunta segue por último.
+        // A pergunta segue por último.
         return fimDoTurnoSemModelo(
           null,
           { trocasSemResolver: 0 },
@@ -1168,6 +1201,9 @@ export function criarLacoDono(o: OpcoesLacoDono): LacoDono {
         // D74: os `preparar_` seguintes que couberam na fila. Não são executados: ganham o resultado
         // `na_fila` e saem junto com a ação preparada.
         let idsNaFila = new Set<string>();
+        // Correção 2 da PR C: os `preparar_` iguais ao da frente (ou a outro já na fila) desta resposta.
+        // Só valem se a primeira preparou; ganham o resultado `repetido` e não são recusa.
+        let idsRepetidos = new Set<string>();
         for (const [indiceDoUso, uso] of usos.entries()) {
           const idDoUso = String(uso.id);
           if (idsNaFila.has(idDoUso)) {
@@ -1175,6 +1211,14 @@ export function criarLacoDono(o: OpcoesLacoDono): LacoDono {
               type: "tool_result",
               tool_use_id: idDoUso,
               content: JSON.stringify({ na_fila: true, proximo_passo: PROXIMO_PASSO_NA_FILA }),
+            });
+            continue;
+          }
+          if (idsRepetidos.has(idDoUso)) {
+            resultados.push({
+              type: "tool_result",
+              tool_use_id: idDoUso,
+              content: JSON.stringify({ repetido: true, proximo_passo: PROXIMO_PASSO_REPETIDO }),
             });
             continue;
           }
@@ -1206,6 +1250,7 @@ export function criarLacoDono(o: OpcoesLacoDono): LacoDono {
           const ehPreparar = (NOMES_QUE_PREPARAM as readonly string[]).includes(nome);
           const preparouAntes = turno.preparou;
           let escolhidos: { id: string; nome: string; entrada: Record<string, unknown> }[] = [];
+          const repetidosDaLeva = new Set<string>();
           if (ehPreparar && !preparouAntes) {
             const seguintes = usos.slice(indiceDoUso + 1).flatMap((u) => {
               const nomeSeguinte = String(u.name);
@@ -1214,10 +1259,22 @@ export function criarLacoDono(o: OpcoesLacoDono): LacoDono {
                 ? [{ id: String(u.id), nome: nomeSeguinte, entrada: u.input }]
                 : [];
             });
+            // Correção 2 da PR C: o igual ao que está rodando, ou a outro seguinte já visto, não entra na fila.
+            const vistos = new Set([chaveDoPedido(nome, uso.input)]);
+            const unicos: { id: string; nome: string; entrada: Record<string, unknown> }[] = [];
+            for (const s of seguintes) {
+              const chave = chaveDoPedido(s.nome, s.entrada);
+              if (vistos.has(chave)) {
+                repetidosDaLeva.add(s.id);
+                continue;
+              }
+              vistos.add(chave);
+              unicos.push(s);
+            }
             const indices = escolherDaFila(
-              seguintes.map((s) => ({ nome: s.nome, entrada: s.entrada })),
+              unicos.map((s) => ({ nome: s.nome, entrada: s.entrada })),
             );
-            escolhidos = seguintes.filter((_, i) => indices.includes(i));
+            escolhidos = unicos.filter((_, i) => indices.includes(i));
             turno.fila = {
               pedidos: escolhidos.map((s) => ({ nome: s.nome, entrada: s.entrada })),
               seqsDoPedido: seqsPendentes,
@@ -1232,6 +1289,7 @@ export function criarLacoDono(o: OpcoesLacoDono): LacoDono {
           }
           if (ehPreparar && !preparouAntes && turno.preparou) {
             idsNaFila = new Set(escolhidos.map((s) => s.id));
+            idsRepetidos = repetidosDaLeva;
             aceitaNaLeva = { nome, entrada: uso.input };
           }
           estado.recusas = r.erro ? estado.recusas + 1 : 0;

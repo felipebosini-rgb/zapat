@@ -22,6 +22,7 @@ import {
   textoDoTetoDaEntrevista,
 } from "../src/dominio/entrevista.ts";
 import {
+  TEXTO_ACAO_VENCIDA,
   TEXTO_FILA_DESCARTADA,
   TEXTO_HA_MAIS_PEDIDOS,
   TEXTO_PEDIDO_SEM_RESUMO,
@@ -35,6 +36,8 @@ import { ehSimDoDono } from "../src/modo-dono/confirmacao-dono.ts";
 import {
   DEFINICOES_FERRAMENTAS_DONO,
   DEFINICOES_FERRAMENTAS_PREPARACAO,
+  NOMES_FERRAMENTAS_DONO,
+  NOMES_FERRAMENTAS_PREPARACAO,
 } from "../src/modo-dono/ferramentas-dono.ts";
 import type { MensagemDono } from "../src/modo-dono/laco-dono.ts";
 import type { PedidoModelo } from "../src/secretaria/modelo.ts";
@@ -62,6 +65,7 @@ import {
   cenaVazia,
   ctxDono,
   deslocarJanelaDono,
+  envelhecerAcao,
   indiceDe,
   type MundoLacoDono,
   montarLacoDono,
@@ -361,7 +365,7 @@ describe("EL os sim da configuração e a oferta de ligar", () => {
   it.each(["não", "depois"])(
     "EL9 '%s' na oferta descarta o resumo, segue para a pergunta de contato, e não resolve nada",
     async (resposta) => {
-      const w = await mundo([], { ofertas: 0 });
+      const w = await mundo([], { ofertas: 0, esperaDoResumoDaFilaMs: 0 });
       await falar(w, "Quero configurar");
       expect(await falar(w, resposta)).toEqual([Q("contato")]);
       expect(await acoesAbertas(w)).toBe(0);
@@ -371,7 +375,7 @@ describe("EL os sim da configuração e a oferta de ligar", () => {
   );
 
   it("EL10 todos os opcionais feitos e sem ligar: a segunda oferta (sem o texto da primeira); 'não' encerra com o fim", async () => {
-    const w = await mundo([], { ofertas: 1 });
+    const w = await mundo([], { ofertas: 1, esperaDoResumoDaFilaMs: 0 });
     const entrevista = entrevistaDe();
     for (const bloco of ["contato", "politicas", "descontos", "perguntas"] as const) {
       await entrevista.resolver(w.c.empresa, w.c.conta, bloco);
@@ -550,7 +554,8 @@ describe("EL pular e o assunto perguntado", () => {
   });
 
   it("EL49 'Continuar a conversa' com um resumo aberto e uma fila: os dois avisos saem antes da abertura, e a pergunta por último", async () => {
-    // Igual ao EL43: o primeiro pedido ganha o resumo e o segundo fica na fila.
+    // Igual ao EL43: o primeiro pedido ganha o resumo e o segundo fica na fila (a mesma escova com
+    // outra duração, para não ser um pedido repetido).
     const escova = () =>
       ferramentas([
         {
@@ -566,7 +571,7 @@ describe("EL pular e o assunto perguntado", () => {
           nome: "preparar_servicos_iniciais",
           entrada: {
             servicos: [
-              { nome: "Escova", duracao_min: 20, tipo: "fixo", valor_escrito_pelo_dono: "25" },
+              { nome: "Escova", duracao_min: 30, tipo: "fixo", valor_escrito_pelo_dono: "25" },
             ],
             profissionais: [],
           },
@@ -635,6 +640,276 @@ describe("EL pular e o assunto perguntado", () => {
     expect(sim[1]).toBe(TEXTO_FIM);
     expect((await lerEntrevista(w))?.situacao).toBe("concluida");
   });
+});
+
+// ---------------------------------------------------------------------------------------------
+// Toque duplo no resumo de ligar e os avisos de "Quero configurar" (correção 3 da PR C)
+// ---------------------------------------------------------------------------------------------
+
+/**
+ * Os opcionais contato, políticas e descontos resolvidos e uma oferta feita: a pergunta de perguntas é
+ * a última, e o "pular" dela dá o resumo de ligar. `antesDoResumo` roda no meio do primeiro turno, antes
+ * do resumo existir (a mensagem fica com um `seq` menor que o do resumo).
+ */
+async function ultimoOpcional(o: {
+  readonly antesDoResumo?: (w: MundoLacoDono) => Promise<void>;
+  readonly esperaDoResumoDaFilaMs?: number;
+  readonly roteiro?: readonly Passo[];
+}): Promise<MundoLacoDono> {
+  const c = await cenaDono(a);
+  const ent = entrevistaDe();
+  await ent.iniciar(c.empresa, c.conta, RAMO);
+  for (const bloco of ["contato", "politicas", "descontos"] as const) {
+    await ent.resolver(c.empresa, c.conta, bloco);
+  }
+  await ent.marcarOferta(c.empresa, c.conta, 0);
+  const ponte: { w: MundoLacoDono | null; feito: boolean } = { w: null, feito: false };
+  const comGancho: EntrevistaConfig = {
+    ...ent,
+    resolver: async (empresaId, atorId, bloco) => {
+      const resolveu = await ent.resolver(empresaId, atorId, bloco);
+      if (
+        bloco === "perguntas" &&
+        !ponte.feito &&
+        ponte.w !== null &&
+        o.antesDoResumo !== undefined
+      ) {
+        ponte.feito = true;
+        await o.antesDoResumo(ponte.w);
+      }
+      return resolveu;
+    },
+  };
+  const w = await montarLacoDono(a, o.roteiro ?? [], {
+    cena: c,
+    entrevista: comGancho,
+    linkDeComecar: LINK,
+    esperaDoResumoDaFilaMs: o.esperaDoResumoDaFilaMs ?? 0,
+  });
+  ponte.w = w;
+  return w;
+}
+
+/** Espera de verdade (o "sim" e o "não" comparam o relógio do banco com a espera do resumo). */
+const esperar = (ms: number): Promise<void> => new Promise((resolver) => setTimeout(resolver, ms));
+
+describe("EL toque duplo no resumo de ligar e os avisos de 'Quero configurar' (correção 3 da PR C)", () => {
+  it("EL66 'pular' antes e depois do resumo, no mesmo turno: o resumo sai de novo, e o 'sim' liga e conclui (N03: o turno misto não recusa a oferta)", async () => {
+    // O segundo "pular" (antes do resumo) entra no meio do primeiro turno; o terceiro (depois do resumo)
+    // chega no início do turno seguinte, junto com ele. Os dois são lidos juntos.
+    const w = await ultimoOpcional({
+      antesDoResumo: async (m) => {
+        expect(await m.enviar("pular")).toMatchObject({ situacao: "na_fila" });
+      },
+    });
+    expect(await falar(w, "Quero configurar")).toEqual([ABERTURA, Q("perguntas")]);
+
+    const original = w.c.m.conversas.pendentesDoDono.bind(w.c.m.conversas);
+    let leituras = 0;
+    const espia = vi.spyOn(w.c.m.conversas, "pendentesDoDono").mockImplementation(async (ctx) => {
+      leituras += 1;
+      if (leituras === 2) {
+        expect(await w.enviar("pular")).toMatchObject({ situacao: "na_fila" });
+      }
+      return original(ctx);
+    });
+    let primeiro: string[];
+    try {
+      primeiro = await falar(w, "pular");
+    } finally {
+      espia.mockRestore();
+    }
+    expect(primeiro).toHaveLength(2);
+    expect(primeiro[0]).toMatch(/ligar/i);
+    expect(primeiro[1]).toBe(primeiro[0]);
+    expect(await acoesAbertas(w)).toBe(1);
+    expect(w.modelo.pedidos).toHaveLength(0);
+
+    const sim = await falar(w, "sim");
+    expect(sim).toHaveLength(2);
+    expect(sim[1]).toBe(TEXTO_FIM);
+    expect(await ligadaNoBanco(w)).toBe(true);
+    expect((await lerEntrevista(w))?.situacao).toBe("concluida");
+  });
+
+  it("EL67 'pular' 1 s depois do resumo reenvia o resumo sem o modelo; o 'sim' depois da espera liga (a ação continua aberta)", async () => {
+    const w = await ultimoOpcional({ esperaDoResumoDaFilaMs: 1500 });
+    expect(await falar(w, "Quero configurar")).toEqual([ABERTURA, Q("perguntas")]);
+    const resumo = await falar(w, "pular");
+    expect(resumo).toHaveLength(1);
+    expect(resumo[0]).toMatch(/ligar/i);
+
+    // Dentro da espera do "sim": o toque duplo não recusa a oferta, e o resumo sai de novo.
+    expect(await falar(w, "pular")).toEqual(resumo);
+    expect(await acoesAbertas(w)).toBe(1);
+    expect(w.modelo.pedidos).toHaveLength(0);
+
+    await esperar(1600);
+    const sim = await falar(w, "sim");
+    expect(sim).toHaveLength(2);
+    expect(sim[1]).toBe(TEXTO_FIM);
+    expect(await ligadaNoBanco(w)).toBe(true);
+  }, 30_000);
+
+  it("EL68 'não' depois da espera recusa a oferta e segue: sai o fim, sem o modelo (a oferta já foi feita no preparo)", async () => {
+    const w = await ultimoOpcional({ esperaDoResumoDaFilaMs: 1500 });
+    await falar(w, "Quero configurar");
+    expect(await falar(w, "pular")).toHaveLength(1);
+
+    await esperar(1600);
+    expect(await falar(w, "não")).toEqual([TEXTO_FIM]);
+    expect(await ligadaNoBanco(w)).toBe(false);
+    expect(await acoesAbertas(w)).toBe(0);
+    expect((await lerEntrevista(w))?.situacao).toBe("concluida");
+    expect(w.modelo.pedidos).toHaveLength(0);
+  }, 30_000);
+
+  it("EL69 uma pergunta no meio (depois do resumo) invalida o 'sim': o resumo cai e a secretária não liga", async () => {
+    const w = await ultimoOpcional({
+      esperaDoResumoDaFilaMs: 1500,
+      roteiro: [texto("Custa 50 reais."), texto("Certo.")],
+    });
+    await falar(w, "Quero configurar");
+    expect(await falar(w, "pular")).toHaveLength(1);
+    expect(await falar(w, "quanto custa?")).toEqual(["Custa 50 reais."]);
+    expect(await acoesAbertas(w)).toBe(0);
+
+    await esperar(1600);
+    expect(await falar(w, "sim")).toEqual(["Certo."]);
+    expect(await ligadaNoBanco(w)).toBe(false);
+  }, 30_000);
+
+  it("EL70 'pular' com o resumo já vencido, dentro do turno do toque duplo: vence a ação, avisa e segue a entrevista (sem reenviar o resumo)", async () => {
+    const w = await ultimoOpcional({
+      antesDoResumo: async (m) => {
+        expect(await m.enviar("pular")).toMatchObject({ situacao: "na_fila" });
+      },
+    });
+    await falar(w, "Quero configurar");
+
+    const original = w.c.m.conversas.pendentesDoDono.bind(w.c.m.conversas);
+    let leituras = 0;
+    const espia = vi.spyOn(w.c.m.conversas, "pendentesDoDono").mockImplementation(async (ctx) => {
+      leituras += 1;
+      if (leituras === 2) {
+        // O resumo passa dos 15 minutos antes de o turno do toque duplo ler a ação.
+        const acao = await w.c.m.acoes.acaoDaConversa(ctxDono(await w.conversa()));
+        if (acao !== null) {
+          await envelhecerAcao(a, w.c.empresa, w.c.conta, acao.id, 16);
+        }
+      }
+      return original(ctx);
+    });
+    let respostas: string[];
+    try {
+      respostas = await falar(w, "pular");
+    } finally {
+      espia.mockRestore();
+    }
+    expect(respostas).toHaveLength(3);
+    expect(respostas[0]).toMatch(/ligar/i);
+    expect(respostas[1]).toBe(TEXTO_ACAO_VENCIDA);
+    expect(respostas[2]).toBe(TEXTO_FIM);
+    expect(await contar(a, w.c.empresa, "acoes_dono", "estado = 'vencida'")).toBe(1);
+    expect(await acoesAbertas(w)).toBe(0);
+    expect(await ligadaNoBanco(w)).toBe(false);
+    expect((await lerEntrevista(w))?.situacao).toBe("concluida");
+  });
+
+  it("EL71 comando novo com fila aberta na entrevista: o aviso da fila sai antes da resposta do modelo (N09)", async () => {
+    const escova = () =>
+      ferramentas([
+        {
+          nome: "preparar_servicos_iniciais",
+          entrada: {
+            servicos: [
+              { nome: "Escova", duracao_min: 20, tipo: "fixo", valor_escrito_pelo_dono: "25" },
+            ],
+            profissionais: [],
+          },
+        },
+        {
+          nome: "preparar_servicos_iniciais",
+          entrada: {
+            servicos: [
+              { nome: "Escova", duracao_min: 30, tipo: "fixo", valor_escrito_pelo_dono: "25" },
+            ],
+            profissionais: [],
+          },
+        },
+      ]);
+    const w = await mundo([preparaAtendente, escova, texto("Custa 25 reais.")], { vazia: true });
+    await falar(w, "Quero configurar");
+    await falar(w, "Ana, informal");
+    await falar(w, "sim");
+    expect(await falar(w, "escova 25, e a mesma escova de novo")).toHaveLength(2);
+    expect(await acoesAbertas(w)).toBe(1);
+
+    expect(await falar(w, "quanto custa?")).toEqual([TEXTO_FILA_DESCARTADA, "Custa 25 reais."]);
+    expect(await acoesAbertas(w)).toBe(0);
+  });
+
+  it("EL72 'Quero configurar' com fila e entrevista concluída: o resumo e a fila avisam antes do fim (N10)", async () => {
+    const escova = () =>
+      ferramentas([
+        {
+          nome: "preparar_servicos_iniciais",
+          entrada: {
+            servicos: [
+              { nome: "Escova", duracao_min: 20, tipo: "fixo", valor_escrito_pelo_dono: "25" },
+            ],
+            profissionais: [],
+          },
+        },
+        {
+          nome: "preparar_servicos_iniciais",
+          entrada: {
+            servicos: [
+              { nome: "Escova", duracao_min: 30, tipo: "fixo", valor_escrito_pelo_dono: "25" },
+            ],
+            profissionais: [],
+          },
+        },
+      ]);
+    const w = await mundo([preparaAtendente, escova], { vazia: true });
+    await falar(w, "Quero configurar");
+    await falar(w, "Ana, informal");
+    await falar(w, "sim");
+    expect(await falar(w, "escova 25, e a mesma escova de novo")).toHaveLength(2);
+    expect(await acoesAbertas(w)).toBe(1);
+
+    await entrevistaDe().concluir(w.c.empresa, w.c.conta);
+    expect(await falar(w, "Quero configurar")).toEqual([
+      TEXTO_RESUMO_ANTERIOR_DESCARTADO,
+      TEXTO_FILA_DESCARTADA,
+      TEXTO_FIM,
+    ]);
+    expect(await acoesAbertas(w)).toBe(0);
+  });
+
+  it.each([
+    ["concluída", "concluir", TEXTO_FIM],
+    ["no teto", "marcarTeto", textoDoTetoDaEntrevista(LINK)],
+  ] as const)(
+    "EL73 'Quero configurar' com a entrevista %s e um resumo de ligar aberto: o aviso do descarte sai antes do texto",
+    async (_nome, como, texto_) => {
+      const w = await mundo([ferramenta("preparar_ligacao", { ligar: true })], { ofertas: 1 });
+      expect(await falar(w, "liga a secretária")).toHaveLength(1);
+      expect(await acoesAbertas(w)).toBe(1);
+
+      const ent = entrevistaDe();
+      if (como === "concluir") {
+        await ent.concluir(w.c.empresa, w.c.conta);
+      } else {
+        await ent.marcarTeto(w.c.empresa, w.c.conta);
+      }
+      expect(await falar(w, "Quero configurar")).toEqual([
+        TEXTO_RESUMO_ANTERIOR_DESCARTADO,
+        texto_,
+      ]);
+      expect(await acoesAbertas(w)).toBe(0);
+    },
+  );
 });
 
 // ---------------------------------------------------------------------------------------------
@@ -798,7 +1073,7 @@ describe("EL texto da linha da entrevista (2.1, em 4 estados)", () => {
     expect(
       linhaDaEntrevista(entrevista("barbearia"), foto({ nome: true, servico: true }), passo),
     ).toBe(
-      `[configuração guiada: ramo barbearia; já pronto: nome, serviços; falta: ${FALTAM_TODOS}; assunto de agora: endereço e pagamento; pergunta de agora: "${Q("contato")}"; se a resposta não muda nada, diga ao dono para escrever pular e seguir; ${CLAUSULA_DE_OUTRO_ASSUNTO}]`,
+      `[configuração guiada: ramo barbearia; já pronto: nome, serviços; falta: ${FALTAM_TODOS}; assunto de agora: endereço e pagamento; pergunta de agora: "${Q("contato")}"; como gravar: endereço em preparar_atendente e formas de pagamento em preparar_informacao (acrescentar), as duas na mesma resposta, sem chamar ver_configuracao antes; se a resposta não muda nada, diga ao dono para escrever pular e seguir; ${CLAUSULA_DE_OUTRO_ASSUNTO}]`,
     );
   });
 
@@ -857,6 +1132,67 @@ describe("EL texto da linha da entrevista (2.1, em 4 estados)", () => {
       "tom sugerido: formal;",
     );
   });
+});
+
+describe("EL como gravar na linha da entrevista (correção 2 da PR C)", () => {
+  const ENTREVISTA_BARBEARIA: Entrevista = {
+    ramo: "barbearia",
+    situacao: "em_andamento",
+    resolvidos: [],
+    ofertasDeLigar: 0,
+    tetoEm: null,
+    iniciadaPor: "teste",
+    iniciadaEm: new Date(0),
+  };
+  const FOTO_VAZIA: FotoDaConfiguracao = {
+    minimo: { nome: false, servico: false, horario: false, profissional: false },
+    ligada: false,
+    primeiraLigacaoEm: null,
+  };
+  const COMO_GRAVAR: Readonly<Record<"contato" | "politicas" | "perguntas" | "descontos", string>> =
+    {
+      contato:
+        "como gravar: endereço em preparar_atendente e formas de pagamento em preparar_informacao (acrescentar), as duas na mesma resposta, sem chamar ver_configuracao antes",
+      politicas:
+        "como gravar: tudo num só preparar_informacao (acrescentar), sem chamar ver_configuracao antes",
+      perguntas:
+        "como gravar: tudo num só preparar_informacao (acrescentar), sem chamar ver_configuracao antes",
+      descontos:
+        "como gravar: perguntas em preparar_perguntas_orcamento e desconto em preparar_desconto, as duas na mesma resposta; se precisar dos códigos, chame ver_configuracao sozinha antes",
+    };
+  const NOMES_CITADOS: Readonly<Record<keyof typeof COMO_GRAVAR, readonly string[]>> = {
+    contato: ["preparar_atendente", "preparar_informacao", "ver_configuracao"],
+    politicas: ["preparar_informacao", "ver_configuracao"],
+    perguntas: ["preparar_informacao", "ver_configuracao"],
+    descontos: ["preparar_perguntas_orcamento", "preparar_desconto", "ver_configuracao"],
+  };
+
+  it.each(["contato", "politicas", "perguntas", "descontos"] as const)(
+    "EL-L1 %s: o como gravar vem logo depois da pergunta de agora, com o texto exato",
+    (bloco) => {
+      const linha = linhaDaEntrevista(ENTREVISTA_BARBEARIA, FOTO_VAZIA, {
+        tipo: "bloco",
+        bloco,
+      });
+      const pergunta = `pergunta de agora: "${perguntaDoBloco(bloco, "barbearia")}"; `;
+      expect(linha).toContain(`${pergunta}${COMO_GRAVAR[bloco]}; `);
+    },
+  );
+
+  it.each(["contato", "politicas", "perguntas", "descontos"] as const)(
+    "EL-L2 %s: os nomes citados são os de cada ferramenta, e existem nos conjuntos de ferramentas (nome trocado reprova)",
+    (bloco) => {
+      const linha = linhaDaEntrevista(ENTREVISTA_BARBEARIA, FOTO_VAZIA, { tipo: "bloco", bloco });
+      const citados = linha.match(/\b(?:preparar|ver)_[a-z_]+/g) ?? [];
+      expect(citados).toEqual(NOMES_CITADOS[bloco]);
+      for (const nome of citados) {
+        const existe =
+          (NOMES_FERRAMENTAS_PREPARACAO as readonly string[]).includes(nome) ||
+          (NOMES_FERRAMENTAS_DONO as readonly string[]).includes(nome);
+        expect(existe, nome).toBe(true);
+      }
+    },
+  );
 });
 
 describe("EL textos puros da entrevista (2.1)", () => {
@@ -972,6 +1308,7 @@ describe("EL fila de pedidos na preparação", () => {
   it("EL43 o pedido da frente tem resumo; o da fila, com o mesmo serviço, falha no sim (ele já foi criado pelo da frente): sai o aviso de pedido sem resumo e depois o próximo passo", async () => {
     // Uma resposta do modelo com dois pedidos de preparação: o primeiro ganha o resumo e o segundo
     // vai para a fila. Os dois têm o valor no turno, então a fila só falha no sim, na checagem do banco.
+    // Correção 3: a segunda é a mesma escova com outra duração (um pedido igual já é `repetido`).
     const escova = () =>
       ferramentas([
         {
@@ -987,7 +1324,7 @@ describe("EL fila de pedidos na preparação", () => {
           nome: "preparar_servicos_iniciais",
           entrada: {
             servicos: [
-              { nome: "Escova", duracao_min: 20, tipo: "fixo", valor_escrito_pelo_dono: "25" },
+              { nome: "Escova", duracao_min: 30, tipo: "fixo", valor_escrito_pelo_dono: "25" },
             ],
             profissionais: [],
           },
@@ -1063,6 +1400,126 @@ describe("EL fila de pedidos na preparação", () => {
     expect(
       await contar(a, w.c.empresa, "servicos", "nome = 'Corte' AND preco_centavos = 5000"),
     ).toBe(1);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// Pedido repetido na mesma resposta e fila sem aviso falso (correção 2 da PR C, itens 2 e 3).
+// ---------------------------------------------------------------------------------------------
+
+describe("EL pedido repetido na mesma resposta (correção 2 da PR C)", () => {
+  const PAGAMENTO = "Aceitamos cartão.";
+  const endereco = { nome: "preparar_atendente", entrada: { endereco: "Rua X, 10" } };
+  const pagamento = (texto_novo = PAGAMENTO) => ({
+    nome: "preparar_informacao",
+    entrada: { modo: "acrescentar", texto_novo },
+  });
+  const trechoQueNaoExiste = {
+    nome: "preparar_informacao",
+    entrada: { modo: "trocar", trecho_atual: "trecho que não existe", texto_novo: PAGAMENTO },
+  };
+  // A semana que a empresa de teste já tem (todo dia, 9 às 12 e 13 às 18): o pedido igual não muda nada.
+  const SEMANA_DO_PADRAO = {
+    grupos: [
+      {
+        dias: ["domingo", "segunda", "terca", "quarta", "quinta", "sexta", "sabado"],
+        intervalos: [
+          { inicio: "09:00", fim: "12:00" },
+          { inicio: "13:00", fim: "18:00" },
+        ],
+      },
+    ],
+  };
+
+  it("EL-R1 endereço, pagamento e pagamento de novo (idêntico) na mesma resposta: resumo do endereço, uma só fila e um 'há mais'; o sim grava o pagamento uma vez, sem outro aviso", async () => {
+    const w = await mundo([() => ferramentas([endereco, pagamento(), pagamento()])], {
+      ofertas: 1,
+      esperaDoResumoDaFilaMs: 0,
+    });
+    expect(await falar(w, "Quero configurar")).toEqual([ABERTURA, Q("contato")]);
+    expect(await falar(w, "Rua X, 10, e aceito Pix")).toEqual([
+      expect.stringContaining("Rua X"),
+      TEXTO_HA_MAIS_PEDIDOS,
+    ]);
+    expect(await acoesAbertas(w)).toBe(1);
+
+    const depoisDoEndereco = await falar(w, "sim");
+    expect(depoisDoEndereco).toEqual([expect.any(String), expect.stringContaining(PAGAMENTO)]);
+    expect(await falar(w, "sim")).toEqual([expect.any(String), Q("politicas")]);
+    // O texto de informações já traz outras frases; o pagamento aparece uma vez só.
+    expect(
+      await contar(
+        a,
+        w.c.empresa,
+        "secretaria_config",
+        `length(informacoes_negocio) - length(replace(informacoes_negocio, '${PAGAMENTO}', '')) = ${PAGAMENTO.length}`,
+      ),
+    ).toBe(1);
+  });
+
+  it("EL-R2 o pagamento de novo com as chaves em outra ordem é o mesmo pedido: não entra na fila", async () => {
+    const reordenado = {
+      nome: "preparar_informacao",
+      entrada: { texto_novo: PAGAMENTO, modo: "acrescentar" },
+    };
+    const w = await mundo([() => ferramentas([endereco, pagamento(), reordenado])], {
+      ofertas: 1,
+      esperaDoResumoDaFilaMs: 0,
+    });
+    expect(await falar(w, "Quero configurar")).toEqual([ABERTURA, Q("contato")]);
+    expect(await falar(w, "Rua X, 10, e aceito Pix")).toEqual([
+      expect.stringContaining("Rua X"),
+      TEXTO_HA_MAIS_PEDIDOS,
+    ]);
+    // Uma fila de um pedido: o sim traz o pagamento e não diz que há mais pedidos.
+    const depoisDoEndereco = await falar(w, "sim");
+    expect(depoisDoEndereco).toEqual([expect.any(String), expect.stringContaining(PAGAMENTO)]);
+    expect(depoisDoEndereco).not.toContain(TEXTO_HA_MAIS_PEDIDOS);
+  });
+
+  it("EL-R3 a primeira recusada e a segunda idêntica: como hoje, a segunda não é repetida e o aviso de pedido sem resumo sai", async () => {
+    const w = await mundo([() => ferramentas([trechoQueNaoExiste, trechoQueNaoExiste, endereco])], {
+      ofertas: 1,
+      esperaDoResumoDaFilaMs: 0,
+    });
+    expect(await falar(w, "Quero configurar")).toEqual([ABERTURA, Q("contato")]);
+    expect(await falar(w, "Rua X, 10, e o Pix")).toEqual([
+      expect.stringContaining("Rua X"),
+      TEXTO_PEDIDO_SEM_RESUMO,
+    ]);
+  });
+
+  it("EL-R4 a fila com um pedido que já está como o dono quer (nada_muda) não avisa de pedido sem resumo", async () => {
+    const semanaIgual = { nome: "preparar_semana", entrada: SEMANA_DO_PADRAO };
+    const w = await mundo([() => ferramentas([endereco, semanaIgual])], {
+      ofertas: 1,
+      esperaDoResumoDaFilaMs: 0,
+    });
+    expect(await falar(w, "Quero configurar")).toEqual([ABERTURA, Q("contato")]);
+    expect(await falar(w, "Rua X, 10")).toEqual([
+      expect.stringContaining("Rua X"),
+      TEXTO_HA_MAIS_PEDIDOS,
+    ]);
+    const depois = await falar(w, "sim");
+    expect(depois).not.toContain(TEXTO_PEDIDO_SEM_RESUMO);
+    expect(depois).toEqual([expect.any(String), Q("politicas")]);
+  });
+
+  it("EL-R5 a fila com outra recusa (trecho que não existe) avisa de pedido sem resumo", async () => {
+    const w = await mundo([() => ferramentas([endereco, trechoQueNaoExiste])], {
+      ofertas: 1,
+      esperaDoResumoDaFilaMs: 0,
+    });
+    expect(await falar(w, "Quero configurar")).toEqual([ABERTURA, Q("contato")]);
+    expect(await falar(w, "Rua X, 10, e troca o Pix")).toEqual([
+      expect.stringContaining("Rua X"),
+      TEXTO_HA_MAIS_PEDIDOS,
+    ]);
+    expect(await falar(w, "sim")).toEqual([
+      expect.any(String),
+      TEXTO_PEDIDO_SEM_RESUMO,
+      Q("politicas"),
+    ]);
   });
 });
 

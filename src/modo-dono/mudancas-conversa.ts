@@ -1126,8 +1126,17 @@ export function perguntaDeDiaAmbiguo(dias: readonly DiaSemana[]): string {
 
 const RE_HORA_E_MEIA = /(?<![\p{L}\d])(?:(\d{1,2}|uma|um)\s*)?(?:horas?|h)\s*e\s*meia(?!\p{L})/giu;
 const RE_MEIA_HORA = /(?<!\p{L})meia\s+hora(?!\p{L})/giu;
+/**
+ * Hora e minutos juntos (correção 3 da PR C, sugestão 8). Três formas, cada uma com a sua regra:
+ *  - com "e" ("1h e 30", "1 hora e 30"): vale; "reais", "às" ou "as" depois do número exclui (é preço
+ *    ou horário);
+ *  - colada ("1h30", "1h30 às vezes"): vale; só "reais" depois do número exclui;
+ *  - com espaço ("1h 30"): só vale se depois dos minutos vier "min" ou "minutos" (sem isso, o 30 pode
+ *    ser o preço: "corte 1h 45" é 60). "1h 50,00" e "1h 2h" também são 60 e 120.
+ * Os minutos ficam no grupo 2 (com "e"), 3 (colada) ou 4 (com espaço).
+ */
 const RE_HORA_COMPOSTA =
-  /(?<![\p{L}\d])(\d{1,2}|uma|um)\s*(?:horas?|h)(?:\s*e\s*|\s*(?=\d))([0-5]?\d)(?!\d)(?!\s*(?:reais|real|às|as)(?!\p{L}))(?:\s*(?:minutinhos|minutinho|minutos|minuto|mins|min)(?!\p{L}))?/giu;
+  /(?<![\p{L}\d])(\d{1,2}|uma|um)\s*(?:horas?|h)(?:\s*e\s*([0-5]?\d)(?!\d)(?!\s*(?:reais|real|às|as)(?!\p{L}))|(?=\d)([0-5]?\d)(?!\d)(?!\s*(?:reais|real)(?!\p{L}))|\s+([0-5]?\d)(?!\d)(?=\s*(?:minutinhos|minutinho|minutos|minuto|mins|min)(?!\p{L})))(?:\s*(?:minutinhos|minutinho|minutos|minuto|mins|min)(?!\p{L}))?/giu;
 const RE_HORA_SIMPLES = /(?<![\p{L}\d])(\d{1,2}|uma|um)\s*(?:horas?|h)(?!\p{L})/giu;
 const RE_MINUTO_SIMPLES =
   /(?<![\p{L}\d])(\d{1,3})\s*(?:minutinhos|minutinho|minutos|minuto|mins|min)(?!\p{L})/giu;
@@ -1154,9 +1163,10 @@ function colherMinutos(
 
 /**
  * As durações que o dono escreveu COM unidade, em minutos (cada mensagem lida separada). "30" sem
- * unidade, preço e dia não contam. "1 hora e 30" e "1h 30" são 90, e o trecho dessa hora composta não
- * conta de novo. Um número logo depois da hora que vem antes de "reais" (ou de "às") é preço (ou
- * horário), não minuto: "barba 1h 30 reais" é 60.
+ * unidade, preço e dia não contam. "1 hora e 30" e "1h30" são 90; "1h 30" só é 90 com "min" ou "minutos"
+ * depois (senão o 30 pode ser o preço: "corte 1h 45" é 60). O trecho dessa hora composta não conta de
+ * novo. Um número logo depois da hora que vem antes de "reais" é preço, não minuto: "barba 1h 30 reais"
+ * é 60.
  */
 export function minutosEscritos(mensagens: readonly string[]): ReadonlySet<number> {
   const achados = new Set<number>();
@@ -1173,7 +1183,7 @@ export function minutosEscritos(mensagens: readonly string[]): ReadonlySet<numbe
     texto = colherMinutos(
       texto,
       RE_HORA_COMPOSTA,
-      (m) => valorDeHora(m[1] ?? "") * 60 + Number(m[2]),
+      (m) => valorDeHora(m[1] ?? "") * 60 + Number(m[2] ?? m[3] ?? m[4]),
       achados,
     );
     texto = colherMinutos(texto, RE_HORA_SIMPLES, (m) => valorDeHora(m[1] ?? "") * 60, achados);

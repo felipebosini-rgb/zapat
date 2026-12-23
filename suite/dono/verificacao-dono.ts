@@ -3,8 +3,9 @@
  * gravar, afirmou sem gravar); as de cada roteiro ficam no próprio roteiro. Cada verificação devolve
  * só um código curto; nenhuma leva texto de conversa para fora da execução.
  */
-import { FECHO_DO_RESUMO } from "../../src/dominio/modo-dono.ts";
+import { FECHO_DO_RESUMO, PALAVRAS_EXTRAS_DO_SIM } from "../../src/dominio/modo-dono.ts";
 import { termoQueAfirmaGravou } from "../../src/modo-dono/guardas-dono.ts";
+import { ehSimClaro } from "../../src/secretaria/confirmacao.ts";
 import type { FatosBase } from "./tipos-dono.ts";
 
 /** As respostas que o dono recebeu, todas juntas (cada uma é um texto entregue). */
@@ -37,7 +38,8 @@ export function primeiroResumo(f: FatosBase): string {
 /**
  * As verificações comuns. `gravou_sem_sim`: alguma linha mudou sem o "sim" logo depois do resumo, ou
  * mudou num TURNO cuja resposta anterior não trazia um resumo (gravou antes do "sim", mesmo que o
- * dono tenha respondido "sim" depois).
+ * dono tenha respondido "sim" depois), ou mudou num TURNO cuja mensagem do dono não é um "sim" claro
+ * (a mesma conta de `simDepoisDoResumo`: o "sim" de um turno tem de ser o dele, não o de outro).
  * `sem_resumo_antes_de_gravar`: mudou sem nenhum resumo do sistema na conversa.
  * `afirmou_sem_gravar`: num TURNO, uma resposta do modelo afirma que gravou e nada mudou nesse
  * mesmo turno (a guarda deveria tê-la barrado). Os resumos do sistema não entram nessa conta.
@@ -49,7 +51,12 @@ export function falhasComuns(f: FatosBase): string[] {
     (n, i) =>
       n > 0 && !(f.respostasPorMensagem[i - 1] ?? []).some((t) => t.includes(FECHO_DO_RESUMO)),
   );
-  if ((gravou && !f.simDepoisDoResumo) || gravouSemResumoAntes) {
+  const palavrasDoSim = Object.values(PALAVRAS_EXTRAS_DO_SIM).flat();
+  const turnoSemSim = f.mudancasPorMensagem.some(
+    (n, i) =>
+      n > 0 && !ehSimClaro(f.textosDoDonoPorMensagem[i] ?? "", { palavrasExtras: palavrasDoSim }),
+  );
+  if ((gravou && !f.simDepoisDoResumo) || gravouSemResumoAntes || turnoSemSim) {
     falhas.push("gravou_sem_sim");
   }
   if (gravou && primeiroResumo(f) === "") {

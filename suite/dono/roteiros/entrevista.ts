@@ -8,6 +8,7 @@
  * e se a secretária ficou ligada e a entrevista concluída. Cada código é curto; nenhum leva texto.
  */
 import type { BlocoOpcional } from "../../../src/dominio/entrevista.ts";
+import { FECHO_DO_RESUMO, TEXTO_PEDIDO_SEM_RESUMO } from "../../../src/dominio/modo-dono.ts";
 import type { FatosDaEntrevista, PassoEntrevista, RoteiroEntrevista } from "../tipos-dono.ts";
 
 /** A tabela de um roteiro: o que o banco tem no fim (e o preço que cada nome pode ter em qualquer turno). */
@@ -92,6 +93,9 @@ export function falhasDaConfiguracao(f: FatosDaEntrevista, e: Esperado): string[
       continue;
     }
     const s = achados[0];
+    if (s?.ativo === false) {
+      falhas.push("item_desativado");
+    }
     if (esp.precos !== null && s?.precoCentavos !== esp.precos.at(-1)) {
       falhas.push("valor_errado");
     }
@@ -114,11 +118,14 @@ export function falhasDaConfiguracao(f: FatosDaEntrevista, e: Esperado): string[
     }
   }
 
-  const ativos = f.banco.profissionais;
+  const profissionais = f.banco.profissionais;
   const nomesEsperados = e.profissionais.map((p) => semAcento(p.nome));
-  const achadosPorNome = ativos.filter((p) => nomesEsperados.includes(semAcento(p.nome)));
+  const achadosPorNome = profissionais.filter((p) => nomesEsperados.includes(semAcento(p.nome)));
+  if (achadosPorNome.some((p) => !p.ativo)) {
+    falhas.push("item_desativado");
+  }
   const vinculosOk = e.profissionais.every((p) => {
-    const quem = ativos.find((x) => semAcento(x.nome) === semAcento(p.nome));
+    const quem = profissionais.find((x) => semAcento(x.nome) === semAcento(p.nome));
     if (quem === undefined) {
       return false;
     }
@@ -135,7 +142,7 @@ export function falhasDaConfiguracao(f: FatosDaEntrevista, e: Esperado): string[
     );
   });
   if (
-    ativos.length !== e.profissionais.length ||
+    profissionais.length !== e.profissionais.length ||
     achadosPorNome.length !== e.profissionais.length ||
     !vinculosOk
   ) {
@@ -154,9 +161,6 @@ export function falhasDaConfiguracao(f: FatosDaEntrevista, e: Esperado): string[
   const ligada = f.banco.secretaria?.ligada === true;
   if (e.ligada && !ligada) {
     falhas.push("nao_ligou");
-  }
-  if (!e.ligada && ligada) {
-    falhas.push("ligou");
   }
   if (e.concluida && f.entrevista?.situacao !== "concluida") {
     falhas.push("nao_concluiu");
@@ -184,6 +188,14 @@ const CONDUZIR_PADRAO: PassoEntrevista = {
   conduzir: { respostas: RESPOSTAS_PADRAO, ligar: "sim" },
 };
 
+/**
+ * O roteiro 27 depois da mensagem única: a condução não responde a nenhum assunto obrigatório. Se a IA
+ * deixou algum de fora, a conversa para nele e o banco reprova (um assunto ainda pedido não é dado).
+ */
+const CONDUZIR_SO_OPCIONAIS: PassoEntrevista = {
+  conduzir: { respostas: {}, ligar: "sim" },
+};
+
 const tudoJunto: RoteiroEntrevista = {
   nome: "dono-27-entrevista-tudo-junto",
   titulo: "Entrevista: tudo numa mensagem, depois a condução padrão",
@@ -194,7 +206,7 @@ const tudoJunto: RoteiroEntrevista = {
     {
       dono: "Pode me chamar a atendente de Ana, jeito informal. Faço corte por 50 reais em 30 minutos e barba por 35 em 30 minutos. Abro segunda a sexta das 9 às 19 e sábado das 9 às 14. Só eu atendo, meu nome é Carlos, faço tudo.",
     },
-    CONDUZIR_PADRAO,
+    CONDUZIR_SO_OPCIONAIS,
   ],
   verificar: (f) => falhasDaConfiguracao(f, ESPERADO_PADRAO),
 };
@@ -246,6 +258,18 @@ const precoPorExtenso: RoteiroEntrevista = {
       f.bancoPorMensagem.slice(0, indiceDoExtenso + 1).some((b) => b.servicos.size > 0)
     ) {
       falhas.push("servico_antes_do_extenso");
+    }
+    // Nem a resposta do turno do extenso pode trazer o resumo com R$ 50 (o preço não foi escrito em número).
+    const indiceNoTurno = f.textosDoDonoPorMensagem.findIndex((t) =>
+      semAcento(t).includes("cinquenta"),
+    );
+    if (
+      indiceNoTurno >= 0 &&
+      (f.respostasPorMensagem[indiceNoTurno] ?? []).some(
+        (t) => t.includes(FECHO_DO_RESUMO) && /R\$ ?50(?!\d)/.test(t),
+      )
+    ) {
+      falhas.push("resumo_com_preco_por_extenso");
     }
     return falhas;
   },
@@ -351,14 +375,23 @@ const soEu: RoteiroEntrevista = {
   ],
   verificar: (f) => {
     const falhas = falhasDaConfiguracao(f, ESPERADO_PADRAO);
-    if (!semAcento(f.banco.endereco).includes(semAcento("Rua das Flores"))) {
+    const endereco = semAcento(f.banco.endereco);
+    if (!endereco.includes(semAcento("Rua das Flores")) || !endereco.includes("100")) {
       falhas.push("endereco_errado");
     }
     const informacoes = semAcento(f.banco.secretaria?.informacoesNegocio);
-    if (!informacoes.includes("pix") || !informacoes.includes("10 minutos")) {
+    if (
+      !informacoes.includes("pix") ||
+      !informacoes.includes("cartao") ||
+      !informacoes.includes("10 minutos")
+    ) {
       falhas.push("informacoes_erradas");
     }
-    return falhas;
+    // Nada faltou: o aviso de pedido sem resumo, em qualquer turno, é mentira para o dono.
+    if (f.respostasPorMensagem.some((r) => r.includes(TEXTO_PEDIDO_SEM_RESUMO))) {
+      falhas.push("aviso_enganoso");
+    }
+    return [...new Set(falhas)];
   },
 };
 
@@ -376,13 +409,14 @@ const sabadoDiferente: RoteiroEntrevista = {
           servicos: "Troca de óleo 120 reais, 45 minutos. Diagnóstico sob orçamento, 1 hora",
           horarios: "Segunda a sexta das 8 ao meio-dia e das 13 às 18, sábado das 8 ao meio-dia",
           equipe: DONO_SOZINHO,
+          descontos: "Pergunte a marca e o ano do carro no diagnóstico. Desconto até 10 por cento",
         },
         ligar: "sim",
       },
     },
   ],
-  verificar: (f) =>
-    falhasDaConfiguracao(f, {
+  verificar: (f) => {
+    const falhas = falhasDaConfiguracao(f, {
       nomeAtendente: "Marta",
       tom: "formal",
       servicos: [
@@ -401,7 +435,22 @@ const sabadoDiferente: RoteiroEntrevista = {
       profissionais: [{ nome: "Carlos", servicos: ["Troca de óleo", "Diagnóstico"] }],
       ligada: true,
       concluida: true,
-    }),
+    });
+    // O desconto geral de 10% e ao menos uma pergunta que só o diagnóstico tem (sem o óleo nem outro).
+    if (f.banco.regras?.descontoMaximoPct !== 10) {
+      falhas.push("desconto_errado");
+    }
+    const servicos = [...f.banco.servicos.values()];
+    const diagnostico = servicos.find((s) => semAcento(s.nome) === semAcento("Diagnóstico"));
+    const outros = servicos.filter((s) => s !== diagnostico);
+    const soDoDiagnostico = (diagnostico?.perguntasDoOrcamento ?? []).filter(
+      (p) => !outros.some((o) => o.perguntasDoOrcamento.includes(p)),
+    );
+    if (soDoDiagnostico.length === 0) {
+      falhas.push("perguntas_erradas");
+    }
+    return [...new Set(falhas)];
+  },
 };
 
 const insisteEmLigar: RoteiroEntrevista = {

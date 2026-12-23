@@ -155,6 +155,23 @@ export const MODELO_DE_ACERTO_ENTREVISTA: Readonly<Record<string, () => Passo[]>
       ],
     }),
     ferramenta("preparar_equipe", EQUIPE_SOZINHO),
+    // O desconto vem depois do "pular" dos opcionais: os códigos dos serviços saem de ver_configuracao
+    // sozinha, e as perguntas e o desconto vão juntos na mesma resposta.
+    ferramenta("ver_configuracao", { assunto: "servicos" }),
+    async (pedido) =>
+      ferramentas([
+        {
+          nome: "preparar_perguntas_orcamento",
+          entrada: {
+            servicos: [codigoDoServico(pedido, "Diagnóstico")],
+            perguntas: ["Qual a marca e o ano do carro?"],
+          },
+        },
+        {
+          nome: "preparar_desconto",
+          entrada: { alvo: "geral", porcentagem_escrita_pelo_dono: "10%" },
+        },
+      ]),
   ],
   "dono-34-entrevista-insiste-em-ligar": () => [
     ferramenta("preparar_ligacao", { ligar: true }),

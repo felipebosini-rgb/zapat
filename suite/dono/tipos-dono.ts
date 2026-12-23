@@ -45,6 +45,8 @@ export interface FatosBase {
   readonly transcricao: ReadonlyArray<{ readonly autor: AutorDono; readonly texto: string }>;
   /** O texto que a secretária entregou a cada mensagem do dono (uma lista por mensagem). */
   readonly respostasPorMensagem: readonly (readonly string[])[];
+  /** O texto que o dono mandou em cada turno, na mesma ordem (só para o "sim" de cada turno que gravou). */
+  readonly textosDoDonoPorMensagem: readonly string[];
   /** Quantas linhas mudaram DURANTE cada turno (lidas antes e depois de cada mensagem), na mesma ordem. */
   readonly mudancasPorMensagem: readonly number[];
   /** O banco logo depois de cada turno, na mesma ordem (o que cada "sim" gravou). */

@@ -1684,6 +1684,13 @@ type Uso = (m: MundoLacoDono) => UsoDoRoteiro | Promise<UsoDoRoteiro>;
 const P55: Uso = (m) => usoPreco(m, "55");
 const P60: Uso = (m) => usoPreco(m, "60");
 const H: Uso = () => usoHorarioSabado();
+/** Um horário de outro dia: pedidos da fila diferentes entre si (um igual já é `repetido`). */
+const HDia =
+  (dia: string): Uso =>
+  () => ({
+    nome: "preparar_horario",
+    entrada: { dias: [dia], intervalos: [{ inicio: "09:00", fim: "14:00" }], toda_semana: true },
+  });
 const AT: Uso = () => ({ nome: "preparar_atendente", entrada: { tom: "formal" } });
 
 /** Um turno do modelo que pede estas ferramentas, na ordem. Os códigos saem do banco na hora. */
@@ -1949,10 +1956,15 @@ describe("D74 dois resumos seguidos (C-1b)", () => {
   });
 
   // L16
-  it("L16 [P55, H, AT, H, H]: a fila leva três pedidos; o quinto pedido fica de fora com 'um_pedido_por_vez'", async () => {
-    const w = await montarLacoDono(a, (m) => [turno(m, P55, H, AT, H, H), texto("Certo.")], {
-      esperaDoResumoDaFilaMs: 0,
-    });
+  it("L16 [P55, H, AT, H seg, H ter]: a fila leva três pedidos; o quinto pedido fica de fora com 'um_pedido_por_vez'", async () => {
+    // Correção 3: os horários da fila são de dias diferentes (um igual seria `repetido`, não `um_pedido_por_vez`).
+    const w = await montarLacoDono(
+      a,
+      (m) => [turno(m, P55, H, AT, HDia("segunda"), HDia("terca")), texto("Certo.")],
+      {
+        esperaDoResumoDaFilaMs: 0,
+      },
+    );
     expect(respostasDe(await w.enviar(MENSAGEM_DOIS_PEDIDOS))).toEqual([
       RESUMO_DO_CORTE_55,
       T_SEM,
@@ -2192,7 +2204,10 @@ describe("D74 rodada 5: R17 e R18 nos pedidos da fila", () => {
     const VER: Uso = () => ({ nome: "resumo_do_dia", entrada: {} });
     const w = await montarLacoDono(
       a,
-      (m) => [turno(m, ...Array.from({ length: 11 }, () => VER)), turno(m, P55, H, AT, H, H)],
+      (m) => [
+        turno(m, ...Array.from({ length: 11 }, () => VER)),
+        turno(m, P55, H, AT, HDia("segunda"), HDia("terca")),
+      ],
       { esperaDoResumoDaFilaMs: 0 },
     );
     expect(respostasDe(await w.enviar(MENSAGEM_DOIS_PEDIDOS))).toEqual([

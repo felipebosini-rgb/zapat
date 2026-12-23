@@ -309,6 +309,22 @@ function formaDoPreco(tipo: ServicoDoRamo["tipoPreco"]): string {
 }
 
 /**
+ * Como cada assunto grava a resposta (correção 2 da PR C): a ferramenta e o modo, na mesma resposta.
+ * Sem isso o modelo chamava `ver_configuracao` e outra ferramenta juntas, e a forma de pagamento se
+ * perdia. Os nomes são os de `ferramentas-dono.ts` (um teste confere).
+ */
+const COMO_GRAVAR: Partial<Readonly<Record<Bloco, string>>> = {
+  contato:
+    "como gravar: endereço em preparar_atendente e formas de pagamento em preparar_informacao (acrescentar), as duas na mesma resposta, sem chamar ver_configuracao antes",
+  politicas:
+    "como gravar: tudo num só preparar_informacao (acrescentar), sem chamar ver_configuracao antes",
+  perguntas:
+    "como gravar: tudo num só preparar_informacao (acrescentar), sem chamar ver_configuracao antes",
+  descontos:
+    "como gravar: perguntas em preparar_perguntas_orcamento e desconto em preparar_desconto, as duas na mesma resposta; se precisar dos códigos, chame ver_configuracao sozinha antes",
+};
+
+/**
  * A linha de contexto que o modelo lê no turno, uma só, com o que está pronto, o que falta e o
  * assunto de agora. Nunca leva texto escrito pelo dono: só rótulos e os textos fixos do sistema.
  */
@@ -329,6 +345,10 @@ export function linhaDaEntrevista(e: Entrevista, foto: FotoDaConfiguracao, passo
     `assunto de agora: ${ROTULO_DO_BLOCO[bloco]}`,
     `pergunta de agora: "${perguntaDoBloco(bloco, e.ramo)}"`,
   );
+  const comoGravar = COMO_GRAVAR[bloco];
+  if (comoGravar !== undefined) {
+    partes.push(comoGravar);
+  }
   if (bloco === "servicos" && modelo !== null && modelo.servicos.length > 0) {
     const rascunho = modelo.servicos.map(
       (s) => `${s.nome} ${s.duracaoMin} min ${formaDoPreco(s.tipoPreco)}`,

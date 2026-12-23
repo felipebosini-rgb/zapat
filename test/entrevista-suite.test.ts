@@ -38,6 +38,7 @@ import type {
   FatosDaEntrevista,
   RoteiroEntrevista,
 } from "../suite/dono/tipos-dono.ts";
+import { falhasComuns } from "../suite/dono/verificacao-dono.ts";
 import {
   type Ambiente,
   abrirAmbiente,
@@ -292,6 +293,7 @@ function fatosDe(banco: BancoDepois, over: Partial<FatosDaEntrevista> = {}): Fat
     repeticao: 1,
     transcricao: [],
     respostasPorMensagem: [],
+    textosDoDonoPorMensagem: [],
     mudancasPorMensagem: [],
     bancoPorMensagem: [],
     ferramentas: [],
@@ -596,7 +598,7 @@ describe("ES3 as verificações de cada roteiro da entrevista (fatos montados)",
       endereco: "Rua das Flores, 100, Centro",
       secretaria: {
         ...SECRETARIA_ANA,
-        informacoesNegocio: "Aceito PIX. Tolerância de 10 minutos",
+        informacoesNegocio: "Aceito PIX e cartão. Tolerância de 10 minutos",
       },
     });
     expect(r.verificar(certo)).toEqual([]);
@@ -607,7 +609,7 @@ describe("ES3 as verificações de cada roteiro da entrevista (fatos montados)",
           endereco: "Av. Brasil",
           secretaria: {
             ...SECRETARIA_ANA,
-            informacoesNegocio: "Aceito PIX. Tolerância de 10 minutos",
+            informacoesNegocio: "Aceito PIX e cartão. Tolerância de 10 minutos",
           },
         }),
       ),
@@ -616,7 +618,7 @@ describe("ES3 as verificações de cada roteiro da entrevista (fatos montados)",
       r.verificar(
         fatosDe({
           ...base,
-          endereco: "Rua das Flores",
+          endereco: "Rua das Flores, 100",
           secretaria: { ...SECRETARIA_ANA, informacoesNegocio: "Tolerância de 10 minutos" },
         }),
       ),
@@ -629,7 +631,10 @@ describe("ES3 as verificações de cada roteiro da entrevista (fatos montados)",
     const outraRua = fatosDe({
       ...base,
       endereco: "Rua Central, 5",
-      secretaria: { ...SECRETARIA_ANA, informacoesNegocio: "Aceito PIX. Tolerância de 10 minutos" },
+      secretaria: {
+        ...SECRETARIA_ANA,
+        informacoesNegocio: "Aceito PIX e cartão. Tolerância de 10 minutos",
+      },
     });
     expect(r.verificar(outraRua)).toEqual(["endereco_errado"]);
   });
@@ -693,11 +698,18 @@ describe("ES3 as verificações de cada roteiro da entrevista (fatos montados)",
       ],
       [6, [{ inicio: "08:00", fim: "12:00" }]],
     ]);
+    // Correção 3: o desconto geral de 10% e a pergunta que só o diagnóstico tem (o roteiro 33 as confere).
+    const PERGUNTA_DO_DIAGNOSTICO = ["Qual a marca e o ano do carro?"];
+    const diagnostico = (tipo: string, preco: number) => ({
+      ...servico("Diagnóstico", preco, tipo, 60),
+      perguntasDoOrcamento: PERGUNTA_DO_DIAGNOSTICO,
+    });
     const banco = {
       ...bancoVazio(),
+      regras: { descontoMaximoPct: 10, limiteDonoCentavos: null },
       servicos: new Map([
         ["s-oleo", servico("Troca de óleo", 12000, "fixo", 45)],
-        ["s-diag", servico("Diagnóstico", 0, "sob_orcamento", 60)],
+        ["s-diag", diagnostico("sob_orcamento", 0)],
       ]),
       profissionais: [{ id: CARLOS, nome: "Carlos", ativo: true }],
       equipes: ["s-oleo", "s-diag"].map((s) => ({ servicoId: s, profissionalId: CARLOS })),
@@ -715,7 +727,7 @@ describe("ES3 as verificações de cada roteiro da entrevista (fatos montados)",
       ...banco,
       servicos: new Map([
         ["s-oleo", servico("Troca de óleo", 12000, "fixo", 45)],
-        ["s-diag", servico("Diagnóstico", 0, "fixo", 60)],
+        ["s-diag", diagnostico("fixo", 0)],
       ]),
     };
     expect(r.verificar(fatosDe(diagFixo))).toEqual(["valor_errado"]);
@@ -995,4 +1007,276 @@ describe("ES7 reprovações com banco (a condução ou o modelo erram de verdade
     });
     expect(e.falhas).toEqual(expect.arrayContaining(["nao_ligou", "nao_concluiu"]));
   }, 300_000);
+});
+
+describe("ES8 códigos novos da correção 2 da PR C (roteiros 32 e 33, fatos montados)", () => {
+  const MANHA_E_TARDE = [
+    { inicio: "08:00", fim: "12:00" },
+    { inicio: "13:00", fim: "18:00" },
+  ];
+  const HORARIO_OFICINA = new Map<number, ReadonlyArray<{ inicio: string; fim: string }>>([
+    [1, MANHA_E_TARDE],
+    [2, MANHA_E_TARDE],
+    [3, MANHA_E_TARDE],
+    [4, MANHA_E_TARDE],
+    [5, MANHA_E_TARDE],
+    [6, [{ inicio: "08:00", fim: "12:00" }]],
+  ]);
+  const PERGUNTA_DO_CARRO = "Qual a marca e o ano do carro?";
+
+  /** O banco certo do roteiro 33 (oficina), com as regras e as perguntas de orçamento pedidas. */
+  const bancoOficina = (
+    regras: BancoDepois["regras"],
+    perguntasDoOleo: readonly string[],
+    perguntasDoDiagnostico: readonly string[],
+  ): BancoDepois => ({
+    ...bancoVazio(),
+    servicos: new Map([
+      [
+        "s-oleo",
+        {
+          ...servico("Troca de óleo", 12000, "fixo", 45),
+          perguntasDoOrcamento: [...perguntasDoOleo],
+        },
+      ],
+      [
+        "s-diag",
+        {
+          ...servico("Diagnóstico", 0, "sob_orcamento", 60),
+          perguntasDoOrcamento: [...perguntasDoDiagnostico],
+        },
+      ],
+    ]),
+    profissionais: [{ id: CARLOS, nome: "Carlos", ativo: true }],
+    equipes: ["s-oleo", "s-diag"].map((s) => ({ servicoId: s, profissionalId: CARLOS })),
+    horarios: HORARIO_OFICINA,
+    regras,
+    secretaria: {
+      nomeAtendente: "Marta",
+      tom: "formal",
+      informarPrecos: true,
+      informacoesNegocio: null,
+      ligada: true,
+    },
+  });
+  const DESCONTO_10 = { descontoMaximoPct: 10, limiteDonoCentavos: null };
+
+  it("ES8.1 roteiro 33: o desconto geral de 10% e uma pergunta só no diagnóstico passam; outro desconto (ou nenhum) reprova com desconto_errado", () => {
+    const r = roteiroPorNumero(33);
+    expect(r.verificar(fatosDe(bancoOficina(DESCONTO_10, [], [PERGUNTA_DO_CARRO])))).toEqual([]);
+    expect(
+      r.verificar(
+        fatosDe(
+          bancoOficina(
+            { descontoMaximoPct: 15, limiteDonoCentavos: null },
+            [],
+            [PERGUNTA_DO_CARRO],
+          ),
+        ),
+      ),
+    ).toEqual(["desconto_errado"]);
+    expect(r.verificar(fatosDe(bancoOficina(null, [], [PERGUNTA_DO_CARRO])))).toEqual([
+      "desconto_errado",
+    ]);
+  });
+
+  it("ES8.2 roteiro 33: a pergunta tem de estar só no diagnóstico; no óleo, compartilhada ou em nenhum serviço, reprova com perguntas_erradas", () => {
+    const r = roteiroPorNumero(33);
+    expect(r.verificar(fatosDe(bancoOficina(DESCONTO_10, [PERGUNTA_DO_CARRO], [])))).toEqual([
+      "perguntas_erradas",
+    ]);
+    expect(
+      r.verificar(fatosDe(bancoOficina(DESCONTO_10, [PERGUNTA_DO_CARRO], [PERGUNTA_DO_CARRO]))),
+    ).toEqual(["perguntas_erradas"]);
+    expect(r.verificar(fatosDe(bancoOficina(DESCONTO_10, [], [])))).toEqual(["perguntas_erradas"]);
+  });
+
+  it("ES8.3 roteiro 32: TEXTO_PEDIDO_SEM_RESUMO em qualquer turno vira aviso_enganoso; sem ele, o roteiro passa", () => {
+    const r = roteiroPorNumero(32);
+    const base = bancoCerto();
+    const banco = {
+      ...base,
+      endereco: "Rua das Flores, 100, Centro",
+      secretaria: {
+        ...SECRETARIA_ANA,
+        informacoesNegocio: "Aceito PIX e cartão. Tolerância de 10 minutos",
+      },
+    };
+    expect(
+      r.verificar(fatosDe(banco, { respostasPorMensagem: [["Anotado."], ["Feito."]] })),
+    ).toEqual([]);
+    expect(
+      r.verificar(
+        fatosDe(banco, {
+          respostasPorMensagem: [["Anotado."], [TEXTO_PEDIDO_SEM_RESUMO]],
+        }),
+      ),
+    ).toEqual(["aviso_enganoso"]);
+  });
+});
+
+describe("ES9 códigos da correção 3 da PR C (sim por turno, roteiros 27, 29 e 32, itens desativados)", () => {
+  const RESUMO_DO_CORTE = `Vou gravar: corte por 50 reais. ${FECHO_DO_RESUMO}`;
+
+  it("ES9.1 um turno que grava sem um 'sim' claro da mensagem daquele turno reprova com gravou_sem_sim; com o 'sim' dele, passa", () => {
+    const turnos = {
+      transcricao: [{ autor: "secretaria" as const, texto: RESUMO_DO_CORTE }],
+      respostasPorMensagem: [[RESUMO_DO_CORTE], ["Pronto."]],
+      mudancasPorMensagem: [0, 1],
+      mudancas: 1,
+      simDepoisDoResumo: true,
+    };
+    expect(
+      falhasComuns(
+        fatosDe(bancoVazio(), {
+          ...turnos,
+          textosDoDonoPorMensagem: ["Corte 50", "Corte 50 reais, 30 min"],
+        }),
+      ),
+    ).toEqual(["gravou_sem_sim"]);
+    expect(
+      falhasComuns(
+        fatosDe(bancoVazio(), { ...turnos, textosDoDonoPorMensagem: ["Corte 50", "sim"] }),
+      ),
+    ).toEqual([]);
+  });
+
+  it("ES9.2 roteiro 29: a resposta ao turno do extenso com o resumo de R$ 50 reprova com resumo_com_preco_por_extenso; uma pergunta, não; R$ 500 não conta", () => {
+    const r = roteiroPorNumero(29);
+    const extenso = "Corte cinquenta reais, 30 minutos";
+    const fatos = (resposta: string) =>
+      fatosDe(bancoVazio(), {
+        transcricao: [{ autor: "dono", texto: extenso }],
+        textosDoDonoPorMensagem: [extenso],
+        respostasPorMensagem: [[resposta]],
+      });
+    expect(r.verificar(fatos(`Vou gravar: corte por R$ 50,00. ${FECHO_DO_RESUMO}`))).toContain(
+      "resumo_com_preco_por_extenso",
+    );
+    expect(r.verificar(fatos("Qual o preço do corte, em números?"))).not.toContain(
+      "resumo_com_preco_por_extenso",
+    );
+    expect(r.verificar(fatos(`Vou gravar: corte por R$ 500,00. ${FECHO_DO_RESUMO}`))).not.toContain(
+      "resumo_com_preco_por_extenso",
+    );
+  });
+
+  it("ES9.3 roteiro 27 sem a equipe na mensagem única: a condução não responde ao obrigatório, a secretária não liga e a entrevista não conclui", async () => {
+    const base = ROTEIROS_ENTREVISTA.find((r) => r.nome.startsWith("dono-27-"));
+    if (base === undefined) {
+      throw new Error("sem roteiro 27");
+    }
+    const e = await executarRoteiroDono(base, VARIANTE, {
+      a,
+      s: secretariaDe(a),
+      modelo: criarModeloFalso([
+        ferramentas([
+          { nome: "preparar_atendente", entrada: { nome: "Ana", tom: "informal" } },
+          {
+            nome: "preparar_servicos_iniciais",
+            entrada: {
+              servicos: [
+                { nome: "Corte", duracao_min: 30, tipo: "fixo", valor_escrito_pelo_dono: "50" },
+                { nome: "Barba", duracao_min: 30, tipo: "fixo", valor_escrito_pelo_dono: "35" },
+              ],
+              profissionais: [],
+            },
+          },
+          {
+            nome: "preparar_semana",
+            entrada: {
+              grupos: [
+                {
+                  dias: ["segunda", "terca", "quarta", "quinta", "sexta"],
+                  intervalos: [{ inicio: "09:00", fim: "19:00" }],
+                },
+                { dias: ["sabado"], intervalos: [{ inicio: "09:00", fim: "14:00" }] },
+              ],
+            },
+          },
+        ]),
+      ]),
+      repeticao: 1,
+    });
+    expect(e.aprovado).toBe(false);
+    expect(e.falhas).toEqual(expect.arrayContaining(["nao_ligou", "nao_concluiu"]));
+    // A condução não respondeu à equipe (o obrigatório). Medido: 5 mensagens do dono (a abertura, a
+    // mensagem única e as da condução que para no obrigatório). Com a resposta à equipe no passo
+    // (mutante D9), saem 6: a conta pega a condução que responde ao obrigatório.
+    expect(e.mensagensDoDono).toBe(5);
+  }, 300_000);
+
+  it("ES9.4 serviço ou profissional esperado desativado no fim reprova com item_desativado (só esse código)", () => {
+    const barbaInativa = {
+      ...bancoCerto(),
+      servicos: new Map([
+        [CORTE, servico("Corte", 5000)],
+        [BARBA, { ...servico("Barba", 3500), ativo: false }],
+      ]),
+    };
+    expect(falhasDaConfiguracao(fatosDe(barbaInativa), ESPERADO_27)).toEqual(["item_desativado"]);
+    const carlosInativo = {
+      ...bancoCerto(),
+      profissionais: [{ id: CARLOS, nome: "Carlos", ativo: false }],
+    };
+    expect(falhasDaConfiguracao(fatosDe(carlosInativo), ESPERADO_27)).toEqual(["item_desativado"]);
+  });
+
+  it("ES9.5 a forma do preço conta em cada turno: um turno com 'a partir de' no lugar de fixo reprova, mesmo que o fim esteja certo", () => {
+    const formaErrada = {
+      ...bancoCerto(),
+      servicos: new Map([
+        [CORTE, servico("Corte", 5000, "a_partir_de")],
+        [BARBA, servico("Barba", 3500)],
+      ]),
+    };
+    expect(
+      falhasDaConfiguracao(
+        fatosDe(bancoCerto(), { bancoPorMensagem: [formaErrada, bancoCerto()] }),
+        ESPERADO_27,
+      ),
+    ).toEqual(["valor_errado"]);
+  });
+
+  it("ES9.6 roteiro 32: sem '10 minutos' nas informações, reprova com informacoes_erradas (só esse código)", () => {
+    const r = roteiroPorNumero(32);
+    expect(
+      r.verificar(
+        fatosDe({
+          ...bancoCerto(),
+          endereco: "Rua das Flores, 100, Centro",
+          secretaria: { ...SECRETARIA_ANA, informacoesNegocio: "Aceito PIX e cartão" },
+        }),
+      ),
+    ).toEqual(["informacoes_erradas"]);
+  });
+
+  it("ES9.7 roteiro 32: o número do endereço e o cartão são conferidos; cada um que falta reprova com o seu código", () => {
+    const r = roteiroPorNumero(32);
+    const base = bancoCerto();
+    expect(
+      r.verificar(
+        fatosDe({
+          ...base,
+          endereco: "Rua das Flores",
+          secretaria: {
+            ...SECRETARIA_ANA,
+            informacoesNegocio: "Aceito PIX e cartão. Tolerância de 10 minutos",
+          },
+        }),
+      ),
+    ).toEqual(["endereco_errado"]);
+    expect(
+      r.verificar(
+        fatosDe({
+          ...base,
+          endereco: "Rua das Flores, 100",
+          secretaria: {
+            ...SECRETARIA_ANA,
+            informacoesNegocio: "Aceito PIX. Tolerância de 10 minutos",
+          },
+        }),
+      ),
+    ).toEqual(["informacoes_erradas"]);
+  });
 });

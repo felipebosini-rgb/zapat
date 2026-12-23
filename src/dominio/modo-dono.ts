@@ -385,6 +385,13 @@ export const AVISO_FILA_DESCARTADA =
 export const PROXIMO_PASSO_NA_FILA =
   "O sistema mostra o resumo deste pedido ao dono depois do sim do resumo anterior. Não escreva mais nada neste turno.";
 
+/**
+ * Resposta de ferramenta para um pedido igual (mesmo nome e mesma entrada, com as chaves em qualquer
+ * ordem) a outro desta resposta: não entra na fila e não é recusa, então não avisa o dono.
+ */
+export const PROXIMO_PASSO_REPETIDO =
+  "Este pedido é igual a outro desta resposta e não será feito de novo. Não escreva mais nada neste turno.";
+
 /** Por que uma ação não deu certo, em texto para o dono (um por resultado fechado). */
 const TEXTO_DA_FALHA: Readonly<Record<ResultadoDeFalha, string>> = {
   ocupado: "esse horário já foi ocupado",

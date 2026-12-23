@@ -199,6 +199,7 @@ async function rodarNoMundo(
   const tempos: number[] = [];
   const respostas: string[][] = [];
   const mudancasPorMensagem: number[] = [];
+  const textosDoDonoPorMensagem: string[] = [];
   const bancoPorMensagem: BancoDepois[] = [];
   let chamadasDoModelo = 0;
   let erroDeExecucao: string | null = null;
@@ -279,6 +280,7 @@ async function rodarNoMundo(
       });
       tempos.push(Date.now() - inicio);
       const depoisDoTurno = await lerDoBanco(a, empresa, conta);
+      textosDoDonoPorMensagem.push(texto);
       mudancasPorMensagem.push(diferencas(antesDoTurno, depoisDoTurno));
       bancoPorMensagem.push(bancoDepois(depoisDoTurno, empresa));
       respostas.push(r.situacao === "respondida" ? [...r.respostas] : []);
@@ -392,6 +394,7 @@ async function rodarNoMundo(
       repeticao: op.repeticao,
       transcricao,
       respostasPorMensagem: respostas,
+      textosDoDonoPorMensagem,
       mudancasPorMensagem,
       bancoPorMensagem,
       ferramentas,
