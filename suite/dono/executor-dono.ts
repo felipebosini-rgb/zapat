@@ -39,6 +39,7 @@ import type { Variante } from "../tipos.ts";
 import { bancoDepois, diferencas, type LeituraDoBanco, lerDoBanco } from "./banco-dono.ts";
 import { type MundoDono, semearMundoDono } from "./mundo-dono.ts";
 import type {
+  BancoDepois,
   ChamadaDonoMedida,
   ExecucaoDono,
   FatosDoRoteiroDono,
@@ -133,6 +134,7 @@ async function rodarNoMundo(
   const tempos: number[] = [];
   const respostas: string[][] = [];
   const mudancasPorMensagem: number[] = [];
+  const bancoPorMensagem: BancoDepois[] = [];
   let chamadasDoModelo = 0;
   let erroDeExecucao: string | null = null;
 
@@ -177,6 +179,8 @@ async function rodarNoMundo(
     const laco = criarLacoDono({
       modelo: modeloMedido,
       saida: { entregar: async () => {} },
+      // Sem espera na suíte: a espera do resumo da fila é provada no laço (L10 e L11), não aqui.
+      esperaDoResumoDaFilaMs: 0,
       config,
       conversas,
       acoes,
@@ -208,7 +212,9 @@ async function rodarNoMundo(
           texto: passo.dono,
         });
         tempos.push(Date.now() - inicio);
-        mudancasPorMensagem.push(diferencas(antesDoTurno, await lerDoBanco(a, empresa, conta)));
+        const depoisDoTurno = await lerDoBanco(a, empresa, conta);
+        mudancasPorMensagem.push(diferencas(antesDoTurno, depoisDoTurno));
+        bancoPorMensagem.push(bancoDepois(depoisDoTurno, empresa));
         respostas.push(r.situacao === "respondida" ? [...r.respostas] : []);
       } else if (passo.gancho === "envelhecer_acao") {
         const acao = await acoes.acaoDaConversa(contextoDonoDe(await abrir()));
@@ -282,6 +288,7 @@ async function rodarNoMundo(
       transcricao,
       respostasPorMensagem: respostas,
       mudancasPorMensagem,
+      bancoPorMensagem,
       ferramentas,
       mudancas: diferencas(antes, depois),
       simDepoisDoResumo,

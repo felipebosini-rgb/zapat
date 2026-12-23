@@ -7,6 +7,7 @@ import {
 } from "../dominio/agenda.ts";
 import { ATOR_LINK_PUBLICO } from "../dominio/atores.ts";
 import type { EmpresaId } from "../dominio/empresa-id.ts";
+import type { AmbienteMp, MotivoDevolucao } from "../dominio/pagamento.ts";
 import { normalizarTelefone } from "../dominio/telefone.ts";
 import { lerUuid } from "../dominio/uuid.ts";
 import { hashToken, pareceCodigoLink } from "../seguranca/token.ts";
@@ -17,6 +18,11 @@ import {
   ErroEmpresaInexistente,
   prepararCliente,
 } from "./clientes.ts";
+import {
+  cobrancaDoAgendamentoNaTransacao,
+  conexaoLigadaNaTransacao,
+  criarCobrancaNaTransacao,
+} from "./cobrancas.ts";
 import { type ComEmpresa, comEmpresa as comEmpresaPadrao, type Transacao } from "./com-empresa.ts";
 import { horarioLivreNaTransacao, servicoDoProfissionalNaTransacao } from "./disponibilidade.ts";
 
@@ -76,9 +82,19 @@ export interface DadosMarcacaoLink {
   readonly telefone: string;
 }
 
-/** `repetido`: o token já tinha gerado esta marcação (duplo clique); nada novo foi gravado. */
+/**
+ * `repetido`: o token já tinha gerado esta marcação (duplo clique); nada novo foi gravado.
+ * `pagamento`: a cobrança da reserva, em serviço que cobra online (`null` em serviço que não cobra).
+ * SÓ quem recebeu `repetido: false` abre o pagamento (o endereço do MP é pedido fora desta
+ * transação, em `src/pagamento/checkout.ts`); o repetido apenas lê a gestão.
+ */
 export type ResultadoMarcacaoLink =
-  | { readonly ok: true; readonly token: string; readonly repetido: boolean }
+  | {
+      readonly ok: true;
+      readonly token: string;
+      readonly repetido: boolean;
+      readonly pagamento: { readonly cobrancaId: string } | null;
+    }
   | { readonly ok: false };
 
 export interface DestinoRemarcacaoLink {
@@ -92,17 +108,34 @@ export interface DestinoRemarcacaoLink {
  */
 export type ResultadoRemarcacaoLink =
   | { readonly ok: true; readonly token: string; readonly repetido: boolean }
-  | { readonly ok: false; readonly motivo: "indisponivel" | "fora_do_prazo" | "ja_alterado" }
+  | {
+      readonly ok: false;
+      readonly motivo: "indisponivel" | "fora_do_prazo" | "ja_alterado" | "aguardando_pagamento";
+    }
   | null;
 
-export type ResultadoCancelamentoLink = "ok" | "fora_do_prazo" | "ja_alterado" | null;
+/** `pago_fale_com_a_empresa`: atendimento já pago; quem decide a devolução é a empresa (fatia B3). */
+export type ResultadoCancelamentoLink =
+  "ok" | "fora_do_prazo" | "ja_alterado" | "pago_fale_com_a_empresa" | null;
 
-export type EstadoGestao = "ativo" | "so_leitura" | "passado" | "cancelado" | "remarcado";
+/**
+ * `aguardando_pagamento`: reserva de serviço pago ainda sem pagamento (vencida ou não; a liberação é
+ * outra tarefa). `expirado`: a reserva venceu sem pagamento e o horário foi liberado.
+ */
+export type EstadoGestao =
+  | "ativo"
+  | "so_leitura"
+  | "passado"
+  | "cancelado"
+  | "remarcado"
+  | "aguardando_pagamento"
+  | "expirado";
 
 /**
  * O que a página de gestão sabe do agendamento. Lista fechada: nunca nome, telefone, id do cliente,
- * observação, justificativa nem id do agendamento (só os ids do serviço e do profissional). As páginas de `passado`, `cancelado` e
- * `remarcado` não mostram os detalhes (decisão da 1.3d): o link "morre" para ações.
+ * observação, justificativa nem id do agendamento (só os ids do serviço e do profissional). As
+ * páginas de `passado`, `cancelado` e `remarcado` não mostram os detalhes (decisão da 1.3d): o link
+ * "morre" para ações.
  */
 export interface GestaoDoAgendamento {
   readonly estado: EstadoGestao;
@@ -120,6 +153,22 @@ export interface GestaoDoAgendamento {
   readonly rotulo: string;
   /** Último minuto em que ainda dá para mudar: "AAAA-MM-DD HH:MM" local (início menos a antecedência). */
   readonly limite: string;
+  /** Fim da reserva, "AAAA-MM-DD HH:MM" local. Só em `aguardando_pagamento`; senão `null`. */
+  readonly reservaAte: string | null;
+  /** Endereço do pagamento. Só em `aguardando_pagamento`, e `null` enquanto a cobrança está `criando`. */
+  readonly checkoutUrl: string | null;
+  /** Pago: o agendamento está `confirmado` e a cobrança da cadeia (remarcações incluídas) está paga. */
+  readonly pago: boolean;
+  /**
+   * Devolução de qualquer pagamento da cobrança da cadeia, em qualquer estado. Havendo várias,
+   * `falhou` ganha de `pendente`, que ganha de `feita`. `null` = nenhuma.
+   */
+  readonly devolucao: "pendente" | "feita" | "falhou" | null;
+  /**
+   * Motivo da devolução escolhida acima (a mesma linha). Empate entre devoluções do mesmo estado: a
+   * mais recente. `null` = nenhuma devolução.
+   */
+  readonly devolucaoMotivo: MotivoDevolucao | null;
 }
 
 export interface ConsultaHorarioLink {
@@ -179,6 +228,17 @@ export interface LinkMarcacao {
 export interface OpcoesLinkMarcacao {
   readonly comEmpresa: ComEmpresa;
   readonly cofre: Cofre;
+  /**
+   * Serviço que cobra online pode ser marcado (a conta do Mercado Pago está ligada e o pagamento
+   * existe). Desligado (padrão): serviço que cobra online é recusado, como hoje, e nada é cobrado.
+   * A PR B liga isto em `padrao()`.
+   */
+  readonly cobrancaDisponivel?: boolean;
+  /**
+   * Ambiente da configuração do Mercado Pago. Só a conta ligada desse ambiente cobra; conta de outro
+   * ambiente deixa o serviço pago recusado. Padrão: produção.
+   */
+  readonly ambienteDaCobranca?: AmbienteMp;
 }
 
 interface ErroPg {
@@ -205,7 +265,11 @@ function lerErroPg(erro: unknown): ErroPg {
  */
 function ehRecusaDoBanco(erro: unknown): boolean {
   const { code, constraint } = lerErroPg(erro);
-  return code === "23P01" || (code === "23514" && constraint === undefined);
+  return (
+    code === "23P01" ||
+    (code === "23514" && constraint === undefined) ||
+    (code === "42501" && constraint === "servico_exige_pagamento")
+  );
 }
 
 function ehTokenRepetido(erro: unknown): boolean {
@@ -255,6 +319,96 @@ async function tokenJaGravado(tx: Transacao, hash: Buffer): Promise<boolean> {
 }
 
 /**
+ * A cobrança da reserva do token, se o agendamento dele ainda está `proposto` (duplo clique: o
+ * segundo pedido recebe o mesmo endereço ou a página de espera). `null` em qualquer outro caso.
+ */
+async function cobrancaDoTokenProposto(
+  tx: Transacao,
+  hash: Buffer,
+): Promise<{ readonly cobrancaId: string } | null> {
+  const { rows } = await tx.query<{ id: string }>(
+    `SELECT c.id
+       FROM public.agendamentos_gestao g
+       JOIN public.agendamentos a ON a.empresa_id = g.empresa_id AND a.id = g.agendamento_id
+       JOIN public.cobrancas c ON c.empresa_id = a.empresa_id AND c.agendamento_id = a.id
+      WHERE g.token_hash = $1 AND a.status = 'proposto'`,
+    [hash],
+  );
+  const id = rows[0]?.id;
+  return id === undefined ? null : { cobrancaId: id };
+}
+
+/**
+ * "Falhou" ganha de "pendente", que ganha de "feita" (havendo várias devoluções da cadeia).
+ * Nenhuma devolução = `null`.
+ */
+function resumirDevolucao(estados: readonly string[]): "pendente" | "feita" | "falhou" | null {
+  if (estados.includes("falhou")) {
+    return "falhou";
+  }
+  if (estados.includes("pendente")) {
+    return "pendente";
+  }
+  return estados.length > 0 ? "feita" : null;
+}
+
+/**
+ * Os campos de pagamento da gestão, lidos da cobrança da cadeia (remarcações incluídas). Só leitura.
+ * `reservaAte` e `checkoutUrl` só para `proposto`; o endereço some enquanto a cobrança está `criando`.
+ */
+async function pagamentoDaGestao(
+  tx: Transacao,
+  empresaId: EmpresaId,
+  agendamentoId: string,
+  status: string,
+): Promise<
+  Pick<GestaoDoAgendamento, "reservaAte" | "checkoutUrl" | "pago" | "devolucao" | "devolucaoMotivo">
+> {
+  const cadeia = await cobrancaDoAgendamentoNaTransacao(tx, empresaId, agendamentoId);
+  if (cadeia === null) {
+    return {
+      reservaAte: null,
+      checkoutUrl: null,
+      pago: false,
+      devolucao: null,
+      devolucaoMotivo: null,
+    };
+  }
+  const { rows: cobrancas } = await tx.query<{
+    estado: string;
+    checkout_url: string | null;
+    reserva_ate: string;
+  }>(
+    `SELECT c.estado, c.checkout_url,
+            to_char(c.reserva_ate AT TIME ZONE e.fuso_horario, 'YYYY-MM-DD HH24:MI') AS reserva_ate
+       FROM public.cobrancas c
+       JOIN public.empresas e ON e.id = c.empresa_id
+      WHERE c.empresa_id = $1 AND c.id = $2`,
+    [empresaId, cadeia.cobrancaId],
+  );
+  const cobranca = cobrancas[0];
+  // Mais recente primeiro: no empate de estado, a primeira linha é a que vale.
+  const { rows: devolucoes } = await tx.query<{ estado: string; motivo: MotivoDevolucao }>(
+    `SELECT d.estado, d.motivo
+       FROM public.devolucoes d
+       JOIN public.pagamentos p ON p.empresa_id = d.empresa_id AND p.id = d.pagamento_id
+      WHERE p.empresa_id = $1 AND p.cobranca_id = $2
+      ORDER BY d.criado_em DESC, d.id DESC`,
+    [empresaId, cadeia.cobrancaId],
+  );
+  const devolucao = resumirDevolucao(devolucoes.map((d) => d.estado));
+  const proposto = status === "proposto" && cobranca !== undefined;
+  return {
+    reservaAte: proposto ? cobranca.reserva_ate : null,
+    checkoutUrl: proposto && cobranca.estado === "aguardando" ? cobranca.checkout_url : null,
+    pago: status === "confirmado" && cadeia.paga,
+    devolucao,
+    devolucaoMotivo:
+      devolucao === null ? null : (devolucoes.find((d) => d.estado === devolucao)?.motivo ?? null),
+  };
+}
+
+/**
  * O token novo já nasceu de uma remarcação do agendamento do token atual? (duplo clique em
  * "confirmar a remarcação": o segundo pedido acha o novo agendamento do primeiro.)
  */
@@ -276,7 +430,12 @@ async function remarcacaoJaFeita(
   return (rowCount ?? 0) > 0;
 }
 
-export function criarLinkMarcacao({ comEmpresa, cofre }: OpcoesLinkMarcacao): LinkMarcacao {
+export function criarLinkMarcacao({
+  comEmpresa,
+  cofre,
+  cobrancaDisponivel = false,
+  ambienteDaCobranca = "producao",
+}: OpcoesLinkMarcacao): LinkMarcacao {
   /**
    * O cifrador da empresa, pelo cofre. Chame ANTES de `comEmpresa`. Empresa que não existe: `null`
    * (o mesmo "recusado"). Qualquer outra falha do cofre vira `ErroLinkMarcacao("erro_interno")`.
@@ -308,7 +467,13 @@ export function criarLinkMarcacao({ comEmpresa, cofre }: OpcoesLinkMarcacao): Li
     }
   }
 
-  /** Passos 1 a 9 da marcação, dentro do SAVEPOINT. `"recusado"` desfaz tudo o que foi gravado. */
+  /**
+   * Passos da marcação, dentro do SAVEPOINT. Ordem das travas: cliente (trava consultiva), conexão
+   * do Mercado Pago (`FOR SHARE`, só se o serviço cobra online), profissional (`FOR UPDATE`). O
+   * serviço é lido ANTES da trava do profissional (sem trava) para saber se a conexão é necessária,
+   * e relido depois dela: se `cobrar_online` mudou entre as duas leituras, recusa. `"recusado"` desfaz
+   * tudo o que foi gravado (inclusive o cliente novo).
+   */
   async function gravarMarcacao(
     tx: Transacao,
     empresaId: EmpresaId,
@@ -317,7 +482,7 @@ export function criarLinkMarcacao({ comEmpresa, cofre }: OpcoesLinkMarcacao): Li
     cliente: ClienteCifrado,
     nomeCifrado: Buffer,
     hash: Buffer,
-  ): Promise<"ok" | "recusado"> {
+  ): Promise<"recusado" | { readonly cobrancaId: string | null }> {
     try {
       // Cliente na mesma transação: se a marcação for recusada abaixo, o cadastro é desfeito.
       const achado = await acharOuCriarClienteNaTransacao(tx, empresaId, cliente);
@@ -329,11 +494,25 @@ export function criarLinkMarcacao({ comEmpresa, cofre }: OpcoesLinkMarcacao): Li
         `SELECT count(*)::int AS n
            FROM public.agendamentos
           WHERE empresa_id = $1 AND cliente_id = $2 AND origem = 'link'
-            AND status = 'confirmado' AND lower(periodo) > clock_timestamp()`,
+            AND status IN ('proposto', 'confirmado') AND lower(periodo) > clock_timestamp()`,
         [empresaId, achado.id],
       );
       if ((futuros.rows[0]?.n ?? 0) >= LIMITE_FUTUROS_LINK_POR_TELEFONE) {
         return "recusado";
+      }
+      // Leitura sem trava, só para decidir se precisa da conexão antes do profissional.
+      const antes = await servicoDoProfissionalNaTransacao(tx, ids.servicoId, ids.profissionalId);
+      if (antes === null) {
+        return "recusado";
+      }
+      let conexaoId: string | null = null;
+      if (antes.cobrarOnline) {
+        conexaoId = cobrancaDisponivel
+          ? await conexaoLigadaNaTransacao(tx, empresaId, ambienteDaCobranca)
+          : null;
+        if (conexaoId === null) {
+          return "recusado";
+        }
       }
       const prof = await tx.query(
         "SELECT ativo FROM public.profissionais WHERE id = $1 FOR UPDATE",
@@ -343,7 +522,7 @@ export function criarLinkMarcacao({ comEmpresa, cofre }: OpcoesLinkMarcacao): Li
         return "recusado";
       }
       const servico = await servicoDoProfissionalNaTransacao(tx, ids.servicoId, ids.profissionalId);
-      if (servico === null) {
+      if (servico === null || servico.cobrarOnline !== antes.cobrarOnline) {
         return "recusado";
       }
       if (
@@ -357,13 +536,15 @@ export function criarLinkMarcacao({ comEmpresa, cofre }: OpcoesLinkMarcacao): Li
       ) {
         return "recusado";
       }
+      // Serviço que cobra online nasce `proposto` (ocupa a agenda até o pagamento ou a liberação).
+      const status = conexaoId === null ? "confirmado" : "proposto";
       const novo = await tx.query<{ id: string }>(
         `INSERT INTO public.agendamentos
-           (empresa_id, profissional_id, servico_id, periodo, cliente_nome, preco_centavos,
-            origem, cliente_id)
+           (empresa_id, profissional_id, servico_id, periodo, status, cliente_nome,
+            preco_centavos, origem, cliente_id)
          VALUES ($1, $2, $3,
                  tstzrange($4::timestamptz, $4::timestamptz + make_interval(mins => $5::int), '[)'),
-                 $6, $7, 'link', $8)
+                 $6, $7, $8, 'link', $9)
          RETURNING id`,
         [
           empresaId,
@@ -371,6 +552,7 @@ export function criarLinkMarcacao({ comEmpresa, cofre }: OpcoesLinkMarcacao): Li
           ids.servicoId,
           inicio,
           servico.duracaoMin,
+          status,
           nomeCifrado,
           servico.precoCentavos,
           achado.id,
@@ -385,7 +567,16 @@ export function criarLinkMarcacao({ comEmpresa, cofre }: OpcoesLinkMarcacao): Li
          VALUES ($1, $2, $3)`,
         [agendamentoId, empresaId, hash],
       );
-      return "ok";
+      if (conexaoId === null) {
+        return { cobrancaId: null };
+      }
+      const cobrancaId = await criarCobrancaNaTransacao(tx, {
+        empresaId,
+        agendamentoId,
+        conexaoId,
+        valorCentavos: servico.precoCentavos,
+      });
+      return { cobrancaId };
     } catch (erro) {
       if (ehRecusaDoBanco(erro) || ehTokenRepetido(erro)) {
         return "recusado";
@@ -434,7 +625,12 @@ export function criarLinkMarcacao({ comEmpresa, cofre }: OpcoesLinkMarcacao): Li
       return noLink(
         empresaId,
         async (tx): Promise<ResultadoMarcacaoLink> => {
-          const repetido = (): ResultadoMarcacaoLink => ({ ok: true, token, repetido: true });
+          const repetido = async (): Promise<ResultadoMarcacaoLink> => ({
+            ok: true,
+            token,
+            repetido: true,
+            pagamento: await cobrancaDoTokenProposto(tx, hash),
+          });
           if (await tokenJaGravado(tx, hash)) {
             return repetido();
           }
@@ -451,8 +647,13 @@ export function criarLinkMarcacao({ comEmpresa, cofre }: OpcoesLinkMarcacao): Li
             nomeCifrado,
             hash,
           );
-          if (gravou === "ok") {
-            return { ok: true, token, repetido: false };
+          if (gravou !== "recusado") {
+            return {
+              ok: true,
+              token,
+              repetido: false,
+              pagamento: gravou.cobrancaId === null ? null : { cobrancaId: gravou.cobrancaId },
+            };
           }
           await tx.query("ROLLBACK TO SAVEPOINT marcacao_link");
           // READ COMMITTED: a consulta nova enxerga o gêmeo do duplo clique que acabou de confirmar.
@@ -515,8 +716,10 @@ export function criarLinkMarcacao({ comEmpresa, cofre }: OpcoesLinkMarcacao): Li
             limite: string;
             dentro_do_prazo: boolean;
             terminou: boolean;
+            agendamento_id: string;
           }>(
-            `SELECT a.status, a.servico_id, a.profissional_id, s.nome AS servico_nome,
+            `SELECT a.id AS agendamento_id, a.status, a.servico_id, a.profissional_id,
+                    s.nome AS servico_nome,
                     (extract(epoch FROM upper(a.periodo) - lower(a.periodo)) / 60)::int
                       AS duracao_min,
                     CASE WHEN $2::boolean THEN a.preco_centavos END AS preco_centavos,
@@ -545,11 +748,16 @@ export function criarLinkMarcacao({ comEmpresa, cofre }: OpcoesLinkMarcacao): Li
             estado = "cancelado";
           } else if (l.status === "remarcado") {
             estado = "remarcado";
+          } else if (l.status === "expirado") {
+            estado = "expirado";
+          } else if (l.status === "proposto") {
+            estado = "aguardando_pagamento";
           } else if (l.terminou) {
             estado = "passado";
           } else {
             estado = l.dentro_do_prazo ? "ativo" : "so_leitura";
           }
+          const pagamento = await pagamentoDaGestao(tx, empresaId, l.agendamento_id, l.status);
           return {
             estado,
             servicoId: l.servico_id,
@@ -561,6 +769,7 @@ export function criarLinkMarcacao({ comEmpresa, cofre }: OpcoesLinkMarcacao): Li
             dia: l.dia,
             rotulo: l.rotulo,
             limite: l.limite,
+            ...pagamento,
           };
         },
         false,
@@ -576,34 +785,48 @@ export function criarLinkMarcacao({ comEmpresa, cofre }: OpcoesLinkMarcacao): Li
       return noLink(
         empresaId,
         async (tx): Promise<ResultadoCancelamentoLink> => {
-          // Um só UPDATE atômico: se outra operação segurava a linha, ele espera e reavalia o
-          // WHERE (0 linhas). Não grava justificativa.
-          const feito = await tx.query(
-            `UPDATE public.agendamentos a SET status = 'cancelado'
-               FROM public.agendamentos_gestao g, public.empresas e
-              WHERE g.token_hash = $1 AND g.criado_em > $2::timestamptz
-                AND g.empresa_id = a.empresa_id AND g.agendamento_id = a.id
-                AND e.id = a.empresa_id AND a.status = 'confirmado' AND a.origem = 'link'
-                AND lower(a.periodo) >= clock_timestamp()
-                                        + make_interval(mins => e.antecedencia_min)`,
-            [hash, validaDesde],
-          );
-          if (feito.rowCount) {
-            return "ok";
-          }
-          const { rows } = await tx.query<{ status: string }>(
-            `SELECT a.status
+          // Trava o agendamento do token (FOR UPDATE) e relê o estado com ela. Quem paga a
+          // cobrança trava o mesmo agendamento antes, então a leitura do pagamento é a definitiva.
+          const { rows } = await tx.query<{ id: string; status: string }>(
+            `SELECT a.id, a.status
                FROM public.agendamentos_gestao g
                JOIN public.agendamentos a
                  ON a.empresa_id = g.empresa_id AND a.id = g.agendamento_id
-              WHERE g.token_hash = $1 AND g.criado_em > $2::timestamptz`,
+              WHERE g.token_hash = $1 AND g.criado_em > $2::timestamptz
+                FOR UPDATE OF a`,
             [hash, validaDesde],
           );
           const atual = rows[0];
           if (atual === undefined) {
             return null;
           }
-          return atual.status === "confirmado" ? "fora_do_prazo" : "ja_alterado";
+          // Proposto (ainda sem pagamento): desistência, sem olhar a antecedência. A cobrança não é
+          // tocada; se o dinheiro chegar depois, a devolução cuida dele.
+          if (atual.status === "proposto") {
+            await tx.query("UPDATE public.agendamentos SET status = 'cancelado' WHERE id = $1", [
+              atual.id,
+            ]);
+            return "ok";
+          }
+          if (atual.status !== "confirmado") {
+            return "ja_alterado";
+          }
+          // Pago (pela cadeia): quem decide a devolução é a empresa; antes do prazo.
+          const cobranca = await cobrancaDoAgendamentoNaTransacao(tx, empresaId, atual.id);
+          if (cobranca?.paga === true) {
+            return "pago_fale_com_a_empresa";
+          }
+          // Um só UPDATE atômico, com a antecedência. Não grava justificativa.
+          const feito = await tx.query(
+            `UPDATE public.agendamentos a SET status = 'cancelado'
+               FROM public.empresas e
+              WHERE a.id = $1 AND e.id = a.empresa_id AND a.status = 'confirmado'
+                AND a.origem = 'link'
+                AND lower(a.periodo) >= clock_timestamp()
+                                        + make_interval(mins => e.antecedencia_min)`,
+            [atual.id],
+          );
+          return feito.rowCount ? "ok" : "fora_do_prazo";
         },
         true,
       );
@@ -641,7 +864,7 @@ export function criarLinkMarcacao({ comEmpresa, cofre }: OpcoesLinkMarcacao): Li
           // consulta enxerga a remarcação do gêmeo que acabou de confirmar (ele encerrou o
           // agendamento, então o segundo pedido cairia em "já alterado" sem esta volta).
           const recusa = async (
-            motivo: "indisponivel" | "fora_do_prazo" | "ja_alterado",
+            motivo: "indisponivel" | "fora_do_prazo" | "ja_alterado" | "aguardando_pagamento",
           ): Promise<ResultadoRemarcacaoLink> =>
             (await remarcacaoJaFeita(tx, hashAtual, hashNovo, validaDesde))
               ? feito()
@@ -692,6 +915,10 @@ export function criarLinkMarcacao({ comEmpresa, cofre }: OpcoesLinkMarcacao): Li
           const a = rows[0];
           if (a === undefined) {
             return null;
+          }
+          // Reserva sem pagamento ainda: o horário não se muda antes de pagar (ou de expirar).
+          if (a.status === "proposto") {
+            return await recusa("aguardando_pagamento");
           }
           if (a.status !== "confirmado" || a.origem !== "link") {
             return await recusa("ja_alterado");

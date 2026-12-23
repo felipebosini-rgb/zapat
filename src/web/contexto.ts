@@ -3,6 +3,7 @@ import type { ConfigAmbienteSecretaria, ConfigPainel } from "../config.ts";
 import type { Plataforma } from "../db/plataforma.ts";
 import type { EnviadorEmail } from "../email/enviador.ts";
 import type { LacoDono } from "../modo-dono/laco-dono.ts";
+import type { PagamentoOnline } from "../pagamento/online.ts";
 import type { Secretaria } from "../secretaria/canal.ts";
 import type { BuscarSessao } from "./sessao.ts";
 
@@ -25,6 +26,12 @@ export interface ContextoPainel {
   readonly modoDono: LacoDono | null;
   /** Configuração da secretária (modelo inicial, limite diário do simulador...), só para ler. */
   readonly configSecretaria: ConfigAmbienteSecretaria;
+  /**
+   * O pagamento online (cobrança na reserva). `null` = desligado neste ambiente: a marcação pelo link
+   * recusa serviço pago, e o aviso e a página de ligação dão 404. `main.ts` monta o real (ou o falso);
+   * os testes injetam o deles.
+   */
+  readonly pagamento: PagamentoOnline | null;
   /**
    * Tarefas que rodam DEPOIS de a resposta HTTP sair (ex.: pedido de redefinição e envio do e-mail,
    * para o tempo da resposta não revelar se o e-mail existe). Os testes aguardam por

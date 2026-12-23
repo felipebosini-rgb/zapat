@@ -24,10 +24,11 @@ function importsDe(fonte: string): string[] {
 }
 
 const MUDANCA_CONFIG = "src/db/mudancas-config.ts";
+const LIGACAO_COMUM = "src/db/ligacao-comum.ts";
 const DOMINIO_MUDANCAS = "src/dominio/mudancas.ts";
 const PORCENTAGEM = "src/modo-dono/porcentagem-do-dono.ts";
 const MIGRACAO = "db/migracoes/20261230000001_mudancas_por_mensagem.sql";
-const TODOS = [MUDANCA_CONFIG, DOMINIO_MUDANCAS, PORCENTAGEM];
+const TODOS = [MUDANCA_CONFIG, LIGACAO_COMUM, DOMINIO_MUDANCAS, PORCENTAGEM];
 
 let a: Ambiente;
 beforeAll(async () => {
@@ -38,12 +39,16 @@ afterAll(async () => {
 });
 
 describe("MP-F. fronteiras da fatia 2.1c-1 (PR A)", () => {
-  it("mudancas-config.ts só importa ./com-empresa.ts e dominio/* (nada de financeiro, web, secretária nem pool)", () => {
-    for (const caminho of importsDe(ler(MUDANCA_CONFIG))) {
-      expect(
-        caminho === "./com-empresa.ts" || caminho.startsWith("../dominio/"),
-        `import proibido: ${caminho}`,
-      ).toBe(true);
+  it("mudancas-config.ts e ligacao-comum.ts só importam ./com-empresa.ts, ./ligacao-comum.ts e dominio/* (nada de financeiro, web, secretária nem pool)", () => {
+    for (const arquivo of [MUDANCA_CONFIG, LIGACAO_COMUM]) {
+      for (const caminho of importsDe(ler(arquivo))) {
+        expect(
+          caminho === "./com-empresa.ts" ||
+            caminho === "./ligacao-comum.ts" ||
+            caminho.startsWith("../dominio/"),
+          `import proibido em ${arquivo}: ${caminho}`,
+        ).toBe(true);
+      }
     }
   });
 
@@ -67,8 +72,8 @@ describe("MP-F. fronteiras da fatia 2.1c-1 (PR A)", () => {
     }
   });
 
-  it("mudancas-config.ts não cita as tabelas do financeiro, a lista de clientes nem os telefones do dono", () => {
-    const fonte = semComentarios(ler(MUDANCA_CONFIG));
+  it("mudancas-config.ts e ligacao-comum.ts não citam as tabelas do financeiro, a lista de clientes nem os telefones do dono", () => {
+    const fonte = semComentarios(ler(MUDANCA_CONFIG)) + semComentarios(ler(LIGACAO_COMUM));
     expect(fonte).not.toMatch(
       /public\.(clientes|lancamentos|contas_fixas|contas_avulsas|categorias_financeiras|financeiro_config)\b/,
     );

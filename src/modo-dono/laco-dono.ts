@@ -1,7 +1,7 @@
 /**
  * O laço do dono (plano 7 e 9): recebe a mensagem do DONO (conta achada pelo banco, nunca pelo
  * texto), pega a vez da conversa, resolve o "sim" ANTES de qualquer chamada ao modelo, chama o
- * modelo com as 14 ferramentas e entrega a resposta. Quem manda é o backend:
+ * modelo com as 22 ferramentas e entrega a resposta. Quem manda é o backend:
  *
  *  - R17: o "sim" é conferido pelo sistema (`confirmacao-dono.ts`): a ação guardada no banco é a que
  *    executa, com os dados que o dono viu; o modelo NÃO é chamado no turno do "sim". Qualquer outra
@@ -33,14 +33,23 @@ import type { ContaId } from "../dominio/conta-id.ts";
 import type { EmpresaId } from "../dominio/empresa-id.ts";
 import {
   AVISO_AFIRMA_QUE_GRAVOU,
+  AVISO_FILA_DESCARTADA,
   AVISO_RESUMO_DESCARTADO,
   ErroModoDono,
+  ESPERA_DO_RESUMO_DA_FILA_MS,
+  escolherDaFila,
+  type FilaDaAcao,
+  PROXIMO_PASSO_NA_FILA,
   TEXTO_ACAO_INTERROMPIDA,
   TEXTO_ACAO_VENCIDA,
   TEXTO_ERRO_DO_MODELO_DONO,
+  TEXTO_FILA_DESCARTADA,
   TEXTO_GUARDA_DONO,
+  TEXTO_HA_MAIS_PEDIDOS,
   TEXTO_LIMITE_DO_TURNO_DONO,
+  TEXTO_PEDIDO_SEM_RESUMO,
   TEXTO_RESPOSTA_DONO_NAO_ENVIADA,
+  TEXTO_SIM_CEDO,
   TURNO_DONO_MAX_MS,
   textoDoTeto,
 } from "../dominio/modo-dono.ts";
@@ -84,6 +93,7 @@ import {
   DEFINICOES_FERRAMENTAS_DONO,
   ehVezPerdidaDono,
   executarFerramentaDono,
+  NOMES_QUE_PREPARAM,
   VezPerdidaNoTurnoDono,
 } from "./ferramentas-dono.ts";
 import { aplicarGuardaDono } from "./guardas-dono.ts";
@@ -144,6 +154,11 @@ export interface OpcoesLacoDono {
   readonly log: LogSecretaria;
   /** Milissegundos desde qualquer origem fixa (o turno desiste aos 150 s). */
   readonly agora: () => number;
+  /**
+   * Espera, a partir da criação de uma ação da fila, dentro da qual um "sim" não vale (D75).
+   * Padrão: `ESPERA_DO_RESUMO_DA_FILA_MS`. Só os testes e a suíte passam outro valor.
+   */
+  readonly esperaDoResumoDaFilaMs?: number;
 }
 
 type Campos = Record<string, string | number | boolean>;
@@ -165,9 +180,38 @@ function usosDeFerramenta(blocos: readonly BlocoOpaco[]): BlocoOpaco[] {
   return blocos.filter((b) => b.type === "tool_use");
 }
 
+function ehObjetoSimples(valor: unknown): valor is Record<string, unknown> {
+  return typeof valor === "object" && valor !== null && !Array.isArray(valor);
+}
+
+/**
+ * D90: a recusada é a mesma `preparar_` da aceita, corrigida: mesmo nome, todo campo dela existe na
+ * aceita com o mesmo valor, e o único dado a mais da aceita é o `profissional`. Outro campo faltando
+ * (as horas, o serviço, o texto) pode ser outro pedido do dono, e avisa. Valor igual é comparado por
+ * `JSON.stringify` de cada campo.
+ */
+function ehCorrecaoDaMesma(
+  recusada: { nome: string; entrada: unknown },
+  aceita: { nome: string; entrada: unknown },
+): boolean {
+  const antes = recusada.entrada;
+  const depois = aceita.entrada;
+  if (recusada.nome !== aceita.nome || !ehObjetoSimples(antes) || !ehObjetoSimples(depois)) {
+    return false;
+  }
+  return (
+    Object.entries(antes).every(
+      ([campo, valor]) =>
+        Object.hasOwn(depois, campo) && JSON.stringify(valor) === JSON.stringify(depois[campo]),
+    ) &&
+    Object.keys(depois).every((campo) => campo === "profissional" || Object.hasOwn(antes, campo))
+  );
+}
+
 /** Monta o laço do dono. Nada aqui importa o SDK: só a porta do modelo. */
 export function criarLacoDono(o: OpcoesLacoDono): LacoDono {
   const { conversas, acoes, config } = o;
+  const esperaDoResumo = o.esperaDoResumoDaFilaMs ?? ESPERA_DO_RESUMO_DA_FILA_MS;
 
   // -------------------------------------------------------------------------------------------
   // Um turno
@@ -212,7 +256,16 @@ export function criarLacoDono(o: OpcoesLacoDono): LacoDono {
     };
     // Respostas barradas neste turno (cada uma deixa um aviso `system` no histórico).
     let barradas = 0;
-    const turno = { preparou: false, resumo: null as string | null };
+    const turno: {
+      preparou: boolean;
+      resumo: string | null;
+      pedidoDeFora: boolean;
+      fila?: FilaDaAcao;
+    } = {
+      preparou: false,
+      resumo: null,
+      pedidoDeFora: false,
+    };
     const chamadasDeFerramenta: ChamadaDeFerramenta[] = [];
 
     // --- Histórico: repara o que ficou pela metade.
@@ -288,16 +341,96 @@ export function criarLacoDono(o: OpcoesLacoDono): LacoDono {
     const fimDoTurnoSemModelo = async (
       texto: string,
       contadores: { trocasSemResolver?: number } = {},
+      extras: readonly string[] = [],
     ): Promise<FimDoTurno> => {
       // A ação (se houve) já foi resolvida: o dono recebe o texto primeiro; o histórico fica com a
       // `user` (o que o dono disse) e a `assistant` (o que o sistema entregou), para o modelo saber
-      // o que aconteceu no turno seguinte.
+      // o que aconteceu no turno seguinte. Os `extras` (avisos da fila, D76) saem depois do texto.
       await entregar(texto);
+      for (const extra of extras) {
+        await entregar(extra);
+      }
       await anexar("user", [...reparos, ...blocosDasMensagens]);
-      await anexar("assistant", [{ type: "text", text: texto }]);
+      await anexar(
+        "assistant",
+        [texto, ...extras].map((t): BlocoOpaco => ({ type: "text", text: t })),
+      );
       await conversas.atualizarContadores(vez, {
         maisMensagensDono: pendentes.length,
         ...contadores,
+      });
+      await conversas.marcarProcessadas(vez, idsPendentes);
+      return { parar: false };
+    };
+
+    /**
+     * D74: a ação foi confirmada e tinha pedidos na fila. Sem chamar o modelo: o resultado do primeiro
+     * sai ANTES de o próximo resumo ganhar `seq`; cada pedido da fila é preparado de novo, na ordem,
+     * com o banco como ficou depois do primeiro e com as mensagens ORIGINAIS do dono (R18), até um
+     * virar resumo. O que não vira resumo recebe o aviso de D80.
+     */
+    const avancarFila = async (fila: FilaDaAcao, textoDoResultado: string): Promise<FimDoTurno> => {
+      await entregar(textoDoResultado);
+      const textosDoPedido = (await conversas.transcricao(ctx))
+        .filter((m) => m.autor === "dono" && fila.seqsDoPedido.includes(m.seq))
+        .map((m) => m.texto);
+      let semResumo = false;
+      let resumoDoProximo: { readonly resumo: string; readonly ainda: boolean } | null = null;
+      for (const [indice, pedido] of fila.pedidos.entries()) {
+        const posteriores = fila.pedidos.slice(indice + 1);
+        const turnoDaFila: {
+          preparou: boolean;
+          resumo: string | null;
+          pedidoDeFora: boolean;
+          fila?: FilaDaAcao;
+        } = {
+          preparou: false,
+          resumo: null,
+          pedidoDeFora: false,
+          fila: { pedidos: posteriores, seqsDoPedido: fila.seqsDoPedido, daFila: true },
+        };
+        await executarFerramentaDono(
+          {
+            ctx,
+            vez,
+            acoes,
+            mensagensDoDono: textosDoPedido,
+            log: o.log,
+            pedirReforco: async () => "nao_disponivel",
+            turno: turnoDaFila,
+          },
+          pedido.nome,
+          pedido.entrada,
+        );
+        if (turnoDaFila.preparou && turnoDaFila.resumo !== null) {
+          resumoDoProximo = { resumo: turnoDaFila.resumo, ainda: posteriores.length > 0 };
+          break;
+        }
+        semResumo = true;
+      }
+      // Entrega na ordem: o resumo (gravado pelo `preparar*`), o aviso de pedido sem resumo, e o
+      // aviso de que há mais pedidos depois deste resumo (D83).
+      const entregues: string[] = [textoDoResultado];
+      if (resumoDoProximo !== null) {
+        await mandarParaOCanal(resumoDoProximo.resumo);
+        entregues.push(resumoDoProximo.resumo);
+      }
+      if (semResumo) {
+        await entregar(TEXTO_PEDIDO_SEM_RESUMO);
+        entregues.push(TEXTO_PEDIDO_SEM_RESUMO);
+      }
+      if (resumoDoProximo?.ainda) {
+        await entregar(TEXTO_HA_MAIS_PEDIDOS);
+        entregues.push(TEXTO_HA_MAIS_PEDIDOS);
+      }
+      await anexar("user", [...reparos, ...blocosDasMensagens]);
+      await anexar(
+        "assistant",
+        entregues.map((t): BlocoOpaco => ({ type: "text", text: t })),
+      );
+      await conversas.atualizarContadores(vez, {
+        maisMensagensDono: pendentes.length,
+        trocasSemResolver: 0,
       });
       await conversas.marcarProcessadas(vez, idsPendentes);
       return { parar: false };
@@ -307,34 +440,65 @@ export function criarLacoDono(o: OpcoesLacoDono): LacoDono {
     const blocosDoSistema: BlocoOpaco[] = [];
     const acao = await acoes.acaoDaConversa(ctx);
     if (acao !== null) {
+      // D76: a fila cai junto com a ação quando ela não é confirmada; o dono recebe o aviso no turno.
+      const extrasDaFila = acao.fila.pedidos.length > 0 ? [TEXTO_FILA_DESCARTADA] : [];
       if (acao.estado === "executando") {
         // Um turno anterior caiu entre consumir o "sim" e gravar o resultado: ninguém sabe se gravou.
         await acoes.interromperAcao(ctx, acao.id);
         o.log.warn({ ...campos, codigo: "acao_interrompida" }, "ação do dono interrompida");
-        return fimDoTurnoSemModelo(TEXTO_ACAO_INTERROMPIDA);
+        return fimDoTurnoSemModelo(TEXTO_ACAO_INTERROMPIDA, {}, extrasDaFila);
       }
-      // `aberta`. Um "sim" claro, na mensagem seguinte ao resumo, de um resumo legível.
+      // D75: um "sim" de ação da fila que chegou antes da espera (contada da criação da ação) não
+      // vale. Mensagem que não está na estrutura conta como cedo. A ação continua aberta.
+      const estrutura = await conversas.estruturaDasMensagens(ctx);
+      const limiteDoSim = acao.criadaEm.getTime() + esperaDoResumo;
+      const chegouCedo = (seq: number): boolean => {
+        const mensagem = estrutura.find((m) => m.seq === seq);
+        return mensagem === undefined || mensagem.criadaEm.getTime() < limiteDoSim;
+      };
+      if (
+        acao.fila.daFila &&
+        acao.resumo !== null &&
+        ehSimDoDono(textosPendentes, acao.tipo) &&
+        seqsPendentes.every(chegouCedo)
+      ) {
+        return fimDoTurnoSemModelo(TEXTO_SIM_CEDO);
+      }
+      // `aberta`. Um "sim" claro, na mensagem seguinte ao resumo, de um resumo legível. Na ação da
+      // fila, os "sim" cedo já ignorados não contam para a ordem (senão o "sim" seguinte nunca vale).
+      const estruturaDoSim = acao.fila.daFila
+        ? estrutura.filter((m) => !(m.autor === "dono" && m.processada && chegouCedo(m.seq)))
+        : estrutura;
       const simClaro =
         acao.resumo !== null &&
-        sucedeOResumo(await conversas.estruturaDasMensagens(ctx), acao.seqResumo, seqsPendentes) &&
+        sucedeOResumo(estruturaDoSim, acao.seqResumo, seqsPendentes) &&
         ehSimDoDono(textosPendentes, acao.tipo);
       if (simClaro && acao.venceu) {
         await acoes.vencerAcao(ctx, acao.id);
-        return fimDoTurnoSemModelo(TEXTO_ACAO_VENCIDA);
+        return fimDoTurnoSemModelo(TEXTO_ACAO_VENCIDA, {}, extrasDaFila);
       }
       if (simClaro) {
         const r = await acoes.executarAcao(ctx, acao.id);
         if (r.ok) {
           o.log.info({ ...campos, estado: r.estado }, "ação do dono resolvida pelo sim");
+          if (r.estado === "confirmada" && acao.fila.pedidos.length > 0) {
+            return avancarFila(acao.fila, r.texto);
+          }
           return fimDoTurnoSemModelo(
             r.texto,
             r.estado === "confirmada" ? { trocasSemResolver: 0 } : {},
+            extrasDaFila,
           );
         }
         if (r.motivo === "vencida") {
-          return fimDoTurnoSemModelo(TEXTO_ACAO_VENCIDA);
+          return fimDoTurnoSemModelo(TEXTO_ACAO_VENCIDA, {}, extrasDaFila);
         }
         // `nao_esta_aberta` e `nao_encontrada`: já não há o que executar. Segue como "sim" solto.
+        // A fila não anda sem o "sim" que grava (D76): o dono recebe o aviso antes do modelo.
+        if (acao.fila.pedidos.length > 0) {
+          await entregar(TEXTO_FILA_DESCARTADA);
+          blocosDoSistema.push({ type: "text", text: AVISO_FILA_DESCARTADA });
+        }
       } else {
         // Comando novo, "não", "sim, mas às 15h", pergunta, resumo ilegível: o resumo anterior cai
         // (vencido, se já passou dos 15 minutos) e o modelo é avisado por um bloco do sistema.
@@ -343,6 +507,10 @@ export function criarLacoDono(o: OpcoesLacoDono): LacoDono {
           : await acoes.descartarAcao(ctx, acao.id);
         if (caiu) {
           blocosDoSistema.push({ type: "text", text: AVISO_RESUMO_DESCARTADO });
+          if (acao.fila.pedidos.length > 0) {
+            await entregar(TEXTO_FILA_DESCARTADA);
+            blocosDoSistema.push({ type: "text", text: AVISO_FILA_DESCARTADA });
+          }
         }
       }
     }
@@ -603,12 +771,31 @@ export function criarLacoDono(o: OpcoesLacoDono): LacoDono {
         let estouroDeTempo = false;
         let recusasAntes = estado.recusas;
         let gatilhoDeFerramenta: MotivoSubida | null = null;
-        for (const uso of usos) {
+        // N5 (rodada 3, D70): um `preparar_` recusado nesta resposta e outro preparado nela avisam.
+        // D90: as recusadas guardam nome e entrada; a aceita é a que deu certo nesta resposta.
+        const recusadasNaLeva: { nome: string; entrada: unknown }[] = [];
+        let aceitaNaLeva: { nome: string; entrada: unknown } | null = null;
+        // D74: os `preparar_` seguintes que couberam na fila. Não são executados: ganham o resultado
+        // `na_fila` e saem junto com a ação preparada.
+        let idsNaFila = new Set<string>();
+        for (const [indiceDoUso, uso] of usos.entries()) {
           const idDoUso = String(uso.id);
+          if (idsNaFila.has(idDoUso)) {
+            resultados.push({
+              type: "tool_result",
+              tool_use_id: idDoUso,
+              content: JSON.stringify({ na_fila: true, proximo_passo: PROXIMO_PASSO_NA_FILA }),
+            });
+            continue;
+          }
           const semTempo = o.agora() - inicio > TURNO_DONO_MAX_MS;
           if (estado.ferramentas >= MAX_FERRAMENTAS_POR_TURNO || semTempo) {
             estouroDeTempo = estouroDeTempo || semTempo;
             estouro = true;
+            // D80: o `preparar_` que o limite do turno barrou também é pedido sem resumo.
+            if ((NOMES_QUE_PREPARAM as readonly string[]).includes(String(uso.name))) {
+              recusadasNaLeva.push({ nome: String(uso.name), entrada: uso.input });
+            }
             resultados.push({
               type: "tool_result",
               tool_use_id: idDoUso,
@@ -624,8 +811,38 @@ export function criarLacoDono(o: OpcoesLacoDono): LacoDono {
             gatilhoDeFerramenta = "ferramenta_repetida";
           }
           chamadasDeFerramenta.push(chamada);
+          // D74: a primeira `preparar_` que vai rodar nesta resposta leva, para a fila, os `preparar_`
+          // seguintes que cabem. Os que ficam de fora caem em `um_pedido_por_vez` (D80).
+          const ehPreparar = (NOMES_QUE_PREPARAM as readonly string[]).includes(nome);
+          const preparouAntes = turno.preparou;
+          let escolhidos: { id: string; nome: string; entrada: Record<string, unknown> }[] = [];
+          if (ehPreparar && !preparouAntes) {
+            const seguintes = usos.slice(indiceDoUso + 1).flatMap((u) => {
+              const nomeSeguinte = String(u.name);
+              return (NOMES_QUE_PREPARAM as readonly string[]).includes(nomeSeguinte) &&
+                ehObjetoSimples(u.input)
+                ? [{ id: String(u.id), nome: nomeSeguinte, entrada: u.input }]
+                : [];
+            });
+            const indices = escolherDaFila(
+              seguintes.map((s) => ({ nome: s.nome, entrada: s.entrada })),
+            );
+            escolhidos = seguintes.filter((_, i) => indices.includes(i));
+            turno.fila = {
+              pedidos: escolhidos.map((s) => ({ nome: s.nome, entrada: s.entrada })),
+              seqsDoPedido: seqsPendentes,
+              daFila: false,
+            };
+          }
           // `VezPerdidaNoTurnoDono` sobe: a vez acabou no meio do turno e nada mais é gravado.
           const r = await executarFerramentaDono(ambiente, nome, uso.input);
+          if (r.erro && ehPreparar) {
+            recusadasNaLeva.push({ nome, entrada: uso.input });
+          }
+          if (ehPreparar && !preparouAntes && turno.preparou) {
+            idsNaFila = new Set(escolhidos.map((s) => s.id));
+            aceitaNaLeva = { nome, entrada: uso.input };
+          }
           estado.recusas = r.erro ? estado.recusas + 1 : 0;
           resultados.push({
             type: "tool_result",
@@ -645,7 +862,27 @@ export function criarLacoDono(o: OpcoesLacoDono): LacoDono {
         // Vale mesmo se o limite do turno estourou na mesma leva (a ação já está aberta).
         if (turno.preparou && turno.resumo !== null) {
           await mandarParaOCanal(turno.resumo);
-          await anexar("assistant", [{ type: "text", text: turno.resumo }]);
+          // D90: recusada que a aceita corrige (mesmo nome, cada campo dela igual na aceita) é o modelo
+          // se corrigindo, não outro pedido: não avisa. Qualquer outro caso avisa, como antes.
+          const aceita = aceitaNaLeva;
+          const todasCorrigidas =
+            aceita !== null && recusadasNaLeva.every((r) => ehCorrecaoDaMesma(r, aceita));
+          const recusouPrepararNaLeva = recusadasNaLeva.length > 0 && !todasCorrigidas;
+          if (recusouPrepararNaLeva) {
+            turno.pedidoDeFora = true;
+          }
+          // D80 e D83: o pedido que não virou resumo e o que ficou na fila são avisados depois do
+          // resumo, gravados como mensagens da secretária. O "sim" continua sendo do resumo (R17).
+          const blocos: BlocoOpaco[] = [{ type: "text", text: turno.resumo }];
+          if (turno.pedidoDeFora) {
+            await entregar(TEXTO_PEDIDO_SEM_RESUMO);
+            blocos.push({ type: "text", text: TEXTO_PEDIDO_SEM_RESUMO });
+          }
+          if (idsNaFila.size > 0) {
+            await entregar(TEXTO_HA_MAIS_PEDIDOS);
+            blocos.push({ type: "text", text: TEXTO_HA_MAIS_PEDIDOS });
+          }
+          await anexar("assistant", blocos);
           break;
         }
         if (estouro) {

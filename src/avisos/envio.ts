@@ -2,7 +2,7 @@ import type { AvisosEmail, Reserva } from "../db/avisos-email.ts";
 import { ENVIOS_POR_CHAMADA_MAX, INTERVALO_DO_LACO_MS, PRAZO_ENVIO_MS } from "../dominio/avisos.ts";
 import type { EmpresaId } from "../dominio/empresa-id.ts";
 import type { EnviadorEmail, MensagemEmail } from "../email/enviador.ts";
-import { modeloMudancaDeDinheiro } from "../email/modelos.ts";
+import { modeloMudancaDeDinheiro, modeloSecretariaLigada } from "../email/modelos.ts";
 
 /**
  * O envio dos avisos de e-mail das mudanças de dinheiro (fatia 2.1c-1, PR B). Um aviso de cada vez:
@@ -117,23 +117,33 @@ export function criarEnvioDeAvisos(deps: {
 
   async function enviarUm(
     empresaId: EmpresaId,
-    r: Extract<Reserva, { tipo: "enviar" }>,
+    r: Extract<Reserva, { tipo: "enviar" | "enviar_ligada" }>,
   ): Promise<"enviado" | "falha" | "prazo" | "descartado"> {
-    const mensagem = modeloMudancaDeDinheiro({
-      para: r.para,
-      nome: r.nomeDoDono,
-      autorNome: r.autorNome,
-      quando: quandoDoAviso(r.criadoEm, r.fuso),
-      linhas: r.linhas,
-      painelUrlBase: urlBase,
-    });
+    // Cada variante tem o seu modelo (o aviso de mudança e o da primeira ligação).
+    const mensagem =
+      r.tipo === "enviar"
+        ? modeloMudancaDeDinheiro({
+            para: r.para,
+            nome: r.nomeDoDono,
+            autorNome: r.autorNome,
+            quando: quandoDoAviso(r.criadoEm, r.fuso),
+            linhas: r.linhas,
+            painelUrlBase: urlBase,
+          })
+        : modeloSecretariaLigada({
+            para: r.para,
+            nome: r.nomeDoDono,
+            quando: quandoDoAviso(r.criadoEm, r.fuso),
+            conteudo: r.conteudo,
+            painelUrlBase: urlBase,
+          });
     const resultado = await enviarComPrazo(mensagem);
-    const campos = {
-      empresaId,
-      avisoId: r.avisoId,
-      mudancaId: r.mudancaId,
-      tentativa: r.tentativa,
-    };
+    // O log do aviso de ligação não leva id de mudança (ele não tem).
+    const rotuloDoAviso = r.tipo === "enviar" ? "aviso de mudança" : "aviso de ligação";
+    const campos =
+      r.tipo === "enviar"
+        ? { empresaId, avisoId: r.avisoId, mudancaId: r.mudancaId, tentativa: r.tentativa }
+        : { empresaId, avisoId: r.avisoId, tentativa: r.tentativa };
     if (resultado === "enviado") {
       const gravou = await gravarResultado(campos, () =>
         fila.registrarEnviado(empresaId, r.avisoId, r.tentativa, relogio()),
@@ -142,7 +152,7 @@ export function criarEnvioDeAvisos(deps: {
         log.warn({ ...campos, codigo: "registro_descartado" }, "registro de envio descartado");
         return "descartado";
       }
-      log.info(campos, "aviso de mudança enviado");
+      log.info(campos, `${rotuloDoAviso} enviado`);
       return "enviado";
     }
     const codigo = resultado === "prazo" ? "prazo" : "falha_envio";
@@ -153,7 +163,7 @@ export function criarEnvioDeAvisos(deps: {
       log.warn({ ...campos, codigo: "registro_descartado" }, "registro de falha descartado");
       return "descartado";
     }
-    log.warn({ ...campos, codigo }, "falha ao enviar aviso de mudança");
+    log.warn({ ...campos, codigo }, `falha ao enviar ${rotuloDoAviso}`);
     return resultado;
   }
 

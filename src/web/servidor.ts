@@ -19,6 +19,7 @@ import { criarOrcamentosPainel, type OrcamentosPainel } from "../db/orcamentos-p
 import type { Plataforma } from "../db/plataforma.ts";
 import type { EnviadorEmail } from "../email/enviador.ts";
 import type { LacoDono } from "../modo-dono/laco-dono.ts";
+import type { PagamentoOnline } from "../pagamento/online.ts";
 import type { Secretaria } from "../secretaria/canal.ts";
 import { aquecerHashFicticio } from "../seguranca/senha-hash.ts";
 import "./contexto.ts";
@@ -29,6 +30,7 @@ import { registrarAcesso } from "./rotas/acesso.ts";
 import { registrarAdmin } from "./rotas/admin.ts";
 import { registrarAgenda } from "./rotas/agenda.ts";
 import { registrarAparencia } from "./rotas/aparencia.ts";
+import { registrarAvisoMercadoPago } from "./rotas/aviso-mercado-pago.ts";
 import { registrarBloqueios } from "./rotas/bloqueios.ts";
 import { registrarConfiguracao } from "./rotas/configuracao.ts";
 import { registrarFinanceiro } from "./rotas/financeiro.ts";
@@ -36,11 +38,13 @@ import { registrarLinkMarcacao } from "./rotas/link-marcacao.ts";
 import { registrarLinkPainel } from "./rotas/link-painel.ts";
 import { registrarLinkPublico } from "./rotas/link-publico.ts";
 import { registrarOrcamentos } from "./rotas/orcamentos.ts";
+import { registrarPagamento } from "./rotas/pagamento.ts";
 import { registrarPainel } from "./rotas/painel.ts";
 import { registrarProfissionais } from "./rotas/profissionais.ts";
 import { registrarSecretaria } from "./rotas/secretaria.ts";
 import { registrarSecretariaDono } from "./rotas/secretaria-dono.ts";
 import { registrarSecretariaHistorico } from "./rotas/secretaria-historico.ts";
+import { registrarSecretariaLigar } from "./rotas/secretaria-ligar.ts";
 import { registrarSecretariaSimulador } from "./rotas/secretaria-simulador.ts";
 import { registrarSecretariaSimuladorFoto } from "./rotas/secretaria-simulador-foto.ts";
 import { registrarTema } from "./rotas/tema.ts";
@@ -99,6 +103,17 @@ export interface OpcoesServidor {
    * rotas e conferir que cada uma tem a sua guarda. Não muda nada no servidor.
    */
   readonly aoRegistrarRota?: (rota: RouteOptions) => void;
+  /**
+   * O pagamento online (cobrança na reserva). `null` ou ausente = desligado neste ambiente. Testes
+   * injetam um montado com o Mercado Pago falso; `main.ts` monta o real (ou o falso) a partir da
+   * configuração. O servidor NÃO inicia o laço: quem inicia é `main.ts`.
+   */
+  readonly pagamento?: PagamentoOnline | null;
+  /**
+   * Limite do aviso do Mercado Pago, por referência (60 por minuto). Só para testes injetarem o relógio
+   * ou um limite menor. Padrão: `criarLimiteIp({ maximo: 60, janelaMs: 60_000 })`.
+   */
+  readonly limiteAvisoPagamento?: LimiteIp;
 }
 
 const REDACT = [
@@ -137,6 +152,25 @@ const REDACT = [
   "*.informacoes_negocio",
   "resumo",
   "*.resumo",
+  // Pagamento (B1): a volta do OAuth e as chaves do Mercado Pago. Nunca entram num log. O `code` só no
+  // topo: `*.code` apagaria o `err.code` que o log de erro de banco precisa.
+  "code",
+  "state",
+  "*.state",
+  "access_token",
+  "*.access_token",
+  "refresh_token",
+  "*.refresh_token",
+  "client_secret",
+  "*.client_secret",
+  "acesso",
+  "*.acesso",
+  "renovacao",
+  "*.renovacao",
+  "verificador",
+  "*.verificador",
+  "estado_oauth",
+  "*.estado_oauth",
 ];
 
 const SEGMENTO_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -235,8 +269,11 @@ export async function criarServidor(opcoes: OpcoesServidor): Promise<FastifyInst
         error: (campos, msg) => app.log.error(campos, msg),
       },
     });
+  // O pagamento: o laço para ao fechar o servidor (o `main.ts` também o para antes, e espera).
+  const pagamento = opcoes.pagamento ?? null;
   app.addHook("onClose", async () => {
     await avisos.parar();
+    await pagamento?.laco.parar();
   });
 
   app.decorate("painel", {
@@ -247,6 +284,7 @@ export async function criarServidor(opcoes: OpcoesServidor): Promise<FastifyInst
     secretaria: opcoes.secretaria ?? null,
     modoDono: opcoes.modoDono ?? null,
     configSecretaria: opcoes.configSecretaria ?? lerConfigSecretaria({}),
+    pagamento,
     buscarSessao:
       opcoes.buscarSessao ??
       (opcoes.plataforma ? buscarSessaoNoBanco(opcoes.plataforma) : async () => null),
@@ -318,6 +356,7 @@ export async function criarServidor(opcoes: OpcoesServidor): Promise<FastifyInst
   registrarSecretariaSimuladorFoto(app);
   registrarSecretariaDono(app);
   registrarSecretariaHistorico(app);
+  registrarSecretariaLigar(app);
   // Orçamentos do painel (fatia 2.1a). O módulo nasce na primeira requisição: o cofre só existe com
   // o banco e a chave mestra, que um servidor de teste sem banco não tem.
   let orcamentosPainel: OrcamentosPainel | undefined = opcoes.orcamentosPainel;
@@ -337,6 +376,13 @@ export async function criarServidor(opcoes: OpcoesServidor): Promise<FastifyInst
     visitas: limiteVisitas,
     marcacoes: opcoes.limiteMarcacaoLink ?? criarLimiteIp({ maximo: 5, janelaMs: 60 * 60 * 1000 }),
   });
+  // Pagamento online (B1, etapa 3b): o aviso do MP (sem sessão, com a assinatura) e a ligação da conta.
+  // O aviso tem o próprio limite por referência; em ambiente sem pagamento as duas rotas dão 404.
+  registrarAvisoMercadoPago(
+    app,
+    opcoes.limiteAvisoPagamento ?? criarLimiteIp({ maximo: 60, janelaMs: 60_000 }),
+  );
+  registrarPagamento(app);
   registrarAdmin(app);
   await opcoes.registrarRotas?.(app);
 

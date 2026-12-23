@@ -48,6 +48,8 @@ export const RESPOSTA_ORCAMENTO_MAX = 500;
 export const PERGUNTA_ORCAMENTO_MAX = 200;
 /** Perguntas por serviço (igual ao `CHECK servicos_perguntas_orcamento_forma`). */
 export const PERGUNTAS_POR_SERVICO_MAX = 5;
+/** Bytes UTF-8 de todas as perguntas de um serviço somadas (igual ao `CHECK servicos_perguntas_orcamento_forma`). */
+export const PERGUNTAS_MAX_BYTES = 3000;
 /** Motivo escrito pelo dono ao "não vou orçar" ou cancelar, em caracteres. */
 export const MOTIVO_CANCELAMENTO_MAX = 300;
 /** Foto: até 5 MB, até 5 por conversa, guardada 12 meses. */

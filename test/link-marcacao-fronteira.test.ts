@@ -79,6 +79,7 @@ describe("F3. src/db/link-marcacao.ts e link-resumo.ts: imports e termos", () =>
           "./chaves.ts",
           "./clientes.ts",
           "./disponibilidade.ts",
+          "./cobrancas.ts",
           "../seguranca/token.ts",
         ].includes(caminho) || caminho.startsWith("../dominio/"),
         `import proibido: ${caminho}`,

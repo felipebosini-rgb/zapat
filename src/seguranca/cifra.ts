@@ -56,7 +56,12 @@ export type CampoCifrado =
   | "mensagens_dono.texto"
   | "historico_dono.blocos"
   | "acoes_dono.dados"
-  | "acoes_dono.resumo";
+  | "acoes_dono.resumo"
+  // Pagamento na reserva (fatia B1, PR B, etapa 1): chave de acesso e de renovação da conta do MP, e
+  // o verificador PKCE da tentativa de ligar a conta.
+  | "mp_chaves.acesso"
+  | "mp_chaves.renovacao"
+  | "mp_autorizacoes.verificador";
 
 export type CodigoErroCifra =
   "formato_invalido" | "versao_desconhecida" | "autenticacao_falhou" | "chave_mestra_desconhecida";

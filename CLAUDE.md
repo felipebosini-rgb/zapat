@@ -3,7 +3,7 @@
 Secretária virtual no WhatsApp da Axiordos. TypeScript (Node), PostgreSQL com row-level security por empresa, em português (nomes, comentários e textos). Aprovação, contrato de tarefa e formato de entrega seguem a FABLE (skill `fable-coding`); os papéis, o fluxo e o que mais vale neste projeto ficam aqui e prevalecem sobre a skill.
 
 ## Leitura obrigatória
-- [`docs/premissas.md`](docs/premissas.md): escopo, regras invioláveis R1 a R19, roteamento M1 a M12, negativas, segurança. O que não estiver lá é decidido pelo Felipe.
+- [`docs/premissas.md`](docs/premissas.md): escopo, regras invioláveis R1 a R23, roteamento M1 a M12, negativas, segurança. O que não estiver lá é decidido pelo Felipe.
 - [`docs/decisoes.md`](docs/decisoes.md): decisões de cada fatia, com motivo. Decisão nova vai para lá (decisão, alternativas descartadas, quem decidiu, data).
 - [`docs/fatos-da-base.md`](docs/fatos-da-base.md): armadilhas já medidas. [`docs/banco.md`](docs/banco.md): papéis, RLS, migrações e armadilhas do banco.
 
@@ -18,7 +18,7 @@ Os de verificação estão em `package.json` e `.github/workflows/ci.yml` (`pnpm
 ## Papéis e fluxo de programação (Felipe, 21/12/2026)
 Valem para toda thread e toda PR, no lugar da tabela da FABLE. Nunca trocar o programador de modelo: é sempre o Haiku.
 
-**Fable médio, diretor.** Monta as diretrizes com o Felipe no briefing, define arquitetura e plano e escreve o briefing do programador. Não programa. Números esperados de cálculo (dinheiro, datas, cota) saem de conta rodada em código, não de conta à mão.
+**Fable médio, diretor.** Monta as diretrizes com o Felipe no briefing, define arquitetura e plano e escreve o briefing do programador. Não programa. O Opus alto revisa o plano antes de ele ir ao Felipe (22/12/2026). Números esperados de cálculo (dinheiro, datas, cota) saem de conta rodada em código, não de conta à mão.
 
 **Briefing do programador.** O diretor preenche: o que ler, o que mudar, o que não tocar, tabela de casos de teste (entrada, esperado, faixa aceita quando houver, origem do número), testes autorizados a mudar, critérios de aceite e formato do relatório. Regras fixas, copiadas sem reescrever:
 1. Só dentro do repositório, sem commit, push nem PR (quem publica é a thread de coordenação).
@@ -31,7 +31,7 @@ Valem para toda thread e toda PR, no lugar da tabela da FABLE. Nunca trocar o pr
 8. Rodada de correção: só os testes dos arquivos alterados; os três comandos da CI (`pnpm typecheck`, `pnpm lint`, `pnpm test`) uma vez, no fechamento.
 9. Ferramenta de edição negada: parar e relatar.
 
-**Haiku alto, programador.** Esforço alto por padrão e sempre no que é crítico (lista acima). Médio só em tela sem conta crítica. Entrega o relatório em arquivo; a thread de coordenação lê e passa para a revisão.
+**Haiku alto, programador.** Esforço alto por padrão e sempre no que é crítico (lista acima). Médio só em tela sem conta crítica. Entrega o relatório em arquivo; a thread de coordenação lê e passa para a revisão. Testes e documentação também são do Haiku alto (22/12/2026).
 
 **Opus alto, revisor de todas as threads e PRs.** 1ª revisão completa, com mutantes e sondas próprias. Da 2ª em diante olha só o que mudou quando a correção mexe apenas em testes, docs ou tela; o que é crítico (lista acima) tem revisão completa sempre.
 

@@ -1,10 +1,16 @@
 # Decisões — Atendente 2 em 1
 
-Histórico das decisões tomadas no briefing e em cada fatia, com o motivo. As regras em vigor (escopo, R1 a R19, M1 a M12, negativas, segurança) ficam em [premissas.md](premissas.md); este arquivo guarda como e por que cada fatia decidiu o que decidiu.
+Histórico das decisões tomadas no briefing e em cada fatia, com o motivo. As regras em vigor (escopo, R1 a R20, M1 a M12, negativas, segurança) ficam em [premissas.md](premissas.md); este arquivo guarda como e por que cada fatia decidiu o que decidiu.
 
 As seções mantêm a numeração que tinham dentro do `premissas.md` até 21/12/2026 (9 a 16 e 18 a 22), para que as referências antigas ("premissas, seção 20") continuem achando o lugar certo. A seção 17 (roteamento de modelos) continua no `premissas.md`, porque M1 a M12 são regras em vigor.
 
 Daqui em diante, cada decisão nova registra: a decisão, as alternativas descartadas, quem decidiu e a data.
+
+## Equipe de programação (22/12/2026)
+
+| Tema | Decisão | Motivo |
+| --- | --- | --- |
+| Equipe igual em todos os projetos | O Opus alto revisa também o plano, antes de ele ir ao Felipe; testes e documentação são do Haiku alto. O resto do fluxo de 21/12 continua. Descartados: Fable revisando dinheiro, Sonnet testando e documentando. Quem decidiu: Felipe | Uma regra só para todos os projetos |
 
 ## 9. Decisões do briefing
 
@@ -458,7 +464,158 @@ Decisões da PR B (painel e e-mail), rulings do diretor em 22/12/2026, a informa
 | D36 · Texto da situação do e-mail (substitui D31) | Com algum `falhou`: "Não conseguimos confirmar o envio do e-mail de aviso para f de n donos."; senão, com algum `pendente`: "E-mail de aviso ainda não enviado para p de n donos. O sistema continua tentando."; todos enviados: "E-mail de aviso enviado."; sem aviso, nada. Continua só contagem, sem nome nem endereço (tabela em AV-D3 e HW-20) | "Não foi enviado" afirmava que nada saiu quando um dono já tinha recebido (revisão da rodada 1); "falhou" não diz que pode ter saído (prazo). Custo se errado: a contagem não diz qual dono ficou sem aviso |
 | D37 · Prazo numa empresa | Um envio que passa do prazo encerra a chamada daquela empresa: os outros avisos dela ficam para a próxima passada e a rodada segue para a empresa seguinte (AV-26) | Medido na revisão: com 5 avisos travados em A e prazo de 200 ms, B só foi atendida em 1.058 ms; em produção cada aviso travado custa 60 s. Custo se errado: uma empresa com SMTP lento espera a próxima passada (até 5 min) pelos avisos seguintes
 
-## 26. Decisões da fatia A1 (aparência da empresa, 22/12/2026)
+Dois pedidos na mesma mensagem: dois resumos seguidos, cada um com o seu sim. Felipe, por cartão, 22/12/2026.
+
+Decisões da PR C (conversa), rulings do diretor em 22/12/2026, a informar ao Felipe:
+
+| Decisão | O que ficou | Motivo e custo se eu estiver errado |
+| --- | --- | --- |
+| D38 · Frases do "sim" | "pode mudar", "pode trocar", "pode alterar", "pode cadastrar", "muda" e "cadastra" confirmam as 7 mudanças, por igualdade exata; não valem nos outros tipos | É o que o plano aprovado diz; por tipo foi descartado. Custo: "cadastra" confirma uma mudança de preço; o dono viu o resumo e o desfazer cobre |
+| D39 · Profissional desativado antes do "sim" | O "sim" de serviço novo é recusado ("já foi alterado por outro caminho") se alguém da equipe foi desativado depois do resumo | Serviço novo não pode nascer ligado a quem saiu. Custo: o dono refaz o pedido |
+| D40 · Nomes dos campos | Lista de preços `itens`, alvo `geral` ou `servico`, `dizer_quanto_custa` | O teste que proíbe "preço", "desconto" e "empresa" em nome de campo fica como está. Custo: nome menos óbvio para o modelo |
+| D41 · Serviço desativado nas consultas | `ver_horarios_livres` responde "serviço desativado" | "Liste de novo" faria o modelo repetir sem fim. Custo: nenhum conhecido |
+| D42 · Forma "manter" | O tipo do preço é obrigatório e tem o valor `manter` | "Corte 55" não troca "a partir de" por "fixo" sem o dono pedir. Custo: o modelo pode escolher `fixo` sem necessidade; o resumo mostra a troca |
+| D43 · Número que não é preço | Nas ferramentas de preço, número que só aparece como quantidade, faixa, hora ou duração é recusado; a conferência de orçamento não muda | "Os 3 cortes por 55" e "de 30 a 40 min" não viram R$ 3,00 e R$ 30,00. Custo: recusa indevida de um preço escrito de jeito raro |
+| D44 · Marca de repetição | Lista fechada de expressões; "todo" e "toda" só contam antes de dia, "dia" ou "semana" | "Vou fechar o dia todo" é um dia só. Custo: uma forma não prevista gera uma pergunta a mais |
+| D45 · Aviso do texto de informações | O resumo avisa que o texto ainda cita preço ou dia e que ele não muda com aquele "sim"; não pergunta "quer mudar também?" | Pergunta dentro do resumo deixaria o "sim" ambíguo. Custo: o dono não é convidado a trocar o texto na hora |
+| D46 · Guarda | Entram "troquei", "reativei" e "pronto, mudança gravada" além dos termos do plano; "já está cadastrado" passa | São afirmações de gravação com outro verbo. Custo: resposta legítima com "troquei" é barrada e reescrita (uma chamada a mais) |
+| D47 · Onde fica o código | Leituras em `modo-dono-acoes.ts`; montagem pura em `src/modo-dono/mudancas-conversa.ts`; execução em `ferramentas-config.ts` | Não abre módulo novo de banco. Custo: o arquivo cresce para perto de 2.800 linhas |
+| D48 · O que fica no painel | Preço de serviço desativado, voltar o desconto do serviço para "o da empresa", tirar o nome da atendente e tirar o endereço | Casos raros; cada um pediria um campo ou um valor a mais. Custo: o dono é mandado ao painel em caso raro |
+| D49 · Texto com valor | O texto novo é recusado só com "R$", "reais" ou porcentagem; número de endereço e telefone passa | "Rua das Acácias, 123" não pode ser recusado. Custo: "Corte 50" sem "R$" entra no texto e o resumo mostra |
+| D50 · Dez roteiros | "Serviço novo com dois profissionais" e "duração 30 min" são o mesmo roteiro (13 a 22; as rodadas seguintes acrescentaram o 23 ao 26) | O plano lista 11 assuntos para 10 roteiros. Custo: um roteiro a menos de duração |
+| D51 · Valor em pergunta de volta | Quando a secretária pergunta algo (quem faz o serviço), pede o preço de novo na mesma mensagem | O valor só vale se está nas mensagens do turno (R18). Custo: uma mensagem a mais do dono |
+| D52 · Resumo grande | Recusa com texto próprio por ferramenta; confere pontos e bytes antes de guardar | O plano pede recusar e nunca cortar. Custo: nenhum conhecido |
+| D53 · Menos opcionais | `profissionais`, `tipo` e `toda_semana` são obrigatórios | Fato medido: campo opcional fora de ordem some. Custo: lista vazia no lugar de campo ausente, coberto por teste |
+| D54 · Fecho em nome ou texto | Nome de serviço e texto novo com "responda sim" são recusados | Um resumo com dois fechos confunde o dono. Custo: um nome legítimo com essas palavras é recusado (improvável) |
+| D55 · Atendimentos fora do horário | Contam os confirmados futuros, no dia da semana local, que não cabem no novo horário (intervalos encostados contam como um só) | O plano pede o número; a regra precisava de borda. Custo: aviso com número diferente numa borda; é só aviso |
+| D56 · Duas etapas | PR C entregue em C-1 (conversa) e C-2 (suíte e documentação), com ponto de parada | Tamanho da entrega para um programador só. Custo: uma rodada a mais se a sessão acabar no meio |
+| D57 · Aviso do preço no resumo | O aviso manda ajustar o texto no painel (`texto_com_valor`); o aviso do dia fica como está | `trocar` não aceita valor que é o preço atual de um serviço. Custo: o dono vai ao painel para acertar um preço citado no texto de informações |
+| D58 · Outra metade do preço (limite conhecido) | Sem mudança de código nesta PR; a PR própria vem depois da PR C (campos de conferência em `src/dominio/mudancas.ts`) | Mexer no desenho da PR A dentro de uma rodada de correção seria arriscado. Custo: se o painel mudar a outra metade do preço nos 15 minutos entre o resumo e o "sim", o "Pronto" cita um preço que não vale; o painel não é sobrescrito e o histórico registra o campo certo |
+| D59 · Guarda | A guarda fica como está; a C-2 mede as respostas barradas por roteiro | Exceção para "já está desativado" seria mais regra. Custo: resposta legítima barrada custa uma chamada; duas seguidas dão "Não consegui responder agora" |
+| D60 · Correções da rodada 2 | `tirar` só mexe na junção; fecho em endereço e em nome da atendente; `falta_profissional` sem "preço de novo" em sob orçamento; três frases de português; títulos com 14 | Deixar tudo para depois. Custo: uma pergunta a mais do dono nos casos que ficam ("a semana toda", "cada sábado", "uns 55 mesmo") |
+| D61 · Ferramenta estrita ou não | Cada definição diz se é estrita; as 14 antigas seguem estritas; as 8 de configuração vão com `estrita: false`, e o Zod confere | A API recusa 22 estritas ("Too many strict tools") e 20 ("compiled grammar is too large"). Custo: entrada fora do esquema vira `entrada_invalida` e custa uma chamada |
+| D62 · Segundo pedido recusado no turno | Substituída por D74 a D84 | Antes: um aviso fixo depois do resumo. Agora cada pedido tem o seu resumo e o seu "sim" |
+| D63 · Saindo de sob orçamento | O preço tem de vir escrito no turno, sempre; `falta_forma` pede forma e preço na mesma mensagem | Usar o preço guardado e mostrá-lo no resumo foi descartado. Custo: uma mensagem a mais quando o dono queria o preço antigo |
+| D64 · Aumento em reais | Regra 7 (aumento ou desconto em reais) e regra 8 ("dia 10") na lista de "não é preço"; prompt e descrições falam de aumento em reais | Só texto, sem código, foi descartado. A regra 7 foi invertida pela D67: "aumenta o corte e deixa em 55" passou a valer. Custo: "corte sobe 55" é recusado; o dono reescreve "corte 55" |
+| D65 · Número com vírgula no texto | Número com vírgula e duas casas conta como valor no texto de informações | `valoresEscritosPeloDono` no texto novo recusaria "Rua das Acácias, 123". Custo: "Balcão de 2,50 m" vai ao painel |
+| D66 · Data futura | A secretária não prepara e diz que não dá para agendar; só texto (prompt e descrição) | Recusa em código por "a partir de janeiro" foi descartada. Custo: depende do modelo; se ele preparar, a mudança vale na hora |
+| D67 · Regra 7 invertida | Se a frase que termina no número tem palavra de aumento ou redução, o número só vale com marca de valor final colada antes (`para`, `pra`, `fica em`, `passa a`...). Com substantivo (aumento, desconto, reajuste) só `para`, `pra`, `pro` e `p/` valem. Vírgula não corta a frase | A medição deu 1 aumento aceito como valor final em 68, e 15 valores finais recusados em 56. Custo: "aumenta corte 55" é recusado; o dono reescreve "corte para 55" |
+| D68 · Limite e porcentagem | A mesma regra vale para o limite do dono e a porcentagem, com "desconto" fora da lista de palavras. Recusa nova `aumento_ou_reducao` | Custo: "reduz o desconto a 10%" é recusado; o dono escreve "desconto máximo para 10%" |
+| D69 · Texto de informações depois da troca | O texto é conferido como fica depois da troca: recusa `texto_com_valor` se o resultado tem valor que o atual não tinha | Conferir só o pedaço novo foi descartado. Custo: tirar ",00" de "R$ 50,00" vai ao painel |
+| D70 · Recusa e preparo na mesma resposta | Substituída por D74 a D84 (cada pedido recusado ganha o seu aviso, D80) | Antes: aviso só se a recusa e o preparo estavam na mesma resposta do modelo |
+| D71 · Sem regra própria | Pela D67 passam "a barba sobe pra 40 e o corte fica em 55"; "corte -55", "corte 55 mais 40 da barba" e "sobe corte 55" ficam recusadas | Exceções para cada frase foram descartadas. Custo: o dono reescreve (limite conhecido) |
+| D72 · Testes da seção 6 | Esperado exato nos testes da rodada 3 | Sem faixa para dinheiro (R4, R18). Custo: nenhum |
+| D73 · Resíduo (limite conhecido) | Aceito e encerrado: (a) aumento dito sem palavra da lista e sem sinal ("corte ganha 5 reais", "5 reais extras"); (b) número solto no texto de informações; (c) recusa numa resposta do modelo e preparo em outra. Nos três o dono vê o resumo ("de R$ 50,00 para R$ 5,00") antes do "sim" | Seguir acrescentando palavras foi descartado. Custo: um dono que responde "sim" sem ler o resumo grava o valor errado; o desfazer volta |
+| D74 · Onde fica o segundo pedido | Na chave `fila` dos `dados` da ação aberta; a fila só é lida no turno em que o "sim" grava essa ação. Sem migração | Descartados: guardar a segunda ação já preparada (migração e resumo velho), tabela própria, ler a fila do histórico e chamar o modelo de novo. Custo: dados acima de 20.000 caracteres são recusados com `dado_invalido` e o aviso de D80 |
+| D75 · "Sim" de cada pedido | Cada pedido vira uma ação com resumo e `seq` próprios; o "sim" vale para a ação aberta. Para ação da fila, "sim" a menos de 3 s (relógio do banco) da criação, ou antes dela, recebe `TEXTO_SIM_CEDO` e o resumo segue aberto | Descartado: descartar o segundo pedido (o dono redigitaria por um toque duplo). Custo: dono que responde em menos de 3 s manda "sim" duas vezes |
+| D76 · Fila que não anda | A fila só anda quando o "sim" grava. "Não", outra mensagem, resumo vencido, falha ao gravar e ação interrompida derrubam a fila, com `TEXTO_FILA_DESCARTADA` no mesmo turno. Sem mensagem espontânea aos 15 minutos | Descartado: mostrar o segundo depois de um "não". Custo: o dono manda o segundo pedido de novo |
+| D77 · Dinheiro do segundo | A ferramenta roda de novo com as mensagens originais do dono (pelos `seq`), nunca com o "sim". Valor não escrito naquela mensagem é recusado | Custo: nenhum além de D80 |
+| D78 · Banco depois do primeiro | O segundo é preparado depois que o primeiro gravou, lendo o banco atual; no "sim" do segundo vale a conferência de sempre | Custo: nenhum |
+| D79 · Três ou mais | Até 3 pedidos na fila (4 por mensagem), com até 9.000 caracteres de JSON no total; o que não cabe recebe o aviso de D80 | Custo: o dono manda o quinto pedido de novo |
+| D80 · Pedido recusado pela conferência | Quem avisa é o sistema, com `TEXTO_PEDIDO_SEM_RESUMO`, sem o motivo: no turno, logo depois do resumo; depois do "sim", logo depois do resultado. A fila segue | Descartado: chamar o modelo para explicar. Custo: o dono manda o pedido sozinho |
+| D81 · Repetição e reinício | Mensagem repetida da Meta é recusada antes de tudo. A fila é lida só com a passagem única de `aberta` para `executando`; um "sim" antigo não confirma a ação nova | Custo: limites (a) e (b) abaixo |
+| D82 · Alcance | Vale para as 15 `preparar_` (agenda, orçamento e configuração): é um mecanismo só | "Cancela A1 e marca a Maria às 15h" só funciona em sequência. Custo: nenhum |
+| D83 · Aviso no primeiro resumo | Mensagem separada, depois do resumo: `TEXTO_HA_MAIS_PEDIDOS`. O resumo gravado na ação não muda | Custo: uma mensagem a mais |
+| D84 · Prompt | Sai "Um pedido por vez."; entra a linha que manda chamar as `preparar_` de todos os pedidos na mesma resposta | Custo: a suíte real mede; a coordenação roda |
+| D85 · Palavras de recheio | "R$", "uns", "umas", "só", "somente", "apenas", "de", "em", "coisa", "tipo", "são", "seria", "coloca" e "bota" não cortam a frase de valor. "vai ser" fica de fora, porque anuncia valor final | "Aumenta o corte" e "uns 5 reais" em mensagens seguidas gravavam R$ 5,00. Custo: frase de valor com essas palavras pode ser recusada |
+| D86 · Teto de ocorrências | Se o mesmo número aparece mais de 50 vezes nas mensagens do turno, a conferência recusa; a contagem para na 51ª | Texto montado de propósito custava minutos com o processo parado. Custo: texto legítimo que repete o número mais de 50 vezes é recusado |
+| D87 · Lista de verbos | Entram "desce", "descer", "desça", "adiciona", "adicionar" e "adicione" nas listas de aumento e redução | Frases comuns gravavam o valor sem sinal. Custo: "adiciona" recusa cadastro de serviço com preço (limite conhecido) |
+| D88 · `profissional` obrigatório em `preparar_bloqueio` | Obrigatório no esquema enviado à API; o Zod continua aceitando sem, e o ramo "Sem profissional" fica como rede | No modo estrito o modelo escreve os campos na ordem declarada, e campo opcional pulado não volta. Medido: 7 de 7 falhas no Haiku sem o campo; 11 de 11 com ele. Custo: bloqueio sem profissional, com mais de um ativo, é recusado |
+| D89 · Prompt para vários pedidos | Com mais de um pedido, consulta tudo antes e só depois prepara, numa resposta única; se falta dado de um, não prepara nenhum e pede tudo de novo | Um pedido sem dado não pode gravar os outros. Custo: uma mensagem a mais quando falta dado |
+| D90 · Aviso falso de recusa | Quando a `preparar_` recusada e a aceita, na mesma resposta, têm o mesmo nome e a aceita tem todos os campos da recusada com os mesmos valores (mais um dado), não é outro pedido: não há aviso de pedido de fora | É o modelo se corrigindo. Custo: um pedido verdadeiro igual ao recusado, com um dado a mais, fica sem aviso |
+
+## 26. Decisões da fatia B1 (pagamento na reserva, 22/12/2026)
+
+Aprovadas pelo Felipe em 22/12/2026, com o plano: o cliente paga o valor todo (sem sinal); a Axiordos não cobra comissão; cada empresa liga a própria conta do Mercado Pago; reserva de 15 minutos; o dono escolhe por serviço entre "paga no local" (padrão) e "paga ao reservar"; a secretária reserva e manda o link (PR C). Entrega em três PRs: A (banco e regras), B (Mercado Pago simulado), C (secretária).
+
+### PR A (banco e regras)
+
+| Tema | Decisão | Motivo e custo |
+| --- | --- | --- |
+| `proposto` e `expirado` | A reserva é um agendamento `proposto`, que já ocupa a agenda; sem pagamento vira `expirado`, que não ocupa e ainda pode voltar a `confirmado` | Descartado: tabela de reservas à parte (a R1 teria duas fontes). `cancelado` não serve para a reserva vencida, porque é final |
+| Quem confirma | Só o ator `...0004` tira de `proposto` ou `expirado` para `confirmado`, e o gatilho exige o pagamento aprovado, sem devolução e do valor exato | Um defeito no TypeScript não marca de graça |
+| Pagamento atrasado | Confirma se o horário ainda cabe; senão devolve. Não exige a antecedência mínima de novo | A antecedência protege o dono de pedido em cima da hora, e este foi feito dentro dela. Exigir de novo devolveria o dinheiro com o horário vazio |
+| Todo aprovado tem destino | O pagamento e o que foi feito com ele (`confirmou` ou `devolver`) são gravados juntos; restrições adiadas conferem no COMMIT. Exceção: o que já chega devolvido em parte ou volta de contestação fica `nenhum`, porque o dinheiro já está sendo tratado no Mercado Pago | Não existe "recebemos e não sabemos o que fazer" |
+| Respostas fora de ordem | Pagamento já decidido não volta atrás: situação em aberto não substitui a final, `refunded` não sai e o devolvido só cresce | Duas consultas em paralelo podem chegar trocadas |
+| Fila fora da RLS | `plataforma.tarefas_pagamento` e `cobrancas_referencia` guardam só ids e hora, por gatilho que usa só NEW e OLD | O laço precisa achar trabalho de todas as empresas sem furar a R2 |
+| Nada se apaga | `nao_apagavel` também em `mp_conexoes`, `mp_chaves` e `cobrancas_avisos` | R10. Custo: limpeza futura exige migração |
+| Limite por telefone | `proposto` conta nos 2 futuros do link e nos 4 da secretária | Senão daria para segurar a agenda inteira sem pagar |
+| Desistir | O cliente cancela a reserva sem olhar a antecedência; o dinheiro que chegar depois é devolvido | A reserva ainda não vale nada para a empresa. O botão é da B2 |
+| Cancelar o que já foi pago | Link e secretária recusam (`pago_fale_com_a_empresa`); o dono cancela pelo painel | A regra de devolução é da B3. Até lá a devolução é combinada com o cliente; o aviso na tela é da B2 |
+| Serviço pago desligado por padrão | `cobrancaDisponivel` é `false` na aplicação: serviço que cobra online é recusado pelo link até a PR B, e pela secretária até a PR C | Nunca marca de graça. Nenhuma tela liga `cobrar_online` nesta PR |
+| Preço que deixa de ser fixo | Mudar o preço para zero ou a forma para "a partir de" ou "sob orçamento" desliga a cobrança junto e avisa; por mensagem, entra na versão e no e-mail, e o desfazer religa | Descartado: recusar a mudança (o dono ficaria preso) ou deixar falhar no banco (erro interno) |
+| Modo Dono | Mostra a reserva com `aguardando_pagamento`, mas não a cancela nem remarca | A reserva se resolve sozinha em cerca de 15 minutos; o painel cancela |
+| Adiado para a PR B | `assinaturaValida` (PG40 a PG42), funções TypeScript da fila, chaves cifradas e lista de endereços aceitos do checkout | São da conversa com o Mercado Pago; aqui não teriam quem as usasse |
+
+### PR B (Mercado Pago simulado)
+
+| Tema | Decisão | Motivo e custo |
+| --- | --- | --- |
+| Qual API | *Preferences* (Checkout Pro), atrás da porta `ProvedorPagamento` | A documentação de cobrar em nome de outra conta só descreve essa. Na B2, com conta de teste, tenta-se *Orders*; troca-se só o adaptador |
+| Simulado | `MERCADO_PAGO_MODO=falso`, em memória, recusado em produção. Configuração real incompleta impede a partida; sem nenhuma, o pagamento fica desligado | Descartado: subir com aviso no log, porque a empresa descobriria na hora de cobrar |
+| Aviso não é prova | O aviso assinado só manda consultar. Quem confirma é a resposta do Mercado Pago à consulta | R22. Uma assinatura vazada não marca de graça |
+| Limite de avisos | 60 por minuto por referência, contados depois da assinatura | Antes dela, quem não tem o segredo gastaria o limite e barraria os avisos verdadeiros |
+| Página com link, sem redirecionar | "Ligar a conta" e "Pagar" são links comuns | A política `form-action 'self'` barra formulário que termina em outro site; afrouxá-la valeria para o painel todo |
+| Só o dono liga a conta | O administrador da Axiordos atuando numa empresa recebe 403 | R23: poderia pôr dinheiro da empresa na conta errada |
+| Falha ao abrir o pagamento | O horário é liberado na hora e a página diz que nada foi cobrado | Descartado: deixar a reserva presa 15 minutos sem ter como pagar |
+| Teste e produção não se misturam | Conta de teste só cobra num sistema configurado para teste: conferido ao marcar, ao abrir, conferir e devolver um pagamento, e na partida (painel em produção com Mercado Pago em teste não sobe) | R22: sem isso, um cartão de teste confirmaria um horário de verdade. Achado da revisão do Opus. Custo: na B2, o teste com conta de teste roda num ambiente que não é o de produção |
+| Taxa e líquido ilegíveis | Viram vazio, e o pagamento segue | São informativos; derrubar a leitura deixaria um pagamento certo sem destino |
+| Pagamento contestado | Visto na consulta, não manda pedido de devolução | O dinheiro já está sendo tratado pelo Mercado Pago |
+| Endereço do pagamento | Só hosts do Mercado Pago, em https, conferidos no adaptador e de novo ao gravar | PG55 |
+
+Rulings do diretor na PR B, a informar ao Felipe:
+
+| Decisão | Motivo e custo se eu estiver errado |
+| --- | --- |
+| Devolução de conta já desligada espera e tenta uma vez por dia, em vez de falhar logo | Religar a conta resolve sozinho. Custo: o cliente vê "devolução em andamento" por mais tempo |
+| A 1ª tentativa de devolver não consulta o pagamento antes | Poupa uma chamada no caso comum. Se o dono devolveu à mão, o Mercado Pago recusa, e a 2ª tentativa consulta e dá por feita |
+| A página de ligar a conta é mínima e fica fora do menu | A tela de verdade, com a senha de novo e o e-mail ao dono, é da B2 |
+| A volta do pagamento aponta para `/pagamento/<referência>`, que ainda não existe (404) | A página é da B2; o cliente já tem a de gestão. Custo: nenhum enquanto for simulado |
+
+## 27. Decisões da fatia 2.1c-2 (entrevista guiada e ligar a secretária, 22/12/2026)
+
+O plano com as 7 recomendações foi aprovado pelo Felipe por cartão em 22/12/2026 ("Aprovar tudo e começar a A já"). Abaixo, o que vale para a PR A (ligar e desligar).
+
+| Tema | Decisão | Motivo |
+| --- | --- | --- |
+| Quem já usava | Empresa que já tinha nome de atendente nasce ligada; as outras, desligadas | Não calar quem já atendia |
+| Mínimo (R20) | Nome da atendente, um serviço ativo, um horário e um profissional ativo que faça um serviço ativo. A definição mora só em `app.minimo_da_secretaria()` | Sem um dos quatro ela não tem o que marcar |
+| Ligada e parada | Faltando um item depois de ligada, ela para de responder e o painel diz o que falta. A trava do banco vale só ao ligar; por isso a conferência é feita a cada mensagem | Desativar o único serviço não muda `ligada` |
+| Simulador | Continua funcionando com a secretária desligada, com uma faixa de aviso | É ali que o dono testa antes de ligar |
+| Mensagem com ela desligada | Não é gravada nem respondida depois. Descartado: guardar e responder ao ligar | O cliente receberia resposta horas depois; o dono vê a conversa no próprio WhatsApp |
+| Desligada no meio da resposta | Para na hora: não chama o modelo, não grava, não entrega. Exceção: se naquele turno um horário já foi marcado, remarcado ou cancelado, ou um orçamento foi aceito, a resposta sai | Sem a exceção, o cliente teria um compromisso sem saber |
+| Falha ao ler a situação | É erro, não é "desligada": a mensagem segue pendente | Uma queda passageira do banco não pode descartar mensagem (R6) |
+| E-mail ao ligar | Um por dono, só na primeira ligação, com os preços daquele instante. Usa a mesma trava das mudanças por mensagem | Sem a trava, um preço confirmado no mesmo segundo ficaria fora dos dois e-mails |
+
+Rulings do diretor na PR A, a informar ao Felipe:
+
+| Decisão | Motivo e custo se eu estiver errado |
+| --- | --- |
+| O e-mail mostra também o desconto próprio de cada serviço, além do geral | Só o geral (0 %) esconderia um serviço com 20 %. Custo: uma linha mais longa |
+| Sem o mínimo, a tela não mostra o botão "Ligar", só o que falta | Botão que sempre dá erro não ajuda. Custo: nenhum conhecido |
+| Orçamento aceito no turno entra na exceção da resposta que ainda sai (o plano só citava horário) | É um compromisso de preço, igual ao horário. Custo: uma mensagem depois de desligar |
+| Ao ligar, mensagem de cliente que sobrou pendente por erro é dada como tratada, sem resposta; conversa que espera o dono fica como está | A tela promete que o que ficou para trás não é respondido depois. Limite conhecido: secretária parada por falta de um item volta sem passar por "ligar", e uma pendente que sobrou de erro ainda pode ser respondida |
+| Mensagem que saiu da fila sem resposta ganha no histórico do modelo um texto neutro logo depois dela | Sem ele, o modelo veria a antiga e a nova como duas perguntas em aberto e responderia as duas. Limites: não foi medido se o modelo real obedece; e o texto não entra se a mensagem nova chegar no meio de um turno que atravessou o desligar e ligar e depois caiu |
+| Desligar e ligar enquanto o modelo pensa: a resposta em curso sai, e a mensagem que chegou nesse intervalo é dada como tratada | Mesma regra do que fica para trás. Custo: o cliente precisa escrever de novo |
+| A tela e o e-mail dizem que ela responde "assim que o WhatsApp estiver conectado" | Até a 1.4 não há WhatsApp ligado ao sistema. Custo: trocar o texto na 1.4 |
+
+### PR B (banco da entrevista, 23/12/2026)
+
+Rulings do diretor, a informar ao Felipe:
+
+| Decisão | Motivo e custo se eu estiver errado |
+| --- | --- |
+| O diretor foi o Opus 5.6, não o Fable | Era o modelo da sessão. Programador (Haiku) e revisor (Opus) seguiram a regra |
+| O assunto "contato" também fica resolvido quando o dono informa o endereço | O endereço é gravado por outro tipo de mudança (`mudar_atendimento`); como estava no plano, a pergunta se repetiria. Custo: nenhum conhecido |
+| Coluna `aviso_na_ligacao`, que não estava no plano | O histórico precisa dizer que o e-mail daquela mudança sai ao ligar. Custo: uma coluna |
+| O e-mail da primeira ligação ganhou o valor acima do qual o dono decide e a marca "pago na reserva" | O e-mail da mudança é adiado para ele; sem isso, essas duas nunca chegariam. Custo: uma linha a mais |
+| Quem já ligou a secretária uma vez não recebe oferta de ligar na entrevista | Se está desligada, foi escolha do dono. Custo: ele liga no painel ou pedindo |
+| `ligar_secretaria` não aceita "pode ligar" como "sim" | O mesmo tipo serve para desligar, e "pode ligar" num resumo de desligar seria um "sim" errado. Custo: o dono responde "sim" |
+| Por mensagem, ninguém fica sem nenhum serviço | Profissional sem serviço some da agenda sem aviso. Custo: tirar o último serviço só no painel |
+| Mudança gravada por versão mais nova aparece como "Mudança de uma versão mais nova do sistema.", sem desfazer | Desfazer sem entender poderia gravar errado. Custo: esperar a atualização |
+| Na pergunta 7, a sugestão "Costumam ser: ..." continua como no texto aprovado | Vem depois da pergunta do desconto e pode soar estranha. O Felipe pode corrigir o texto na PR C |
+
+## 28. Decisões da fatia A1 (aparência da empresa, 22/12/2026)
 
 Plano técnico: `planos/personalizacao-estilo-cor-plano-tecnico.md` (aprovado pelo Felipe em 22/12/2026, 9:03, com as nove recomendações do plano simples). O briefing da personalização (`briefings/personalizacao-pagamento-briefing.md`) é de 22/12/2026.
 

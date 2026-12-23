@@ -18,9 +18,9 @@ export const HORIZONTE_DIAS = 180;
 export const DIAS_LINK_PUBLICO = 60;
 
 /**
- * Quantos agendamentos futuros (confirmados, de origem "link") um mesmo telefone pode ter, por
- * empresa, marcados pelo link público (fatia 1.3d, D2). Cancelar libera uma vaga; remarcar não muda
- * a conta (o antigo vira "remarcado"); agendamento do painel não conta.
+ * Quantos agendamentos futuros (propostos e confirmados, de origem "link") um mesmo telefone pode
+ * ter, por empresa, marcados pelo link público (fatia 1.3d, D2). Cancelar libera uma vaga; remarcar
+ * não muda a conta (o antigo vira "remarcado"); agendamento do painel não conta.
  */
 export const LIMITE_FUTUROS_LINK_POR_TELEFONE = 2;
 
@@ -59,7 +59,7 @@ export type MotivoRecusa =
 export type MotivoDaAgenda =
   "profissional_inativo" | "fora_do_funcionamento" | "sobre_bloqueio" | "ocupado";
 
-export type StatusAgendamento = "confirmado" | "cancelado" | "remarcado";
+export type StatusAgendamento = "proposto" | "confirmado" | "cancelado" | "remarcado" | "expirado";
 
 export function ehMotivoDaAgenda(valor: unknown): valor is MotivoDaAgenda {
   return (

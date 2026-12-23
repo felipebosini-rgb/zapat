@@ -8,6 +8,7 @@ import {
   TENTATIVAS_MAX,
 } from "../dominio/avisos.ts";
 import { type EmpresaId, parseEmpresaId } from "../dominio/empresa-id.ts";
+import { type ConteudoLigada, lerConteudoLigada } from "../dominio/ligar-secretaria.ts";
 import { descreverItens, type LinhaDaMudanca, lerItens } from "../dominio/mudancas.ts";
 import { type ComEmpresa, comEmpresa as comEmpresaPadrao } from "./com-empresa.ts";
 import type { Executor } from "./erros-plataforma.ts";
@@ -32,7 +33,23 @@ export type Reserva =
       readonly criadoEm: Date;
       readonly fuso: string;
       readonly linhas: readonly LinhaDaMudanca[];
+    }
+  | {
+      /** O e-mail da primeira ligação da secretária (fatia 2.1c-2): o conteúdo vem gravado no aviso. */
+      readonly tipo: "enviar_ligada";
+      readonly avisoId: string;
+      readonly tentativa: number;
+      readonly para: string;
+      readonly nomeDoDono: string;
+      readonly criadoEm: Date;
+      readonly fuso: string;
+      readonly conteudo: ConteudoLigada;
     };
+
+/** Os dados de um envio, sem o aviso e a tentativa (esses vêm da reserva). */
+type DadosDoEnvio =
+  | Omit<Extract<Reserva, { tipo: "enviar" }>, "avisoId" | "tentativa">
+  | Omit<Extract<Reserva, { tipo: "enviar_ligada" }>, "avisoId" | "tentativa">;
 
 export interface AvisosEmail {
   empresasParaAvisos(): Promise<EmpresaId[]>;
@@ -54,13 +71,18 @@ export interface AvisosEmail {
     empresaId: EmpresaId,
     mudancaIds: readonly string[],
   ): Promise<Map<string, EstadoDoAviso[]>>;
+  /** Os avisos da primeira ligação da empresa (um por dono): só o estado de cada um. */
+  estadoDoAvisoLigada(empresaId: EmpresaId): Promise<EstadoDoAviso[]>;
 }
 
 interface AvisoVencido {
   id: string;
-  mudanca_id: string;
+  mudanca_id: string | null;
   conta_id: string;
   tentativas: number;
+  tipo: "mudanca" | "ligada";
+  conteudo: unknown;
+  criado_em: Date;
 }
 
 interface DonoAtivo {
@@ -92,7 +114,7 @@ export function criarAvisosEmail({
         async (tx): Promise<Reserva> => {
           // 1. O aviso vencido: pendente e (primeira tentativa ou prazo de espera passado). Um só.
           const vencidos = await tx.query<AvisoVencido>(
-            `SELECT id, mudanca_id, conta_id, tentativas
+            `SELECT id, mudanca_id, conta_id, tentativas, tipo, conteudo, criado_em
                FROM public.avisos_email
               WHERE estado = 'pendente' AND (tentativas = 0 OR proxima_em <= $1)
               ORDER BY proxima_em, id
@@ -136,18 +158,44 @@ export function criarAvisosEmail({
             return encerrar("destinatario_inativo");
           }
 
-          // 5. A mudança existe e as linhas são legíveis.
-          const mudanca = await tx.query<{
-            autor_nome: string;
-            criado_em: Date;
-            itens: unknown;
-          }>("SELECT autor_nome, criado_em, itens FROM public.mudancas_config WHERE id = $1", [
-            aviso.mudanca_id,
-          ]);
-          const linha = mudanca.rows[0];
-          const itens = linha ? lerItens(linha.itens) : null;
-          if (!linha || itens === null) {
-            return encerrar("mudanca_invalida");
+          // 5. O conteúdo do aviso é legível: o da primeira ligação (gravado no aviso) ou a mudança.
+          let envio: DadosDoEnvio;
+          if (aviso.tipo === "ligada") {
+            const conteudo = lerConteudoLigada(aviso.conteudo);
+            if (conteudo === null) {
+              return encerrar("mudanca_invalida");
+            }
+            envio = {
+              tipo: "enviar_ligada",
+              para: dono.email,
+              nomeDoDono: dono.nome,
+              criadoEm: aviso.criado_em,
+              fuso: linhaEmpresa.fuso_horario,
+              conteudo,
+            };
+          } else {
+            if (aviso.mudanca_id === null) {
+              return encerrar("mudanca_invalida");
+            }
+            const mudanca = await tx.query<{ autor_nome: string; criado_em: Date; itens: unknown }>(
+              "SELECT autor_nome, criado_em, itens FROM public.mudancas_config WHERE id = $1",
+              [aviso.mudanca_id],
+            );
+            const linha = mudanca.rows[0];
+            const itens = linha ? lerItens(linha.itens) : null;
+            if (!linha || itens === null) {
+              return encerrar("mudanca_invalida");
+            }
+            envio = {
+              tipo: "enviar",
+              mudancaId: aviso.mudanca_id,
+              para: dono.email,
+              nomeDoDono: dono.nome,
+              autorNome: linha.autor_nome,
+              criadoEm: linha.criado_em,
+              fuso: linhaEmpresa.fuso_horario,
+              linhas: descreverItens(itens),
+            };
           }
 
           // 6. Reserva: conta a tentativa e segura o aviso pela reserva.
@@ -162,18 +210,7 @@ export function criarAvisosEmail({
           if (tentativa === undefined) {
             return encerrar("mudanca_invalida");
           }
-          return {
-            tipo: "enviar",
-            avisoId: aviso.id,
-            mudancaId: aviso.mudanca_id,
-            tentativa,
-            para: dono.email,
-            nomeDoDono: dono.nome,
-            autorNome: linha.autor_nome,
-            criadoEm: linha.criado_em,
-            fuso: linhaEmpresa.fuso_horario,
-            linhas: descreverItens(itens),
-          };
+          return { ...envio, avisoId: aviso.id, tentativa };
         },
         { atorId: ATOR_AVISOS },
       );
@@ -215,6 +252,15 @@ export function criarAvisosEmail({
         { atorId: ATOR_AVISOS },
       );
       return r.rowCount === 1;
+    },
+
+    async estadoDoAvisoLigada(empresaId) {
+      const r = await comEmpresa(empresaId, (tx) =>
+        tx.query<{ estado: EstadoDoAviso }>(
+          "SELECT estado FROM public.avisos_email WHERE tipo = 'ligada' ORDER BY criado_em, id",
+        ),
+      );
+      return r.rows.map((linha) => linha.estado);
     },
 
     async estadosPorMudanca(empresaId, mudancaIds) {

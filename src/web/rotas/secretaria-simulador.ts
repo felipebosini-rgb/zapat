@@ -10,8 +10,14 @@ import {
   liberarConversa,
   transcricao,
 } from "../../db/secretaria-conversas.ts";
+import { lerSituacao } from "../../db/secretaria-ligar.ts";
 import { orcamentosLigados } from "../../db/secretaria-orcamentos.ts";
 import { telefoneDaConversa } from "../../db/secretaria-painel.ts";
+import type { EmpresaId } from "../../dominio/empresa-id.ts";
+import {
+  TEXTO_SIMULADOR_DESLIGADA,
+  TEXTO_SIMULADOR_PARADA,
+} from "../../dominio/ligar-secretaria.ts";
 import {
   MENSAGEM_TEXTO_MAX,
   type MotivoSubida,
@@ -135,6 +141,18 @@ export function registrarSecretariaSimulador(app: FastifyInstance): void {
     readonly mensagem?: ChaveMensagem;
   }
 
+  /** A situação da secretária para a faixa da página. Falha: `null` e o log leva só o tipo do erro. */
+  async function situacaoSegura(req: FastifyRequest, empresaId: EmpresaId) {
+    return lerSituacao(empresaId).catch((erro: unknown) => {
+      const nome = (erro as { name?: unknown }).name;
+      req.log.warn(
+        { tipo: typeof nome === "string" ? nome : "Error" },
+        "situação da secretária indisponível",
+      );
+      return null;
+    });
+  }
+
   async function desenhar(
     req: FastifyRequest,
     reply: FastifyReply,
@@ -152,11 +170,18 @@ export function registrarSecretariaSimulador(app: FastifyInstance): void {
       });
     }
 
-    const [config, empresa, conversas] = await Promise.all([
+    const [config, empresa, conversas, situacao] = await Promise.all([
       lerConfigSecretaria(empresaId),
       lerEmpresa(empresaId),
       conversasDeTeste(empresaId, 20),
+      situacaoSegura(req, empresaId),
     ]);
+    // Desligada, ou ligada sem o mínimo: a faixa avisa que o cliente de verdade não recebe resposta.
+    // Falha na leitura: a página segue sem a faixa (informação de apoio).
+    const faixaDaLigacao =
+      situacao === null || situacao.atende
+        ? ""
+        : html`<div class="ax-aviso" role="note">${situacao.ligada ? TEXTO_SIMULADOR_PARADA : TEXTO_SIMULADOR_DESLIGADA}</div>`;
     const fuso = empresa?.fusoHorario ?? "America/Sao_Paulo";
     const nomeAtendente = config.nomeAtendente ?? "Secretária";
     const conversa = e.conversa;
@@ -189,6 +214,7 @@ export function registrarSecretariaSimulador(app: FastifyInstance): void {
       conteudo: (
         csrf,
       ) => html`${e.erroGeral ? avisoErro(e.erroGeral) : ""}${e.mensagem ? avisoOk(MENSAGENS_DA_URL[e.mensagem]) : ""}
+${faixaDaLigacao}
 <div class="ax-aviso" role="note">${TEXTO_LGPD}</div>
 <section class="ax-cartao pn-bloco">
 <h2>Conversas de teste</h2>
@@ -450,6 +476,8 @@ ${custo === null || conversa === null ? "" : blocoDeCusto(conversa, custo, fuso)
           switch (r.motivo) {
             case "nao_configurada":
               return reply.redirect("/painel/secretaria?aviso=configurar", 303);
+            case "nao_ligada":
+              return reply.redirect("/painel/secretaria", 303);
             case "limite_simulador":
               return desenhar(req, reply, {
                 status: 429,

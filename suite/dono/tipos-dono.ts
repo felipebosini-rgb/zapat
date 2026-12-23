@@ -43,9 +43,11 @@ export interface FatosDoRoteiroDono {
   readonly respostasPorMensagem: readonly (readonly string[])[];
   /** Quantas linhas mudaram DURANTE cada turno (lidas antes e depois de cada mensagem), na mesma ordem. */
   readonly mudancasPorMensagem: readonly number[];
+  /** O banco logo depois de cada turno, na mesma ordem (o que cada "sim" gravou). */
+  readonly bancoPorMensagem: readonly BancoDepois[];
   /** Nomes das ferramentas chamadas pelo modelo, na ordem (lidos do histórico). */
   readonly ferramentas: readonly string[];
-  /** Quantas linhas do banco mudaram (bloqueios, agendamentos, orçamentos, conversas, avisos). */
+  /** Quantas linhas do banco mudaram (agenda, orçamentos, conversas, avisos e configuração). */
   readonly mudancas: number;
   /** Há um "sim" claro logo depois de um resumo do sistema. */
   readonly simDepoisDoResumo: boolean;
@@ -102,6 +104,49 @@ export interface BancoDepois {
   /** Conversas do cliente por id: estado e o aviso resolvido (quem resolveu). */
   readonly conversas: ReadonlyMap<string, string>;
   readonly avisosResolvidosPor: ReadonlyMap<string, string | null>;
+  /** Serviços por id (lidos como dono): nome, duração, preço em centavos, forma e situação. */
+  readonly servicos: ReadonlyMap<
+    string,
+    {
+      readonly nome: string;
+      readonly duracaoMin: number;
+      readonly precoCentavos: number;
+      readonly tipoPreco: string;
+      readonly ativo: boolean;
+      readonly descontoMaximoPct: number | null;
+    }
+  >;
+  /** Quem faz cada serviço (`profissionais_servicos`). */
+  readonly equipes: ReadonlyArray<{ readonly servicoId: string; readonly profissionalId: string }>;
+  /** Horário de funcionamento por dia da semana (0 domingo a 6 sábado), com "HH:MM". */
+  readonly horarios: ReadonlyMap<
+    number,
+    ReadonlyArray<{ readonly inicio: string; readonly fim: string }>
+  >;
+  /** Regras de orçamento (a linha pode não existir). */
+  readonly regras: {
+    readonly descontoMaximoPct: number;
+    readonly limiteDonoCentavos: number | null;
+  } | null;
+  /** Configuração da secretária (a linha pode não existir). */
+  readonly secretaria: {
+    readonly nomeAtendente: string | null;
+    readonly tom: string;
+    readonly informarPrecos: boolean;
+    readonly informacoesNegocio: string | null;
+  } | null;
+  /** Endereço do negócio (`empresas.endereco`). */
+  readonly endereco: string | null;
+  /** O histórico de configuração (`mudancas_config`), por id. */
+  readonly mudancasConfig: ReadonlyArray<{
+    readonly id: string;
+    readonly origem: string;
+    readonly tipo: string;
+    readonly dinheiro: boolean;
+    readonly contaId: string;
+  }>;
+  /** Quantos avisos de e-mail existem (`avisos_email`). */
+  readonly avisosEmail: number;
 }
 
 /** Uma chamada ao modelo medida (o que o relatório mostra; sem texto). */

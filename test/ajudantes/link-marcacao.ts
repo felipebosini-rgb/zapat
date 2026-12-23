@@ -63,9 +63,16 @@ export interface LinkDeTeste
   ): ReturnType<LinkMarcacao["remarcarPeloLink"]>;
 }
 
-/** O módulo do link sobre o pool do ambiente (o caminho da aplicação) e o cofre da aplicação. */
-export function linkDe(a: Ambiente, cofre: Cofre = obterCofre()): LinkDeTeste {
-  const real = criarLinkMarcacao({ comEmpresa: a.comEmpresa, cofre });
+/**
+ * O módulo do link sobre o pool do ambiente (o caminho da aplicação) e o cofre da aplicação.
+ * `cobrancaDisponivel` liga a marcação de serviço que cobra online (padrão: desligada, como hoje).
+ */
+export function linkDe(
+  a: Ambiente,
+  cofre: Cofre = obterCofre(),
+  cobrancaDisponivel = false,
+): LinkDeTeste {
+  const real = criarLinkMarcacao({ comEmpresa: a.comEmpresa, cofre, cobrancaDisponivel });
   // A conexão do dono é uma só: pedidos simultâneos do teste fazem fila (o `pg` reclama de duas
   // consultas ao mesmo tempo no mesmo cliente).
   let fila: Promise<unknown> = Promise.resolve();

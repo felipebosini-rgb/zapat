@@ -11,20 +11,46 @@
  * A terceira condição (a ação não venceu) é do relógio do banco, conferida pelo laço.
  */
 import type { EstruturaDaMensagemDono } from "../db/modo-dono-conversas.ts";
-import { PALAVRAS_EXTRAS_DO_SIM, TIPO_DO_SIM, type TipoAcao } from "../dominio/modo-dono.ts";
+import {
+  FRASES_DO_SIM_DA_MUDANCA,
+  PALAVRAS_EXTRAS_DO_SIM,
+  TIPO_DO_SIM,
+  type TipoAcao,
+} from "../dominio/modo-dono.ts";
+import { TIPOS_MUDANCA } from "../dominio/mudancas.ts";
 import { ehSimClaro } from "../secretaria/confirmacao.ts";
+import { normalizarTexto } from "../secretaria/texto.ts";
 
-/** Todas as mensagens são um "sim" claro para uma ação deste tipo? Sem mensagem, nunca. */
+/**
+ * Uma mensagem é uma das frases do "sim" das mudanças (D38): sem "?", e igual a uma frase de
+ * `FRASES_DO_SIM_DA_MUDANCA` ou a "sim " mais a frase. Por igualdade exata, nunca por trecho.
+ */
+export function ehFraseDoSimDaMudanca(texto: string): boolean {
+  if (/[?？]/.test(texto)) {
+    return false;
+  }
+  const n = normalizarTexto(texto);
+  return FRASES_DO_SIM_DA_MUDANCA.some((frase) => n === frase || n === `sim ${frase}`);
+}
+
+/**
+ * Todas as mensagens são um "sim" claro para uma ação deste tipo? Sem mensagem, nunca. Nas
+ * mudanças de configuração, cada mensagem também pode ser uma frase de `ehFraseDoSimDaMudanca`
+ * (D38); nos outros tipos, só o "sim" claro de sempre.
+ */
 export function ehSimDoDono(textos: readonly string[], tipo: TipoAcao): boolean {
   if (textos.length === 0) {
     return false;
   }
   const tipoDoSim = TIPO_DO_SIM[tipo];
-  return textos.every((t) =>
-    ehSimClaro(t, {
-      ...(tipoDoSim === undefined ? {} : { tipo: tipoDoSim }),
-      palavrasExtras: PALAVRAS_EXTRAS_DO_SIM[tipo],
-    }),
+  const ehMudanca = (TIPOS_MUDANCA as readonly string[]).includes(tipo);
+  return textos.every(
+    (t) =>
+      ehSimClaro(t, {
+        ...(tipoDoSim === undefined ? {} : { tipo: tipoDoSim }),
+        palavrasExtras: PALAVRAS_EXTRAS_DO_SIM[tipo],
+      }) ||
+      (ehMudanca && ehFraseDoSimDaMudanca(t)),
   );
 }
 
