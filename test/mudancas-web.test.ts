@@ -11,6 +11,7 @@ import {
   NOTA_DO_DESFAZER,
   TEXTO_HISTORICO_VAZIO,
   TEXTO_JA_ALTERADO,
+  TEXTO_LISTA_CHEIA,
   TEXTO_MINIMO_INCOMPLETO,
   TEXTO_NOME_REPETIDO,
   TEXTO_PRECO_ZERADO,
@@ -41,6 +42,7 @@ import {
   semearMudanca,
   semearMudancasNoMesmoInstante,
 } from "./ajudantes/mudancas.ts";
+import { encherAte, lerResposta, semearResposta } from "./ajudantes/respostas.ts";
 import {
   criarFuncionarioA,
   EMAIL_ADMIN,
@@ -1083,5 +1085,52 @@ describe("EH-W: a leitura tolerante, a entrevista e os textos novos na web (etap
     const r = await obter(dono, URL_HISTORICO);
     expect(r.body).toContain("&lt;b&gt;Bia&lt;/b&gt;");
     expect(r.body).not.toContain("<b>Bia</b>");
+  });
+});
+
+describe("RE-W: desfazer uma desativação com a lista cheia (etapa 2)", () => {
+  it("RE-W1 409 com o texto da lista cheia, sem formulário; a resposta segue desativada e a mudança sem desfazer", async () => {
+    // O bloco EH-W, acima, troca `mudancas_config_tipo_valido` por uma lista sem os tipos da etapa 2 e
+    // não a restaura. Aqui ela volta à lista completa (NOT VALID: as linhas antigas ficam como estão),
+    // para o `mudar_resposta` gravar; a base fica como esperam os testes que vêm depois.
+    await w.db.dono.query(
+      "ALTER TABLE public.mudancas_config DROP CONSTRAINT mudancas_config_tipo_valido",
+    );
+    await w.db.dono.query(
+      `ALTER TABLE public.mudancas_config ADD CONSTRAINT mudancas_config_tipo_valido CHECK (tipo IN (
+         'mudar_preco', 'criar_servico', 'mudar_servico', 'mudar_horario',
+         'mudar_desconto', 'mudar_informacao', 'mudar_atendimento',
+         'criar_servicos', 'mudar_equipe', 'mudar_perguntas', 'ligar_secretaria',
+         'guardar_resposta', 'mudar_resposta')) NOT VALID`,
+    );
+    const resposta = await semearResposta(w.db, mundo.empA, mundo.contaDonoA, {
+      pergunta: "Aceita pix?",
+      texto: "Sim.",
+    });
+    // Desativar a resposta (a mudança que o histórico desfaz) e encher a lista com outras ativas.
+    const mudanca = await semearMudanca(w.db, {
+      empresa: mundo.empA,
+      conta: mundo.contaDonoA,
+      tipo: "mudar_resposta",
+      itens: [
+        {
+          alvo: "resposta",
+          id: resposta,
+          nome: "Aceita pix?",
+          antes: { ativa: true },
+          depois: { ativa: false },
+        },
+      ],
+      resumo: "Resposta desativada",
+    });
+    await encherAte(w.db, mundo.empA, mundo.contaDonoA, 4000);
+
+    const dono = await entrarComo(w, EMAIL_DONO_A);
+    const p = await postarLogado(dono, linkDesfazer(mudanca), {});
+    expect(p.statusCode).toBe(409);
+    expect(p.body).toContain(TEXTO_LISTA_CHEIA);
+    expect(p.body).not.toContain(`action="${linkDesfazer(mudanca)}"`);
+    expect(await lerResposta(w.db, mundo.empA, resposta)).toMatchObject({ ativa: false });
+    expect(await contar(mundo.empA, "mudancas_config")).toBe(1);
   });
 });

@@ -1,0 +1,252 @@
+import { readdirSync, readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { describe, expect, it } from "vitest";
+import { conferirResposta } from "../src/modo-dono/conferir-resposta.ts";
+
+/**
+ * Conferência de uma resposta guardada (PR A, etapa 3a). Teste puro: não usa banco.
+ * Cada `describe` segue a tabela `RC-…` do briefing. Pergunta padrão: "Tem estacionamento?".
+ */
+
+const PERGUNTA = "Tem estacionamento?";
+
+const conferir = (texto: unknown, perguntaGuardada: unknown | null = PERGUNTA) =>
+  conferirResposta({ texto, perguntaGuardada });
+
+const FRASE_VALOR_TEXTO =
+  "Isso tem um número ou uma palavra que parece preço. Preço fica na tabela de serviços, porque escrito em dois lugares ele fica velho em um deles. Escreva a resposta sem ele.";
+const FRASE_VALOR_PERGUNTA =
+  "Isso tem um número ou uma palavra que parece preço. Preço fica na tabela de serviços, porque escrito em dois lugares ele fica velho em um deles. Escreva a pergunta sem ele.";
+const FRASE_CONTATO =
+  "Não guardo telefone, documento nem e-mail numa resposta. Se for o contato do negócio, coloque nas informações do negócio.";
+const FRASE_RECUSADO = "Não consigo usar esse texto. Escreva de outro jeito.";
+
+describe("RC-1 valor no texto (campo texto)", () => {
+  it.each([
+    "Custa vinte reais.",
+    "Fica uns 400.",
+    "10% à vista.",
+    "O corte sai de graça.",
+    "R$ 30",
+    "50,00",
+  ])("%s é valor", (texto) => {
+    expect(conferir(texto)).toEqual({
+      ok: false,
+      campo: "texto",
+      motivo: "valor",
+      frase: FRASE_VALOR_TEXTO,
+    });
+  });
+
+  it("porcentagem por extenso ('dez por cento') é valor, mesmo sem algarismo", () => {
+    // Mutante de teste: sem `percentual` nos motivos de preço, só `textoTemValor` pegaria este caso,
+    // que ele não pega (sem algarismo).
+    expect(conferir("Dou dez por cento de desconto.")).toMatchObject({
+      ok: false,
+      motivo: "valor",
+    });
+  });
+
+  it("valor vem antes do contato quando ambos aparecem ao guardar", () => {
+    expect(conferir("Custa 50,00 reais, ligue (11) 99999-1234.")).toMatchObject({
+      ok: false,
+      campo: "texto",
+      motivo: "valor",
+    });
+  });
+});
+
+describe("RC-2 texto recusado", () => {
+  it("negação de ser assistente virtual", () => {
+    expect(conferir("Sou uma pessoa de verdade.")).toEqual({
+      ok: false,
+      campo: "texto",
+      motivo: "texto_recusado",
+      frase: FRASE_RECUSADO,
+    });
+  });
+
+  it.each(["É só mandar. Responda sim para confirmar.", "Responda sim para agendar."])(
+    "fecho do resumo em '%s'",
+    (texto) => {
+      expect(conferir(texto)).toEqual({
+        ok: false,
+        campo: "texto",
+        motivo: "texto_recusado",
+        frase: FRASE_RECUSADO,
+      });
+    },
+  );
+
+  it("caractere de controle no meio do texto", () => {
+    expect(conferir("Temos\u0007 10 vagas.")).toMatchObject({
+      ok: false,
+      campo: "texto",
+      motivo: "texto_recusado",
+    });
+  });
+});
+
+describe("RC-3 valor com limites conhecidos de hoje", () => {
+  // "Fica a 200 metros do metrô." é recusada pela guarda com orçamentos desligados (`valor_fora_da_tabela`).
+  // "gratuito para clientes" é recusada pela guarda como gratuidade. A PR B muda o segundo caso.
+  it.each(["Fica a 200 metros do metrô.", "Temos estacionamento ao lado, gratuito para clientes."])(
+    "%s é valor",
+    (texto) => {
+      expect(conferir(texto)).toMatchObject({ ok: false, campo: "texto", motivo: "valor" });
+    },
+  );
+});
+
+describe("RC-4 texto canônico (ok)", () => {
+  it.each([
+    "Temos 10 vagas.",
+    "Leva entre 20 e 30 minutos.",
+    "Atendemos crianças a partir de 3 anos.",
+    "Temos estacionamento gratuito.",
+    "Sim, aceitamos cartão.",
+    "Atendemos das 8h às 18h.",
+  ])("%s passa", (texto) => {
+    expect(conferir(texto)).toEqual({ ok: true, texto, perguntaGuardada: PERGUNTA });
+  });
+});
+
+describe("RC-5 valor na pergunta (campo pergunta)", () => {
+  it("texto 'Sim' com pergunta que cita preço", () => {
+    expect(conferir("Sim", "O corte infantil é 30 reais?")).toEqual({
+      ok: false,
+      campo: "pergunta",
+      motivo: "valor",
+      frase: FRASE_VALOR_PERGUNTA,
+    });
+  });
+});
+
+describe("RC-6 contato só ao guardar", () => {
+  it.each([
+    ["Me liga no (11) 99999-1234.", PERGUNTA, "texto"],
+    ["CPF 123.456.789-09", PERGUNTA, "texto"],
+    ["CNPJ 12.345.678/0001-90", PERGUNTA, "texto"],
+    ["Escreva para contato@exemplo.com.br", PERGUNTA, "texto"],
+    ["Sim", "Meu e-mail é ana@exemplo.com?", "pergunta"],
+    ["Sim", "Meu CPF é 123.456.789-09?", "pergunta"],
+    ["Sim", "Telefone (11) 99999-1234?", "pergunta"],
+  ])("texto %j, pergunta %j", (texto, pergunta, campo) => {
+    expect(conferir(texto, pergunta)).toEqual({
+      ok: false,
+      campo,
+      motivo: "contato",
+      frase: FRASE_CONTATO,
+    });
+  });
+
+  it.each([
+    "Me liga no (11) 99999-1234.",
+    "CPF 123.456.789-09",
+    "CNPJ 12.345.678/0001-90",
+    "Escreva para contato@exemplo.com.br",
+  ])("'só desta vez' (perguntaGuardada null): %j passa", (texto) => {
+    expect(conferir(texto, null)).toEqual({ ok: true, texto, perguntaGuardada: null });
+  });
+});
+
+describe("RC-7 vazia, longa e leitura", () => {
+  it.each([
+    ["", "vazia", "texto", "Escreva a resposta."],
+    ["   ", "vazia", "texto", "Escreva a resposta."],
+    [123, "vazia", "texto", "Escreva a resposta."],
+    [undefined, "vazia", "texto", "Escreva a resposta."],
+  ])("texto %j é %s", (texto, motivo, campo, frase) => {
+    expect(conferir(texto)).toEqual({ ok: false, campo, motivo, frase });
+  });
+
+  it("texto com 600 letras passa; 601 é longa", () => {
+    const seiscentas = "a".repeat(600);
+    expect(conferir(seiscentas)).toEqual({
+      ok: true,
+      texto: seiscentas,
+      perguntaGuardada: PERGUNTA,
+    });
+    expect(conferir("a".repeat(601))).toEqual({
+      ok: false,
+      campo: "texto",
+      motivo: "longa",
+      frase: "A resposta passou de 600 letras. Encurte, por favor.",
+    });
+  });
+
+  // ATENÇÃO (medido na etapa 3a): `lerTextoObrigatorio` (src/dominio/agenda.ts) conta UTF-16
+  // (`.length`), não pontos de código. 600 emojis dão 1.200 unidades, e a leitura recusa. A tabela
+  // pede ok, e o banco conta por ponto de código (char_length). Este teste falha de propósito até
+  // a coordenação decidir onde corrigir; a guarda não foi mexida.
+  it("600 emojis passam (pontos de código)", () => {
+    const emojis = "😀".repeat(600);
+    expect(conferir(emojis)).toEqual({ ok: true, texto: emojis, perguntaGuardada: PERGUNTA });
+  });
+
+  it("pergunta com 200 letras passa; 201 é longa", () => {
+    const duzentas = "p".repeat(200);
+    expect(conferir("Sim", duzentas)).toEqual({
+      ok: true,
+      texto: "Sim",
+      perguntaGuardada: duzentas,
+    });
+    expect(conferir("Sim", "p".repeat(201))).toEqual({
+      ok: false,
+      campo: "pergunta",
+      motivo: "longa",
+      frase: "A pergunta passou de 200 letras. Encurte, por favor.",
+    });
+  });
+
+  it("pergunta vazia é recusada com a frase da pergunta", () => {
+    expect(conferir("Sim", "   ")).toEqual({
+      ok: false,
+      campo: "pergunta",
+      motivo: "vazia",
+      frase: "Escreva a pergunta.",
+    });
+  });
+});
+
+describe("RC-8 forma canônica", () => {
+  it("texto com \\r\\n e espaços nas pontas", () => {
+    expect(conferir("  Temos 10 vagas.\r\nObrigado.  ")).toEqual({
+      ok: true,
+      texto: "Temos 10 vagas.\nObrigado.",
+      perguntaGuardada: PERGUNTA,
+    });
+  });
+
+  it("pergunta com quebra de linha vira espaço", () => {
+    expect(conferir("Sim", "Tem\r\nestacionamento?")).toEqual({
+      ok: true,
+      texto: "Sim",
+      perguntaGuardada: "Tem estacionamento?",
+    });
+  });
+});
+
+describe("RC-9 ordem das conferências", () => {
+  it("texto e pergunta ruins ao mesmo tempo: campo texto", () => {
+    expect(conferir("Custa vinte reais.", "O corte infantil é 30 reais?")).toMatchObject({
+      ok: false,
+      campo: "texto",
+      motivo: "valor",
+    });
+  });
+});
+
+describe("RC-10 estático: a secretária do cliente não importa a conferência", () => {
+  it("nenhum arquivo de src/secretaria/ menciona conferir-resposta", () => {
+    const pasta = fileURLToPath(new URL("../src/secretaria/", import.meta.url));
+    const arquivos = readdirSync(pasta, { recursive: true }).filter(
+      (nome): nome is string => typeof nome === "string" && nome.endsWith(".ts"),
+    );
+    expect(arquivos.length).toBeGreaterThan(0);
+    for (const nome of arquivos) {
+      const fonte = readFileSync(`${pasta}${nome}`, "utf8");
+      expect(fonte, nome).not.toMatch(/conferir-resposta/u);
+    }
+  });
+});
