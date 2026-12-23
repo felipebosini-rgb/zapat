@@ -15,7 +15,7 @@ Armadilhas já medidas neste repositório, com origem e data. Só entra o que fo
 - **Os arquivos de teste rodam um de cada vez** (`fileParallelism: false` em `vitest.config.ts`), porque compartilham o banco. `pnpm test` completo leva de 8 a 11 minutos neste ambiente (480 a 664 s, 148 arquivos). Origem: fatia 2.5a, 17/12/2026; medido de novo na 2.1b, 21/12/2026.
 - **Na 2.1c-1, `pnpm test` levou de 13 a 17 minutos neste ambiente** (784 e 1.004 s, 154 arquivos, 4.479 testes). Um comando em primeiro plano para em 10 minutos: rode em segundo plano com a saída num arquivo. Origem: fatia 2.1c-1 PR A, 21/12/2026.
 - **Na CI, a suíte leva de 8 a 15 minutos conforme a máquina do GitHub.** Com o limite de 15 minutos, uma rodada foi cortada sem nenhum teste falhar; o limite passou a 25 (`timeout-minutes` em `.github/workflows/ci.yml`, ok do Felipe em 22/12/2026). Origem: PR 31, 22/12/2026.
-- **`vitest` 5.1.2 não aceita `--reporter=basic`, e `console.log` dentro do teste não aparece na saída.** Para medir algo, grave num arquivo em `/tmp`. Origem: fatia 2.1c-1 PR A, 21/12/2026.
+- **`vitest` 5.1.2 não aceita `--reporter=basic`, e `console.log` dentro do teste não aparece na saída por padrão.** Para ver, use `--silent=false --disable-console-intercept`, ou grave num arquivo em `/tmp`. Origem: fatia 2.1c-1 PR A, 21/12/2026.
 - **A suíte inteira leva de 5 a 11 minutos em três partes**, com `vitest run --shard=n/3` e um PostgreSQL próprio para cada parte (três containers, portas diferentes, `DATABASE_URL_*_TESTE` de cada um). No mesmo banco, duas execuções juntas se apagam. Origem: fatia 2.1c-1 PR B, 22/12/2026.
 - **Teste com "hoje + N dias" quebra na virada do mês:** `semearContaAvulsa` vence em hoje + 10 por padrão, e no fim do mês a conta sai do balanço do mês. Prenda a data ao mês. Lançamento com data futura é recusado, então nos dias 1 e 2 não há três datas passadas no mês corrente. Origem: fatia 2.1c-1 PR B, 22/12/2026.
 - **`pnpm lint` termina com código 0 mesmo com avisos do Biome:** leia a saída, não só o código. Origem: fatia 2.1c-1 PR B, 22/12/2026.
@@ -62,6 +62,13 @@ Armadilhas já medidas neste repositório, com origem e data. Só entra o que fo
 - **Carga de marcação pelo link precisa de um telefone por rodada.** O link recusa o 3º agendamento futuro do mesmo telefone; com nove telefones, a carga esgotava a marcação paga. Origem: B1 PR A (PG35), 23/12/2026.
 - **Teste de carga precisa exigir um mínimo de sucessos por operação.** No PG35 a mudança por mensagem voltava `dado_invalido` em 200 de 200 (o item tinha `antes` igual a `depois`) e o teste passava, porque descartava o resultado. Origem: B1 PR A, 23/12/2026.
 - **`UPDATE` que espera outra transação reavalia o `WHERE` com a linha nova.** Repita no `WHERE` o status que você leu, não uma lista de status aceitos: com a lista, cancelar uma reserva cancelava a que acabara de ser paga. Origem: B1 PR A, 23/12/2026.
+- **Sinal já cancelado não segura o pedido.** Com `Promise.race`, um `fetch` que responde na hora ganha do cancelamento: confira `signal.aborted` antes de chamar. E resposta 204 tem `body` nulo. Origem: B1 PR B, 23/12/2026.
+- **`vitest run <trecho>` casa por trecho do nome, não por asterisco.** Use `vitest run pagamento-`. Origem: idem.
+- **Mutante desfeito pela primeira ocorrência pode trocar a linha errada** se o trecho se repete no arquivo. Desfaça pela posição e confira contra uma cópia. Origem: idem.
+- **Suíte em partes paralelas:** `vitest run --shard=n/3`, cada parte com o seu banco `*_teste`. O teste 17b de `pool.test.ts` exige o nome `zapat_teste` e falha nas outras: rode-o à parte. Origem: idem.
+- **`ligarConexao` (ajudante) cria a conta sem chave.** Para o caminho feliz use `ligarComChave`; sem chave o link cai em `?pagamento=falhou`. Origem: idem.
+- **Fila com vencimento fixo antes do prazo gira sem parar se o prazo for menor que a folga.** A renovação vencia 30 dias antes; com validade de 6 h, 359 renovações em 4 s. Teste sempre o prazo menor que a folga. Origem: idem, revisão do Opus.
+- **Em rota que não existe, a checagem de origem roda antes do 404:** um POST de fora recebe 403. Origem: idem.
 
 ## Ambiente de nuvem (sessões do Claude)
 

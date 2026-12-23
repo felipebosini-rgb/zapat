@@ -1,5 +1,6 @@
 import pg from "pg";
 import { lerConfig } from "../config.ts";
+import type { Executor } from "./erros-plataforma.ts";
 
 let pool: pg.Pool | undefined;
 
@@ -11,6 +12,11 @@ export function obterPool(): pg.Pool {
   }
   return pool;
 }
+
+/** Pool da aplicação, criado sob demanda, para funções de `plataforma` (fora de src/db só por aqui). */
+export const executorPadrao: Executor = {
+  query: (texto, valores) => obterPool().query(texto, valores),
+};
 
 export function criarPool(connectionString: string, max: number): pg.Pool {
   const novo = new pg.Pool({

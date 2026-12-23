@@ -1,5 +1,5 @@
 import type { EmpresaId } from "../dominio/empresa-id.ts";
-import { RESERVA_MIN } from "../dominio/pagamento.ts";
+import { type AmbienteMp, RESERVA_MIN } from "../dominio/pagamento.ts";
 import { gerarCodigoLink } from "../seguranca/token.ts";
 import type { Transacao } from "./com-empresa.ts";
 
@@ -66,17 +66,19 @@ export async function cobrancaDoAgendamentoNaTransacao(
 
 /**
  * A conta do Mercado Pago ligada da empresa, travada em modo compartilhado (`FOR SHARE`): enquanto a
- * marcação grava a cobrança, a conta não pode sair de `ligada`. `null` = nenhuma conta ligada.
+ * marcação grava a cobrança, a conta não pode sair de `ligada`. Só vale a conta do `ambiente` pedido
+ * (a da configuração): conta de outro ambiente não cobra. `null` = nenhuma conta ligada do ambiente.
  */
 export async function conexaoLigadaNaTransacao(
   tx: Transacao,
   empresaId: EmpresaId,
+  ambiente: AmbienteMp,
 ): Promise<string | null> {
   const { rows } = await tx.query<{ id: string }>(
     `SELECT id FROM public.mp_conexoes
-      WHERE empresa_id = $1 AND estado = 'ligada'
+      WHERE empresa_id = $1 AND estado = 'ligada' AND ambiente = $2
         FOR SHARE`,
-    [empresaId],
+    [empresaId, ambiente],
   );
   return rows[0]?.id ?? null;
 }

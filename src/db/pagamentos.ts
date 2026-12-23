@@ -1,4 +1,5 @@
 import { ATOR_PAGAMENTO } from "../dominio/atores.ts";
+import { enderecoDeCheckoutValido } from "../dominio/checkout-mp.ts";
 import type { EmpresaId } from "../dominio/empresa-id.ts";
 import {
   type AmbienteMp,
@@ -144,8 +145,8 @@ function ehCheckoutValido(checkout: Checkout): boolean {
     checkout.id.length >= 1 &&
     checkout.id.length <= 200 &&
     typeof checkout.url === "string" &&
-    checkout.url.startsWith("https://") &&
-    checkout.url.length <= 2000
+    checkout.url.length <= 2000 &&
+    enderecoDeCheckoutValido(checkout.url)
   );
 }
 

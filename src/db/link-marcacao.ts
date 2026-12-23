@@ -7,7 +7,7 @@ import {
 } from "../dominio/agenda.ts";
 import { ATOR_LINK_PUBLICO } from "../dominio/atores.ts";
 import type { EmpresaId } from "../dominio/empresa-id.ts";
-import type { MotivoDevolucao } from "../dominio/pagamento.ts";
+import type { AmbienteMp, MotivoDevolucao } from "../dominio/pagamento.ts";
 import { normalizarTelefone } from "../dominio/telefone.ts";
 import { lerUuid } from "../dominio/uuid.ts";
 import { hashToken, pareceCodigoLink } from "../seguranca/token.ts";
@@ -234,6 +234,11 @@ export interface OpcoesLinkMarcacao {
    * A PR B liga isto em `padrao()`.
    */
   readonly cobrancaDisponivel?: boolean;
+  /**
+   * Ambiente da configuração do Mercado Pago. Só a conta ligada desse ambiente cobra; conta de outro
+   * ambiente deixa o serviço pago recusado. Padrão: produção.
+   */
+  readonly ambienteDaCobranca?: AmbienteMp;
 }
 
 interface ErroPg {
@@ -429,6 +434,7 @@ export function criarLinkMarcacao({
   comEmpresa,
   cofre,
   cobrancaDisponivel = false,
+  ambienteDaCobranca = "producao",
 }: OpcoesLinkMarcacao): LinkMarcacao {
   /**
    * O cifrador da empresa, pelo cofre. Chame ANTES de `comEmpresa`. Empresa que não existe: `null`
@@ -501,7 +507,9 @@ export function criarLinkMarcacao({
       }
       let conexaoId: string | null = null;
       if (antes.cobrarOnline) {
-        conexaoId = cobrancaDisponivel ? await conexaoLigadaNaTransacao(tx, empresaId) : null;
+        conexaoId = cobrancaDisponivel
+          ? await conexaoLigadaNaTransacao(tx, empresaId, ambienteDaCobranca)
+          : null;
         if (conexaoId === null) {
           return "recusado";
         }
