@@ -61,9 +61,9 @@ Armadilhas já medidas neste repositório, com origem e data. Só entra o que fo
 
 - **Com `strict: true`, o modelo escreve os campos na ordem de `properties`.** Um campo opcional que vem antes de outro que o modelo escreve primeiro some, sem erro. Em ordem alfabética, `hora_fim` nunca chegou em `preparar_bloqueio` (0 de 16; 16 de 16 na ordem natural, Haiku 5.5 e Sonnet 5.5) e `validade_dias` sumiu em 8 de 8 no Haiku. Declare os campos na ordem em que uma pessoa os escreveria. As ferramentas da secretária de clientes (`src/secretaria/ferramentas.ts`) ainda ordenam tudo: hoje só `ver_horarios` tem opcional no meio (`profissional_id`). Origem: suíte real do dono, 22/12/2026.
 - **Teste com modelo falso não vê esse defeito:** o modelo falso manda os campos que o teste escreveu. Só a suíte real pega. Origem: idem.
-- **A chave da API está no ambiente como `ZAPAT_ANTHROPIC_API_KEY`:** rode `ANTHROPIC_API_KEY="$ZAPAT_ANTHROPIC_API_KEY" node --env-file=.env scripts/modo-dono-suite.ts`. Os 26 roteiros custam cerca de R$ 0,08 e levam perto de 2 min (eram 12, de R$ 0,09 a R$ 0,24, antes da correção dos campos obrigatórios). Origem: suíte real do dono, 22/12/2026.
+- **A chave da API está no ambiente como `ZAPAT_ANTHROPIC_API_KEY`:** rode `ANTHROPIC_API_KEY="$ZAPAT_ANTHROPIC_API_KEY" node --env-file=.env scripts/modo-dono-suite.ts`. Os 26 primeiros roteiros custam cerca de R$ 0,08 e levam perto de 2 min; os 8 da entrevista (27 a 34), de R$ 0,13 a R$ 0,34 (eram 12, de R$ 0,09 a R$ 0,24, antes da correção dos campos obrigatórios). Origem: suíte real do dono, 22/12/2026.
 
-- **Ferramentas estritas têm teto na API.** Com 22 estritas, a API recusa com "Too many strict tools"; com 20, com "compiled grammar is too large"; com 14, passa. As 8 de configuração do Modo Dono vão com `estrita: false` e o Zod confere (D61). Origem: PR C, medido pela coordenação em 22/12/2026.
+- **Ferramentas estritas têm teto na API.** Com 22 estritas, a API recusa com "Too many strict tools"; com 20, com "compiled grammar is too large"; com 14, passa. As de configuração do Modo Dono (11 desde a 2.1c-2) vão com `estrita: false` e o Zod confere (D61). Origem: PR C, medido pela coordenação em 22/12/2026.
 - **Campo opcional no meio de uma lista estrita some.** Em `preparar_bloqueio`, `profissional` era opcional e vinha antes de outro campo obrigatório: o modelo pulava e não voltava (0 de 7 certas no Haiku). Obrigatório no esquema, 11 de 11. O Zod continua aceitando sem ele (D88). Origem: correção 5 da PR C, medido com a API em 22/12/2026.
 - **Preço escrito igual a uma duração não vira preço.** Em "Cadastra sobrancelha, 30 min, 40 reais", o valor "30" (o da duração) é recusado pela ferramenta de serviço novo e nada é criado. Origem: suíte de dono, roteiro 18, 22/12/2026.
 
@@ -77,6 +77,14 @@ Armadilhas já medidas neste repositório, com origem e data. Só entra o que fo
 - **`ligarConexao` (ajudante) cria a conta sem chave.** Para o caminho feliz use `ligarComChave`; sem chave o link cai em `?pagamento=falhou`. Origem: idem.
 - **Fila com vencimento fixo antes do prazo gira sem parar se o prazo for menor que a folga.** A renovação vencia 30 dias antes; com validade de 6 h, 359 renovações em 4 s. Teste sempre o prazo menor que a folga. Origem: idem, revisão do Opus.
 - **Em rota que não existe, a checagem de origem roda antes do 404:** um POST de fora recebe 403. Origem: idem.
+- **Uma passada certa na suíte real não prova o roteiro.** O roteiro 32 passou nas primeiras rodadas e falhou em 3 de 8 quando repetido (a forma de pagamento se perdia). Roteiro novo: rode com `--repeticoes 8` antes de confiar. Origem: 2.1c-2 PR C, 23/12/2026.
+- **O modelo junta `ver_configuracao` com uma `preparar_` na mesma resposta e o resto do pedido some**, porque o turno acaba no resumo. Diga na linha do turno quais ferramentas chamar juntas. Origem: idem.
+- **O modelo às vezes repete a mesma `preparar_` na mesma resposta.** O laço faz uma vez só (`repetido`). Teste de fila precisa de pedidos diferentes entre si. Origem: idem.
+- **Preço por extenso corrigido em seguida sobe para o Sonnet** (`cliente_repetiu`): "corte cinquenta reais" e depois "corte 50 reais" parecem repetição. A conversa passa de R$ 0,02 para R$ 0,10 a R$ 0,25. Origem: idem.
+- **`forcarLigadaComoDono` não faz nada se a empresa não tem linha em `secretaria_config`:** o `UPDATE` muda 0 linhas, sem erro. Com a linha e sem o mínimo, o gatilho dá erro. Origem: idem.
+- **A espera de 3 s da fila vale para o "sim" e, na oferta de ligar, para o "não".** Em teste, passe `esperaDoResumoDaFilaMs: 0`. `envelhecerAcao` recua só a ação, não as mensagens. Origem: idem.
+- **Para duas mensagens do dono no mesmo turno em teste**, use um gancho em `pendentesDoDono` (EL66). Origem: idem.
+- **Variável `SECRETARIA_*` nova quebra `secretaria-modelo.test.ts`**, que compara a configuração inteira. Origem: idem (só a CI pegou).
 
 ## Ambiente de nuvem (sessões do Claude)
 

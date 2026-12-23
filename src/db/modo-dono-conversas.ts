@@ -533,7 +533,19 @@ export function criarModoDonoConversas({
     }
     const total = BigInt(l.micro);
     let alertaCruzado = false;
-    if (alertaMicrocentavos !== undefined && l.alertou && total >= alertaMicrocentavos) {
+    // O alerta conta só o que não é entrevista (a entrevista tem teto próprio, da empresa). O total
+    // gravado na conversa continua cheio.
+    let comum = total;
+    if (alertaMicrocentavos !== undefined && l.alertou) {
+      const { rows: daEntrevista } = await tx.query<{ total: string }>(
+        `SELECT coalesce(sum(custo_microcentavos), 0)::text AS total
+           FROM public.chamadas_dono
+          WHERE empresa_id = $1 AND conversa_dono_id = $2 AND entrevista`,
+        [vez.empresaId, vez.conversaDonoId],
+      );
+      comum = total - BigInt(daEntrevista[0]?.total ?? "0");
+    }
+    if (alertaMicrocentavos !== undefined && l.alertou && comum >= alertaMicrocentavos) {
       await tx.query(
         `UPDATE public.conversas_dono SET alerta_custo_em = clock_timestamp()
             WHERE empresa_id = $1 AND id = $2 AND alerta_custo_em IS NULL`,

@@ -4,8 +4,10 @@ import type { VezDono } from "../src/db/modo-dono-conversas.ts";
 import {
   type AmbienteFerramentasDono,
   DEFINICOES_FERRAMENTAS_DONO,
+  DEFINICOES_FERRAMENTAS_PREPARACAO,
   executarFerramentaDono,
   NOMES_FERRAMENTAS_DONO,
+  NOMES_FERRAMENTAS_PREPARACAO,
   NOMES_QUE_PREPARAM,
   PADRAO_DO_CODIGO,
   VezPerdidaNoTurnoDono,
@@ -143,8 +145,8 @@ async function agendar(hora: string, fim: string): Promise<string> {
 // R19: os nomes e as definições
 // ---------------------------------------------------------------------------------------------
 
-describe("DB-F1 as 22 ferramentas, com nomes fixos (R19)", () => {
-  it("os 22 nomes, na ordem", () => {
+describe("DB-F1 as 25 ferramentas, com nomes fixos (R19)", () => {
+  it("os 25 nomes, na ordem", () => {
     expect([...NOMES_FERRAMENTAS_DONO]).toEqual([
       "ver_agenda",
       "ver_horarios_livres",
@@ -168,15 +170,30 @@ describe("DB-F1 as 22 ferramentas, com nomes fixos (R19)", () => {
       "preparar_desconto",
       "preparar_informacao",
       "preparar_atendente",
+      "preparar_equipe",
+      "preparar_perguntas_orcamento",
+      "preparar_ligacao",
     ]);
     expect(DEFINICOES_FERRAMENTAS_DONO.map((d) => d.name)).toEqual([...NOMES_FERRAMENTAS_DONO]);
   });
 
-  it("as que preparam são as 15 'preparar_'", () => {
+  it("as que preparam são as 20 'preparar_' (as 18 do normal e as 2 da preparação)", () => {
+    const todas = new Set([...NOMES_FERRAMENTAS_DONO, ...NOMES_FERRAMENTAS_PREPARACAO]);
     expect([...NOMES_QUE_PREPARAM].sort()).toEqual(
-      NOMES_FERRAMENTAS_DONO.filter((n) => n.startsWith("preparar_")).sort(),
+      [...todas].filter((n) => n.startsWith("preparar_")).sort(),
     );
-    expect(NOMES_QUE_PREPARAM).toHaveLength(15);
+    expect(NOMES_QUE_PREPARAM).toHaveLength(20);
+  });
+
+  it("o conjunto de preparação: as 25, com preparar_servicos_iniciais e preparar_semana no lugar de servico_novo e horario", () => {
+    expect(NOMES_FERRAMENTAS_PREPARACAO).toHaveLength(25);
+    expect(NOMES_FERRAMENTAS_PREPARACAO).toContain("preparar_servicos_iniciais");
+    expect(NOMES_FERRAMENTAS_PREPARACAO).toContain("preparar_semana");
+    expect(NOMES_FERRAMENTAS_PREPARACAO).not.toContain("preparar_servico_novo");
+    expect(NOMES_FERRAMENTAS_PREPARACAO).not.toContain("preparar_horario");
+    expect(DEFINICOES_FERRAMENTAS_PREPARACAO.map((d) => d.name)).toEqual([
+      ...NOMES_FERRAMENTAS_PREPARACAO,
+    ]);
   });
 
   it("nenhuma ferramenta toca em financeiro, clientes ou telefones", () => {
@@ -252,6 +269,9 @@ describe("DB-F1 as 22 ferramentas, com nomes fixos (R19)", () => {
     ],
     preparar_informacao: ["modo", "trecho_atual", "texto_novo"],
     preparar_atendente: ["nome", "tom", "endereco", "dizer_quanto_custa"],
+    preparar_equipe: ["pessoas"],
+    preparar_perguntas_orcamento: ["servicos", "perguntas"],
+    preparar_ligacao: ["ligar"],
   };
   // Os itens aninhados (`itens` de preparar_preco e `intervalos` de preparar_horario) também seguem a ordem
   // declarada: `ordenar` não pode reordená-los em nenhum nível (anexo C da PR C).
@@ -267,7 +287,7 @@ describe("DB-F1 as 22 ferramentas, com nomes fixos (R19)", () => {
     return Object.keys((def.input_schema as unknown as { properties: object }).properties);
   };
 
-  it("cada uma das 22 ferramentas tem os campos na ordem declarada", () => {
+  it("cada uma das 25 ferramentas tem os campos na ordem declarada", () => {
     expect(Object.keys(ORDEM_DOS_CAMPOS).sort()).toEqual([...NOMES_FERRAMENTAS_DONO].sort());
     for (const nome of NOMES_FERRAMENTAS_DONO) {
       expect(camposDe(nome), nome).toEqual([...(ORDEM_DOS_CAMPOS[nome] ?? [])]);
@@ -423,10 +443,13 @@ const BASE_VALIDA: Record<string, Record<string, unknown>> = {
   preparar_desconto: { alvo: "geral" },
   preparar_informacao: { modo: "acrescentar" },
   preparar_atendente: {},
+  preparar_equipe: { pessoas: [{ faz_tudo: true, servicos: [] }] },
+  preparar_perguntas_orcamento: { servicos: ["S1"], perguntas: [] },
+  preparar_ligacao: { ligar: false },
 };
 
 describe("DB-F2 entrada estrita: campo que não está na definição é recusado antes de qualquer efeito", () => {
-  it("a base cobre as 22", () => {
+  it("a base cobre as 25", () => {
     expect(Object.keys(BASE_VALIDA).sort()).toEqual([...NOMES_FERRAMENTAS_DONO].sort());
   });
 
@@ -1193,7 +1216,7 @@ describe("DB-F9 ferramentas estritas e não estritas (rodada 2, 4.6)", () => {
     expect(estritas.length).toBeLessThanOrEqual(MAX_FERRAMENTAS_ESTRITAS);
   });
 
-  it("montarPedidoAnthropic com as 22: os 14 primeiros com strict true, as 8 novas com strict false, 22 nomes na ordem", () => {
+  it("montarPedidoAnthropic com as 25: os 14 primeiros com strict true, as 11 novas com strict false, 25 nomes na ordem", () => {
     const { corpo } = montarPedidoAnthropic({
       modelo: "claude-haiku-5-5",
       sistema: [{ texto: "parte fixa", cache: true }],
@@ -1205,7 +1228,7 @@ describe("DB-F9 ferramentas estritas e não estritas (rodada 2, 4.6)", () => {
     const tools = corpo.tools as unknown as Array<Record<string, unknown>>;
     expect(tools.map((t) => t.name)).toEqual([...NOMES_FERRAMENTAS_DONO]);
     expect(tools.slice(0, 14).map((t) => t.strict)).toEqual(Array(14).fill(true));
-    expect(tools.slice(14).map((t) => t.strict)).toEqual(Array(8).fill(false));
+    expect(tools.slice(14).map((t) => t.strict)).toEqual(Array(11).fill(false));
     for (const t of tools) {
       expect(Object.keys(t).sort(), String(t.name)).toEqual([
         "description",
@@ -1216,7 +1239,7 @@ describe("DB-F9 ferramentas estritas e não estritas (rodada 2, 4.6)", () => {
     }
   });
 
-  it("os estritos são os 14 primeiros nomes, na ordem; as 8 novas têm estrita === false", () => {
+  it("os estritos são os 14 primeiros nomes, na ordem; as 11 novas têm estrita === false", () => {
     const estritos = DEFINICOES_FERRAMENTAS_DONO.filter((d) => d.estrita !== false).map(
       (d) => d.name,
     );
@@ -1237,7 +1260,7 @@ describe("DB-F9 ferramentas estritas e não estritas (rodada 2, 4.6)", () => {
       "pedir_reforco",
     ]);
     const novas = NOMES_FERRAMENTAS_DONO.slice(14);
-    expect(novas).toHaveLength(8);
+    expect(novas).toHaveLength(11);
     for (const nome of novas) {
       expect(DEFINICOES_FERRAMENTAS_DONO.find((d) => d.name === nome)?.estrita, nome).toBe(false);
     }

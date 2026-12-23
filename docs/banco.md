@@ -785,7 +785,7 @@ Classe de trava `7305` ("conversa do dono"): `dono:<empresa>:<conta>:<canal>` (a
 
 ### O cérebro do dono (fatia 2.1b, PR B: `src/modo-dono/`)
 
-Sem migração: o cérebro só usa as tabelas e os módulos do PR A. Peças: `entrada.ts` (decide dono ou cliente pelo número, ANTES do modelo, via `perfilDoRemetente`; qualquer dúvida vai para a secretária de clientes, sem mudança, e o dono nunca passa pela dela), `laco-dono.ts` (o turno), `ferramentas-dono.ts` (as 22 ferramentas: as 14 de agenda e orçamento são estritas; as 8 de configuração são conferidas pelo Zod, sem `estrita`), `valor-do-dono.ts` (puro), `prompt-dono.ts`, `guardas-dono.ts`, `confirmacao-dono.ts` e `ambiente-dono.ts` (monta o laço do ambiente; sem `ANTHROPIC_API_KEY` devolve `null` e o adaptador real nunca é criado: o modelo vem de `modeloDoAmbiente` em `src/secretaria/canal.ts`, único arquivo que importa `modelo-anthropic.ts`, teste P15).
+Sem migração: o cérebro só usa as tabelas e os módulos do PR A. Peças: `entrada.ts` (decide dono ou cliente pelo número, ANTES do modelo, via `perfilDoRemetente`; qualquer dúvida vai para a secretária de clientes, sem mudança, e o dono nunca passa pela dela), `laco-dono.ts` (o turno), `ferramentas-dono.ts` (as 25 ferramentas: as 14 de agenda e orçamento são estritas; as 11 de configuração são conferidas pelo Zod, sem `estrita`; na preparação, `preparar_servicos_iniciais` e `preparar_semana` entram no lugar de `preparar_servico_novo` e `preparar_horario`), `valor-do-dono.ts` (puro), `prompt-dono.ts`, `guardas-dono.ts`, `confirmacao-dono.ts` e `ambiente-dono.ts` (monta o laço do ambiente; sem `ANTHROPIC_API_KEY` devolve `null` e o adaptador real nunca é criado: o modelo vem de `modeloDoAmbiente` em `src/secretaria/canal.ts`, único arquivo que importa `modelo-anthropic.ts`, teste P15).
 
 - **O "sim" é do sistema (R17).** No começo do turno, antes de qualquer chamada ao modelo, o laço olha a ação do banco (`acaoDaConversa`). Se as mensagens pendentes são as PRIMEIRAS do dono depois do resumo (`sucedeOResumo`), todas são um "sim" claro para o tipo da ação (`ehSimDoDono`: a lista fechada da R5 mais as palavras do tipo, como "aprova" ou "pode bloquear") e a ação não passou de 15 minutos, `executarAcao` roda e o dono recebe o texto do sistema: o modelo não é chamado. Qualquer outra resposta ("sim, mas às 15h", "não", pergunta, comando novo, mensagem do dono no meio) descarta a ação (vence, se já passou do prazo) e o modelo recebe, em bloco próprio e fora das marcas do dono, o aviso `[o resumo anterior foi descartado; nada foi gravado]`. Ação `executando` no começo do turno é `interrompida` (o processo caiu): o dono é avisado e o modelo não é chamado.
 - **O resumo é do sistema.** Quando uma `preparar_` dá certo, o turno termina e o dono recebe o resumo que o próprio `preparar*` gravou (mesma transação da ação); texto que o modelo tenha escrito junto não é entregue. O laço não grava o resumo outra vez.
@@ -955,7 +955,7 @@ Migração `db/migracoes/20270105000001_ligar_secretaria.sql`. Só acrescenta.
 
 ## Entrevista guiada (fatia 2.1c-2, PR B)
 
-Só o banco e as regras: a conversa que usa isto é a PR C. Migração `20270106000001_entrevista.sql` (só acrescenta; aplica também num banco que já tenha a `20270110000001`, medido sem dados).
+O banco e as regras (PR B); a conversa que usa isto está em "A conversa da entrevista (PR C)", abaixo. Migração `20270106000001_entrevista.sql` (só acrescenta; aplica também num banco que já tenha a `20270110000001`, medido sem dados).
 
 ### Tabela e colunas
 
@@ -978,9 +978,17 @@ Os modelos de ramo ficam em `src/dominio/ramos.ts`, no código, e `src/secretari
 ### Limites conhecidos
 
 - Um serviço desativado entre a leitura e a gravação ainda entra na lista do profissional. Inofensivo: só serviço ativo conta no mínimo e aparece para o cliente.
-- `mudar_equipe` cabe de 60 a 130 vínculos, conforme o tamanho dos nomes: o resumo mostrado ao dono (4.000 caracteres) estoura antes dos dados da ação (20.000). A PR C precisa de um texto próprio para a recusa.
+- `mudar_equipe` cabe de 60 a 130 vínculos, conforme o tamanho dos nomes: o resumo mostrado ao dono (4.000 caracteres) estoura antes dos dados da ação (20.000). A recusa tem texto próprio (PR C).
 - Se alguém liga a secretária enquanto um desfazer ainda grava, a mudança desfeita mostra a nota "Primeira ligação" no histórico sem dever. O e-mail sai com o preço certo.
-- `lerConfiguracao` ainda não traz perguntas nem vínculos (PR C).
+
+### A conversa da entrevista (PR C)
+
+Sem migração. Peças: `src/dominio/entrevista.ts` (textos, próximo passo, `linhaDaEntrevista`), `src/modo-dono/laco-dono.ts` (`seguirEntrevista`, oferta, "pular", teto), `src/web/rotas/secretaria-comecar.ts` (página "Começar"). Decisões: `decisoes.md`, seção 27, "PR C".
+
+- **Dois conjuntos de 25 ferramentas** e dois prompts, cada um com a sua versão. A conversa pode passar por ambos, por isso empresa com entrevista sempre pede à API que descarte o raciocínio antigo inválido.
+- **Custo:** `custoDaEntrevista` (por empresa, contra o teto próprio) e `custoNaConversa` (descontado do teto e do alerta comuns). `conversas_dono` guarda o total cheio.
+- **A linha da entrevista** entra por último na mensagem do turno, só com rótulos e textos fixos: nunca texto escrito pelo dono. Ela diz também em que ferramenta cada resposta é gravada; sem isso, o modelo real perdia a forma de pagamento em 3 de 8 conversas.
+- **Sem linha em `entrevista_config`**, o Modo Dono é o de antes, com três ferramentas a mais.
 
 ## Cobrança na reserva (fatia B1, PRs A e B)
 

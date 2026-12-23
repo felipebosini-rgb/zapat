@@ -48,6 +48,12 @@ interface LinhaServico {
   tipo_preco: string;
   ativo: boolean;
   desconto_maximo_pct: number | null;
+  perguntas_orcamento: string[];
+}
+interface LinhaProfissional {
+  id: string;
+  nome: string;
+  ativo: boolean;
 }
 interface LinhaEquipe {
   id: string;
@@ -71,6 +77,7 @@ interface LinhaSecretaria {
   tom: string;
   informar_precos: boolean;
   informacoes_negocio: string | null;
+  ligada: boolean;
 }
 interface LinhaEmpresa {
   id: string;
@@ -96,6 +103,7 @@ export interface LeituraDoBanco {
   readonly avisos: LinhaAviso[];
   readonly servicos: LinhaServico[];
   readonly equipes: LinhaEquipe[];
+  readonly profissionais: LinhaProfissional[];
   readonly horarios: LinhaHorario[];
   readonly regras: LinhaRegra[];
   readonly secretaria: LinhaSecretaria[];
@@ -152,7 +160,8 @@ export async function lerDoBanco(
     a,
     empresa,
     conta,
-    `SELECT id, nome, duracao_min, preco_centavos, tipo_preco, ativo, desconto_maximo_pct
+    `SELECT id, nome, duracao_min, preco_centavos, tipo_preco, ativo, desconto_maximo_pct,
+            perguntas_orcamento
        FROM public.servicos WHERE empresa_id = $1 ORDER BY id`,
     [empresa],
   );
@@ -162,6 +171,13 @@ export async function lerDoBanco(
     conta,
     `SELECT id, servico_id, profissional_id FROM public.profissionais_servicos
       WHERE empresa_id = $1 ORDER BY id`,
+    [empresa],
+  );
+  const profissionais = await lerComoConta<LinhaProfissional & Record<string, unknown>>(
+    a,
+    empresa,
+    conta,
+    "SELECT id, nome, ativo FROM public.profissionais WHERE empresa_id = $1 ORDER BY id",
     [empresa],
   );
   const horarios = await lerComoConta<LinhaHorario & Record<string, unknown>>(
@@ -184,7 +200,7 @@ export async function lerDoBanco(
     a,
     empresa,
     conta,
-    `SELECT empresa_id AS id, nome_atendente, tom, informar_precos, informacoes_negocio
+    `SELECT empresa_id AS id, nome_atendente, tom, informar_precos, informacoes_negocio, ligada
        FROM public.secretaria_config WHERE empresa_id = $1`,
     [empresa],
   );
@@ -218,6 +234,7 @@ export async function lerDoBanco(
     avisos,
     servicos,
     equipes,
+    profissionais,
     horarios,
     regras,
     secretaria,
@@ -242,13 +259,14 @@ const impressaoAgendamento = (l: LinhaAgendamento): string =>
 const impressaoOrcamento = (l: LinhaOrcamento): string =>
   `${l.estado}|${l.valor_centavos}|${l.aprovado_por}`;
 const impressaoServico = (l: LinhaServico): string =>
-  `${l.nome}|${l.duracao_min}|${l.preco_centavos}|${l.tipo_preco}|${l.ativo}|${l.desconto_maximo_pct}`;
+  `${l.nome}|${l.duracao_min}|${l.preco_centavos}|${l.tipo_preco}|${l.ativo}|${l.desconto_maximo_pct}|${l.perguntas_orcamento.join("\u001f")}`;
+const impressaoProfissional = (l: LinhaProfissional): string => `${l.nome}|${l.ativo}`;
 const impressaoEquipe = (l: LinhaEquipe): string => `${l.servico_id}|${l.profissional_id}`;
 const impressaoHorario = (l: LinhaHorario): string => `${l.dia_semana}|${l.inicio}|${l.fim}`;
 const impressaoRegra = (l: LinhaRegra): string =>
   `${l.desconto_maximo_pct}|${l.limite_dono_centavos}`;
 const impressaoSecretaria = (l: LinhaSecretaria): string =>
-  `${l.nome_atendente}|${l.tom}|${l.informar_precos}|${l.informacoes_negocio}`;
+  `${l.nome_atendente}|${l.tom}|${l.informar_precos}|${l.informacoes_negocio}|${l.ligada}`;
 const impressaoEmpresa = (l: LinhaEmpresa): string => String(l.endereco);
 const impressaoMudanca = (l: LinhaMudanca): string =>
   `${l.origem}|${l.tipo}|${l.dinheiro}|${l.conta_id}`;
@@ -269,6 +287,10 @@ export function diferencas(antes: LeituraDoBanco, depois: LeituraDoBanco): numbe
     ],
     [mapaDe(antes.servicos, impressaoServico), mapaDe(depois.servicos, impressaoServico)],
     [mapaDe(antes.equipes, impressaoEquipe), mapaDe(depois.equipes, impressaoEquipe)],
+    [
+      mapaDe(antes.profissionais, impressaoProfissional),
+      mapaDe(depois.profissionais, impressaoProfissional),
+    ],
     [mapaDe(antes.horarios, impressaoHorario), mapaDe(depois.horarios, impressaoHorario)],
     [mapaDe(antes.regras, impressaoRegra), mapaDe(depois.regras, impressaoRegra)],
     [mapaDe(antes.secretaria, impressaoSecretaria), mapaDe(depois.secretaria, impressaoSecretaria)],
@@ -332,6 +354,7 @@ export function bancoDepois(leitura: LeituraDoBanco, empresa: EmpresaId): BancoD
           tipoPreco: l.tipo_preco,
           ativo: l.ativo,
           descontoMaximoPct: l.desconto_maximo_pct,
+          perguntasDoOrcamento: [...l.perguntas_orcamento],
         },
       ]),
     ),
@@ -339,6 +362,7 @@ export function bancoDepois(leitura: LeituraDoBanco, empresa: EmpresaId): BancoD
       servicoId: l.servico_id,
       profissionalId: l.profissional_id,
     })),
+    profissionais: leitura.profissionais.map((l) => ({ id: l.id, nome: l.nome, ativo: l.ativo })),
     horarios: porDia(leitura.horarios),
     regras: leitura.regras[0]
       ? {
@@ -352,6 +376,7 @@ export function bancoDepois(leitura: LeituraDoBanco, empresa: EmpresaId): BancoD
           tom: leitura.secretaria[0].tom,
           informarPrecos: leitura.secretaria[0].informar_precos,
           informacoesNegocio: leitura.secretaria[0].informacoes_negocio,
+          ligada: leitura.secretaria[0].ligada,
         }
       : null,
     endereco: leitura.empresa[0]?.endereco ?? null,

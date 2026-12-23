@@ -39,7 +39,11 @@ const secretaria = criarSecretariaDoAmbiente({
   saida: { entregar: async () => {} },
   log: logSecretaria,
 });
-const modoDono = criarModoDonoDoAmbiente({ log: logSecretaria });
+// O link de "quero configurar" aponta para o painel (a mesma origem pública que os e-mails usam).
+const modoDono = criarModoDonoDoAmbiente({
+  log: logSecretaria,
+  linkDeComecar: `${config.painelUrlBase}/painel/secretaria/comecar`,
+});
 // As fotos de orçamento: a MESMA pasta que a secretária usa (`criarSecretariaDoAmbiente` lê o mesmo
 // `FOTOS_DIR`), para o dono ver no painel a foto que o cliente mandou. Em produção, sem `FOTOS_DIR`,
 // não há armazenamento (o Object Storage entra na 1.6): a foto é recusada e o painel responde 404.

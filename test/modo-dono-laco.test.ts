@@ -9,6 +9,7 @@ import {
   FECHO_DO_RESUMO,
   FILA_VAZIA,
   PROXIMO_PASSO_NA_FILA,
+  PROXIMO_PASSO_REPETIDO,
   type ResultadoDeFalha,
   TEXTO_ACAO_INTERROMPIDA,
   TEXTO_ACAO_VENCIDA,
@@ -17,6 +18,7 @@ import {
   TEXTO_GUARDA_DONO,
   TEXTO_HA_MAIS_PEDIDOS,
   TEXTO_LIMITE_DO_TURNO_DONO,
+  TEXTO_PEDIDO_JA_FEITO,
   TEXTO_PEDIDO_SEM_RESUMO,
   TEXTO_SIM_CEDO,
   TITULO_BLOQUEIO_PADRAO,
@@ -44,6 +46,7 @@ import {
   sp,
 } from "./ajudantes/agenda.ts";
 import { resultadosDoPedido } from "./ajudantes/laco.ts";
+import { forcarLigadaComoDono } from "./ajudantes/ligar.ts";
 import {
   cortadaPorTamanho,
   erroDoModelo,
@@ -56,6 +59,7 @@ import {
 } from "./ajudantes/modelo-falso.ts";
 import {
   auditoriaComCanal,
+  cenaDono,
   ctxDono,
   envelhecerAcao,
   lerComoConta,
@@ -668,7 +672,7 @@ describe("DB-L5 a forma do histórico do modelo (V4)", () => {
     expect(fala.slice(1, -1)).not.toMatch(/<\/mensagem_do_dono>.*<\/mensagem_do_dono>/su);
     expect(fala.match(/</gu)).toHaveLength(2);
     expect(ultimaDoPedido(w).sistema).toHaveLength(2);
-    expect(ultimaDoPedido(w).ferramentas).toHaveLength(22);
+    expect(ultimaDoPedido(w).ferramentas).toHaveLength(25);
   });
 
   it("dois avisos seguidos do turno anterior são fechados: nunca user depois de system", async () => {
@@ -1446,11 +1450,11 @@ describe("DB-L13 roteamento reaproveitado (M2) e prompt versionado", () => {
     expect(w.modelo.pedidos.map((p) => p.modelo)).toEqual([MODELO_HAIKU, MODELO_SONNET]);
   });
 
-  it("o pedido leva as 22 ferramentas, o prompt do dono e o esforço da configuração", async () => {
+  it("o pedido leva as 25 ferramentas, o prompt do dono e o esforço da configuração", async () => {
     const w = await montarLacoDono(a, [texto("Oi!")]);
     await w.enviar("oi");
     const p = ultimaDoPedido(w);
-    expect(p.ferramentas).toHaveLength(22);
+    expect(p.ferramentas).toHaveLength(25);
     expect(p.sistema[0]?.texto).toContain("Você está falando com o DONO do negócio");
     expect(p.sistema[1]?.texto).toContain("Ana");
     expect(p.maxTokens).toBe(w.config.maxTokens);
@@ -1684,6 +1688,13 @@ type Uso = (m: MundoLacoDono) => UsoDoRoteiro | Promise<UsoDoRoteiro>;
 const P55: Uso = (m) => usoPreco(m, "55");
 const P60: Uso = (m) => usoPreco(m, "60");
 const H: Uso = () => usoHorarioSabado();
+/** Um horário de outro dia: pedidos da fila diferentes entre si (um igual já é `repetido`). */
+const HDia =
+  (dia: string): Uso =>
+  () => ({
+    nome: "preparar_horario",
+    entrada: { dias: [dia], intervalos: [{ inicio: "09:00", fim: "14:00" }], toda_semana: true },
+  });
 const AT: Uso = () => ({ nome: "preparar_atendente", entrada: { tom: "formal" } });
 
 /** Um turno do modelo que pede estas ferramentas, na ordem. Os códigos saem do banco na hora. */
@@ -1949,10 +1960,15 @@ describe("D74 dois resumos seguidos (C-1b)", () => {
   });
 
   // L16
-  it("L16 [P55, H, AT, H, H]: a fila leva três pedidos; o quinto pedido fica de fora com 'um_pedido_por_vez'", async () => {
-    const w = await montarLacoDono(a, (m) => [turno(m, P55, H, AT, H, H), texto("Certo.")], {
-      esperaDoResumoDaFilaMs: 0,
-    });
+  it("L16 [P55, H, AT, H seg, H ter]: a fila leva três pedidos; o quinto pedido fica de fora com 'um_pedido_por_vez'", async () => {
+    // Correção 3: os horários da fila são de dias diferentes (um igual seria `repetido`, não `um_pedido_por_vez`).
+    const w = await montarLacoDono(
+      a,
+      (m) => [turno(m, P55, H, AT, HDia("segunda"), HDia("terca")), texto("Certo.")],
+      {
+        esperaDoResumoDaFilaMs: 0,
+      },
+    );
     expect(respostasDe(await w.enviar(MENSAGEM_DOIS_PEDIDOS))).toEqual([
       RESUMO_DO_CORTE_55,
       T_SEM,
@@ -2192,7 +2208,10 @@ describe("D74 rodada 5: R17 e R18 nos pedidos da fila", () => {
     const VER: Uso = () => ({ nome: "resumo_do_dia", entrada: {} });
     const w = await montarLacoDono(
       a,
-      (m) => [turno(m, ...Array.from({ length: 11 }, () => VER)), turno(m, P55, H, AT, H, H)],
+      (m) => [
+        turno(m, ...Array.from({ length: 11 }, () => VER)),
+        turno(m, P55, H, AT, HDia("segunda"), HDia("terca")),
+      ],
       { esperaDoResumoDaFilaMs: 0 },
     );
     expect(respostasDe(await w.enviar(MENSAGEM_DOIS_PEDIDOS))).toEqual([
@@ -2536,5 +2555,112 @@ describe("D90 aviso falso: a recusada que a aceita corrige não avisa", () => {
     expect(resposta).toHaveLength(2);
     expect(resposta[0]?.endsWith(FECHO_DO_RESUMO)).toBe(true);
     expect(resposta[1]).toBe(T_SEM);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// Correção 4 da PR C (revisão 3): pedido repetido da frente, histórico com um resultado por uso,
+// "ligada, mas parada" avisada na fila, e fila que termina só em nada_muda.
+// ---------------------------------------------------------------------------------------------
+
+describe("D74 correção 4 da PR C (revisão 3)", () => {
+  // O texto de informações da empresa de teste, por inteiro: acrescentar isso já está como o dono quer.
+  const INFO_IGUAL: Uso = () => ({
+    nome: "preparar_informacao",
+    entrada: { modo: "acrescentar", texto_novo: "Atendemos de segunda a sábado. Aceitamos Pix." },
+  });
+  const FORMAL: Uso = () => ({
+    nome: "preparar_atendente",
+    entrada: { nome: "Ana", tom: "formal" },
+  });
+  const LIGAR: Uso = () => ({ nome: "preparar_ligacao", entrada: { ligar: true } });
+  const OK_ATENDENTE = "Pronto, mudança gravada: Atendimento atualizado.";
+
+  it("C2 [P55, P55]: o igual ao da frente é repetido, não entra na fila: um resumo, sem 'há mais pedidos', e o sim grava e para", async () => {
+    const w = await montarLacoDono(a, (m) => [turno(m, P55, P55), texto("Certo.")], {
+      esperaDoResumoDaFilaMs: 0,
+    });
+    expect(respostasDe(await w.enviar("corte 55 e corte 55 de novo"))).toEqual([
+      RESUMO_DO_CORTE_55,
+    ]);
+    expect((await acaoAberta(w))?.fila).toEqual(FILA_VAZIA);
+    expect(respostasDe(await w.enviar("sim"))).toEqual([OK55]);
+    expect(await contar(a, w.c.empresa, "mudancas_config", "tipo = 'mudar_preco'")).toBe(1);
+  });
+
+  it("C4 e C5 cada uso da resposta tem o seu tool_result, na ordem, e o repetido não traz is_error", async () => {
+    const w = await montarLacoDono(a, (m) => [turno(m, P55, P55), texto("Certo.")], {
+      esperaDoResumoDaFilaMs: 0,
+    });
+    await w.enviar("corte 55 e corte 55 de novo");
+    await w.enviar("e agora?");
+    const blocos = blocosDoPedido(w.modelo.pedidos[1]);
+    const usos = blocos.filter((b) => b.type === "tool_use");
+    const resultados = blocos.filter((b) => b.type === "tool_result");
+    expect(usos).toHaveLength(2);
+    expect(resultados.map((r) => r.tool_use_id)).toEqual(usos.map((u) => u.id));
+    expect(resultados[0]).not.toHaveProperty("is_error");
+    expect(resultados[1]).toEqual({
+      type: "tool_result",
+      tool_use_id: usos[1]?.id,
+      content: JSON.stringify({ repetido: true, proximo_passo: PROXIMO_PASSO_REPETIDO }),
+    });
+    expect(resultados[1]).not.toHaveProperty("is_error");
+  });
+
+  it("P1 secretária ligada e parada: o pedido de ligar não vale e avisa 'pedido sem resumo', depois do sim do resumo anterior", async () => {
+    const c = await cenaDono(a);
+    const w = await montarLacoDono(a, (m) => [turno(m, FORMAL, LIGAR), texto("Certo.")], {
+      cena: c,
+      esperaDoResumoDaFilaMs: 0,
+    });
+    // Depois de montar o mundo (a linha de configuração já existe): ligada, e o único serviço desativado.
+    await forcarLigadaComoDono(a, c.empresa);
+    await comoDonoAtor(a.dono, c.empresa, a.ator, (cx) =>
+      cx.query("UPDATE public.servicos SET ativo = false WHERE empresa_id = $1", [c.empresa]),
+    );
+    expect(await contar(a, c.empresa, "secretaria_config", "ligada = true")).toBe(1);
+    expect(await contar(a, c.empresa, "servicos", "ativo = true")).toBe(0);
+    const resumo = respostasDe(await w.enviar("fala mais formal e liga a secretária"));
+    expect(resumo).toEqual([expect.any(String), T_MAIS]);
+    expect(respostasDe(await w.enviar("sim"))).toEqual([OK_ATENDENTE, T_SEM]);
+    expect(await acoesEm(w, "aberta")).toBe(0);
+  });
+
+  it("fila que termina só em nada_muda, fora da entrevista: depois do resultado sai 'O outro pedido já estava como você queria.'", async () => {
+    const w = await montarLacoDono(a, (m) => [turno(m, P55, INFO_IGUAL), texto("Certo.")], {
+      esperaDoResumoDaFilaMs: 0,
+    });
+    expect(respostasDe(await w.enviar("corte 55 e o texto que já está"))).toEqual([
+      RESUMO_DO_CORTE_55,
+      T_MAIS,
+    ]);
+    expect(respostasDe(await w.enviar("sim"))).toEqual([OK55, TEXTO_PEDIDO_JA_FEITO]);
+    expect(await acoesEm(w, "aberta")).toBe(0);
+  });
+});
+
+describe("D74 correção 4: a fila que tem recusa e depois nada_muda não diz 'já estava'", () => {
+  it("o pedido recusado da fila ganha o aviso de pedido sem resumo; o nada_muda depois dele não ganha 'já estava'", async () => {
+    const trechoQueNaoExiste: Uso = () => ({
+      nome: "preparar_informacao",
+      entrada: { modo: "trocar", trecho_atual: "trecho que não existe", texto_novo: "Outro." },
+    });
+    const infoIgual: Uso = () => ({
+      nome: "preparar_informacao",
+      entrada: { modo: "acrescentar", texto_novo: "Atendemos de segunda a sábado. Aceitamos Pix." },
+    });
+    const w = await montarLacoDono(
+      a,
+      (m) => [turno(m, P55, trechoQueNaoExiste, infoIgual), texto("Certo.")],
+      {
+        esperaDoResumoDaFilaMs: 0,
+      },
+    );
+    expect(respostasDe(await w.enviar("corte 55, o trecho e o texto de sempre"))).toEqual([
+      RESUMO_DO_CORTE_55,
+      T_MAIS,
+    ]);
+    expect(respostasDe(await w.enviar("sim"))).toEqual([OK55, T_SEM]);
   });
 });

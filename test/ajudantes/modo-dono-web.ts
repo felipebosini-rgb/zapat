@@ -1,6 +1,7 @@
 import { lerConfigSecretaria } from "../../src/config.ts";
 import { obterCofre } from "../../src/db/chaves.ts";
 import { criarComEmpresa } from "../../src/db/com-empresa.ts";
+import { criarEntrevistaConfig } from "../../src/db/entrevista.ts";
 import { criarPlataforma } from "../../src/db/plataforma.ts";
 import { criarPool } from "../../src/db/pool.ts";
 import { parseContaId } from "../../src/dominio/conta-id.ts";
@@ -31,6 +32,8 @@ export interface OpcoesAmbienteDonoWeb {
   readonly ligado?: boolean;
   /** Variáveis SECRETARIA_* da configuração (teto, alerta, câmbio...). */
   readonly env?: Record<string, string>;
+  /** Espera do "sim" de uma ação da fila (D75). Sem ela, vale a do laço (3 s). */
+  readonly esperaDoResumoDaFilaMs?: number;
 }
 
 export interface AmbienteDonoWeb extends AmbienteSecretariaWeb {
@@ -38,6 +41,10 @@ export interface AmbienteDonoWeb extends AmbienteSecretariaWeb {
   readonly laco: LacoDono | null;
   /** Linhas de log do laço do dono (só ids, códigos e números). */
   readonly logsDoDono: LinhaDeLog[];
+  /** Troca o roteiro do modelo da SECRETÁRIA DE CLIENTES (o do dono fica em `usar`). */
+  usarSecretaria(roteiro: readonly Passo[]): ModeloFalso;
+  /** A secretária de clientes (o canal), para mandar mensagem por canais que a web não expõe. */
+  readonly secretaria: SecretariaDoCanal;
 }
 
 export async function abrirAmbienteDonoWeb(
@@ -58,7 +65,7 @@ export async function abrirAmbienteDonoWeb(
   const config = lerConfigSecretaria(o.env ?? {});
 
   // Secretária de clientes: modelo falso parado (as telas do dono não a acionam).
-  const modeloDaSecretaria = criarModeloFalso([]);
+  const atualDaSecretaria = { modelo: criarModeloFalso([]) };
   const saidas: AmbienteSecretariaWeb["saidas"] = [];
   const logsDoLaco: LinhaDeLog[] = [];
   const registrar =
@@ -67,7 +74,7 @@ export async function abrirAmbienteDonoWeb(
       logsDoLaco.push({ nivel, campos: { ...campos }, msg });
     };
   const secretaria: SecretariaDoCanal = criarSecretaria({
-    modelo: { responder: (p) => modeloDaSecretaria.responder(p) },
+    modelo: { responder: (p) => atualDaSecretaria.modelo.responder(p) },
     saida: {
       entregar: async (conversaId, texto) => {
         saidas.push({ conversaId, texto });
@@ -100,6 +107,12 @@ export async function abrirAmbienteDonoWeb(
           conversas: modos.conversas,
           acoes: modos.acoes,
           configEmpresa: s.config,
+          // A configuração guiada: só age se há linha da entrevista (a página Começar a cria).
+          entrevista: criarEntrevistaConfig({ comEmpresa: db.comEmpresa }),
+          linkDeComecar: "/painel/secretaria/comecar",
+          ...(o.esperaDoResumoDaFilaMs === undefined
+            ? {}
+            : { esperaDoResumoDaFilaMs: o.esperaDoResumoDaFilaMs }),
           log: {
             info: registrarDono("info"),
             warn: registrarDono("warn"),
@@ -123,9 +136,14 @@ export async function abrirAmbienteDonoWeb(
     logsDoLaco,
     laco,
     logsDoDono,
+    secretaria,
     usar(roteiro: readonly Passo[]): ModeloFalso {
       atual.modelo = criarModeloFalso(roteiro);
       return atual.modelo;
+    },
+    usarSecretaria(roteiro: readonly Passo[]): ModeloFalso {
+      atualDaSecretaria.modelo = criarModeloFalso(roteiro);
+      return atualDaSecretaria.modelo;
     },
     modelo: () => atual.modelo,
   };
@@ -140,6 +158,7 @@ export async function limparAmbienteDonoWeb(w: AmbienteDonoWeb): Promise<void> {
   w.logsDoLaco.length = 0;
   w.logsDoDono.length = 0;
   w.usar([]);
+  w.usarSecretaria([]);
 }
 
 export async function fecharAmbienteDonoWeb(w: AmbienteDonoWeb): Promise<void> {

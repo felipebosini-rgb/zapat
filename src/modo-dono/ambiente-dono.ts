@@ -7,6 +7,7 @@
  */
 import { obterCofre } from "../db/chaves.ts";
 import { comEmpresa as comEmpresaPadrao } from "../db/com-empresa.ts";
+import { criarEntrevistaConfig, type EntrevistaConfig } from "../db/entrevista.ts";
 import { criarModoDonoAcoes, type ModoDonoAcoes } from "../db/modo-dono-acoes.ts";
 import { criarModoDonoConversas, type ModoDonoConversas } from "../db/modo-dono-conversas.ts";
 import { criarSecretariaConfig, type SecretariaConfig } from "../db/secretaria-config.ts";
@@ -26,6 +27,10 @@ export interface OpcoesModoDonoDoAmbiente {
   readonly conversas?: ModoDonoConversas;
   readonly acoes?: ModoDonoAcoes;
   readonly configEmpresa?: SecretariaConfig;
+  /** A configuração guiada; o padrão usa o pool da aplicação. */
+  readonly entrevista?: EntrevistaConfig;
+  /** O link do painel para começar a configuração (o padrão é o caminho relativo). */
+  readonly linkDeComecar?: string;
   /** Relógio do turno em milissegundos (testes injetam). */
   readonly relogio?: () => number;
 }
@@ -54,6 +59,8 @@ export function criarModoDonoDoAmbiente(opcoes: OpcoesModoDonoDoAmbiente = {}): 
       opcoes.acoes ??
       criarModoDonoAcoes({ comEmpresa: comEmpresaPadrao, cofre: cofre ?? obterCofre() }),
     configEmpresa: opcoes.configEmpresa ?? criarSecretariaConfig({ comEmpresa: comEmpresaPadrao }),
+    entrevista: opcoes.entrevista ?? criarEntrevistaConfig({ comEmpresa: comEmpresaPadrao }),
+    ...(opcoes.linkDeComecar === undefined ? {} : { linkDeComecar: opcoes.linkDeComecar }),
     log: opcoes.log ?? SEM_LOG,
     agora: opcoes.relogio ?? Date.now,
   });

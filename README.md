@@ -75,12 +75,12 @@ A secretária é um agente de IA que atende o cliente por texto, consulta servi�
 ANTHROPIC_API_KEY=sk-ant-...            # sem esta linha a secretária fica desligada
 # opcionais: SECRETARIA_MODELO_PADRAO, SECRETARIA_MODELO_REFORCO, SECRETARIA_ESFORCO_PADRAO,
 # SECRETARIA_ESFORCO_REFORCO, SECRETARIA_MAX_TOKENS, SECRETARIA_CAMBIO_CENTAVOS_POR_DOLAR,
-# SECRETARIA_TETO_CENTAVOS, SECRETARIA_ALERTA_CENTAVOS, SECRETARIA_ESTRATEGIA, SECRETARIA_SIMULADOR_POR_DIA
+# SECRETARIA_TETO_CENTAVOS, SECRETARIA_ALERTA_CENTAVOS, SECRETARIA_ESTRATEGIA, SECRETARIA_SIMULADOR_POR_DIA, SECRETARIA_ENTREVISTA_TETO_CENTAVOS
 ```
 
 - **Sem chave**: `criarSecretariaDoAmbiente` devolve `null` e o adaptador real nunca é montado, então nenhuma chamada à API é possível. É assim também nos testes (`vitest.config.ts` zera `ANTHROPIC_API_KEY`): `pnpm test` não usa rede e usa o modelo falso de `test/ajudantes/modelo-falso.ts`.
 - **Modelos**: começa no Haiku 5.5 e sobe uma vez para o Sonnet 5.5 por regras fixas do backend (duas recusas de ferramenta, ferramenta repetida, oito trocas sem resolver, cliente repetindo ou irritado, ou pedido de reforço). Estratégias: `haiku_com_subida` (padrão), `so_haiku` e `so_sonnet`.
-- **Custo**: teto de R$ 0,50 por conversa (`SECRETARIA_TETO_CENTAVOS`), alerta em R$ 0,40; ao atingir o teto a conversa vai para o dono. Os valores são inteiros (nano-dólar e microcentavo; veja [docs/banco.md](docs/banco.md)).
+- **Custo**: teto de R$ 0,50 por conversa (`SECRETARIA_TETO_CENTAVOS`), alerta em R$ 0,40; ao atingir o teto a conversa vai para o dono. A entrevista de configuração tem teto próprio, de R$ 3,00 por empresa (`SECRETARIA_ENTREVISTA_TETO_CENTAVOS`). Os valores são inteiros (nano-dólar e microcentavo; veja [docs/banco.md](docs/banco.md)).
 - **Fronteira**: só `src/secretaria/modelo-anthropic.ts` importa o SDK (versão exata `1.22.0`); o resto fala com a porta `ModeloConversa`.
 
 ## Estrutura

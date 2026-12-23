@@ -1,5 +1,7 @@
 /**
- * As 22 ferramentas do Modo Dono (14 do plano 8 e 8 de configuração, fatia 2.1c-1 PR C) e o executor.
+ * As 25 ferramentas do Modo Dono (14 do plano 8, 8 de configuração da PR C e 3 de configuração guiada)
+ * e o executor. Há dois conjuntos: o normal e o de preparação (a entrevista guiada, antes de o
+ * negócio ser liberado para clientes), que troca 2 ferramentas. Um conjunto não vê o outro.
  * O modelo só PEDE; quem grava é o sistema,
  * depois do "sim" do dono (R17, `laco-dono.ts`). Regras que este arquivo cumpre:
  *
@@ -87,6 +89,7 @@ const hora = (descricao: string) => ({
   description: descricao,
 });
 
+/** Os nomes do conjunto normal (25). */
 export const NOMES_FERRAMENTAS_DONO = [
   "ver_agenda",
   "ver_horarios_livres",
@@ -110,10 +113,30 @@ export const NOMES_FERRAMENTAS_DONO = [
   "preparar_desconto",
   "preparar_informacao",
   "preparar_atendente",
+  "preparar_equipe",
+  "preparar_perguntas_orcamento",
+  "preparar_ligacao",
 ] as const;
-export type NomeFerramentaDono = (typeof NOMES_FERRAMENTAS_DONO)[number];
 
-/** As que preparam uma ação (encerram o turno quando dão certo). */
+/** Os nomes do conjunto de preparação: o normal, com `preparar_servicos_iniciais` e `preparar_semana`. */
+export const NOMES_FERRAMENTAS_PREPARACAO = NOMES_FERRAMENTAS_DONO.map((nome) =>
+  nome === "preparar_servico_novo"
+    ? "preparar_servicos_iniciais"
+    : nome === "preparar_horario"
+      ? "preparar_semana"
+      : nome,
+) as readonly NomeTodasAsFerramentas[];
+
+/** Todas as ferramentas que existem, nos dois conjuntos (o `ESQUEMAS` cobre todas). */
+const NOMES_TODAS_AS_FERRAMENTAS = [
+  ...NOMES_FERRAMENTAS_DONO,
+  "preparar_servicos_iniciais",
+  "preparar_semana",
+] as const;
+type NomeTodasAsFerramentas = (typeof NOMES_TODAS_AS_FERRAMENTAS)[number];
+export type NomeFerramentaDono = NomeTodasAsFerramentas;
+
+/** As que preparam uma ação (encerram o turno quando dão certo), nos dois conjuntos. */
 export const NOMES_QUE_PREPARAM = [
   "preparar_bloqueio",
   "preparar_desbloqueio",
@@ -130,6 +153,11 @@ export const NOMES_QUE_PREPARAM = [
   "preparar_desconto",
   "preparar_informacao",
   "preparar_atendente",
+  "preparar_equipe",
+  "preparar_perguntas_orcamento",
+  "preparar_ligacao",
+  "preparar_servicos_iniciais",
+  "preparar_semana",
 ] as const satisfies readonly NomeFerramentaDono[];
 
 const DEFINICOES_BRUTAS: readonly DefinicaoFerramenta[] = [
@@ -482,15 +510,176 @@ const DEFINICOES_BRUTAS: readonly DefinicaoFerramenta[] = [
       [],
     ),
   },
+  {
+    name: "preparar_equipe",
+    estrita: false,
+    description:
+      "Prepara dizer quem atende os clientes e quais serviços cada pessoa faz (ainda NÃO grava). Para pessoa nova, mande o nome; para quem já está na equipe, mande o código P (de ver_configuracao, assunto servicos). A lista de serviços é a lista COMPLETA da pessoa, não só o que muda. Se o dono disser que faz tudo, mande faz_tudo true e servicos vazia. Se ele não disse o nome da pessoa ou o que ela faz, não chame: pergunte. Desativar ou reativar alguém fica só no painel.",
+    input_schema: esquema(
+      {
+        pessoas: {
+          type: "array",
+          minItems: 1,
+          maxItems: 10,
+          items: esquema(
+            {
+              profissional: codigo("Só para quem já está na equipe."),
+              nome: {
+                type: "string",
+                description: "Só para pessoa nova: o nome, como o dono escreveu.",
+              },
+              faz_tudo: {
+                type: "boolean",
+                description: "true só se o dono disse que a pessoa faz todos os serviços.",
+              },
+              servicos: {
+                type: "array",
+                items: codigo("Código S do serviço (de ver_configuracao, assunto servicos)."),
+                description: "Todos os serviços que a pessoa faz. Vazia quando faz_tudo for true.",
+              },
+            },
+            ["faz_tudo", "servicos"],
+          ),
+        },
+      },
+      ["pessoas"],
+    ),
+  },
+  {
+    name: "preparar_perguntas_orcamento",
+    estrita: false,
+    description:
+      "Prepara as perguntas que a secretária faz ao cliente antes de pedir um orçamento ao dono (ainda NÃO grava). A lista entra no lugar da atual: mande todas. Lista vazia tira as perguntas. Pergunta com preço ou porcentagem não entra.",
+    input_schema: esquema(
+      {
+        servicos: {
+          type: "array",
+          minItems: 1,
+          maxItems: 10,
+          items: codigo("Código S do serviço."),
+          description: "Os serviços que levam estas perguntas.",
+        },
+        perguntas: {
+          type: "array",
+          minItems: 0,
+          maxItems: 5,
+          items: { type: "string" },
+          description: "As perguntas, como o dono escreveu.",
+        },
+      },
+      ["servicos", "perguntas"],
+    ),
+  },
+  {
+    name: "preparar_ligacao",
+    estrita: false,
+    description:
+      "Prepara ligar ou desligar o atendimento da secretária aos clientes (ainda NÃO grava). Use só quando o dono pedir para ligar, começar a atender, desligar ou parar de atender.",
+    input_schema: esquema(
+      { ligar: { type: "boolean", description: "true liga, false desliga." } },
+      ["ligar"],
+    ),
+  },
 ];
 
+/** Só no conjunto de preparação: cadastra de 1 a 10 serviços de uma vez (no lugar de `preparar_servico_novo`). */
+const DEFINICAO_SERVICOS_INICIAIS: DefinicaoFerramenta = {
+  name: "preparar_servicos_iniciais",
+  estrita: false,
+  description:
+    "Prepara cadastrar de 1 a 10 serviços de uma vez (ainda NÃO grava). Mande todos os serviços que o dono disse numa chamada só. O preço é o número que o dono escreveu, nesta mensagem ou nas anteriores desta configuração; se faltar o preço de um serviço que não é sob orçamento, ou se ele escreveu por extenso, não chame: pergunte só os preços que faltam, em números. Se ele não disse o tempo, mande um tempo comum para esse serviço: o resumo mostra como sugestão.",
+  input_schema: esquema(
+    {
+      servicos: {
+        type: "array",
+        minItems: 1,
+        maxItems: 10,
+        items: esquema(
+          {
+            nome: { type: "string", description: "Nome do serviço, até 120 letras." },
+            duracao_min: { type: "integer", description: "Duração em minutos, de 5 a 720." },
+            tipo: {
+              type: "string",
+              enum: ["fixo", "a_partir_de", "sob_orcamento"],
+              description:
+                "fixo quando o dono só diz o preço. a_partir_de ou sob_orcamento só quando ele pedir essa forma.",
+            },
+            valor_escrito_pelo_dono: {
+              type: "string",
+              description:
+                "O preço, copiado exatamente como o dono escreveu (por exemplo 55 ou 55,50). Não mande quando o tipo for sob_orcamento.",
+            },
+          },
+          ["nome", "duracao_min", "tipo"],
+        ),
+        description: "Os serviços, cada um com o seu nome, tempo, forma e preço.",
+      },
+      profissionais: {
+        type: "array",
+        items: codigo("Código P do profissional (de ver_configuracao, assunto servicos)."),
+        description: "Quem faz todos esses serviços (códigos P). Mande vazia se o dono não disse.",
+      },
+    },
+    ["servicos", "profissionais"],
+  ),
+};
+
+/** Só no conjunto de preparação: o horário da semana inteira (no lugar de `preparar_horario`). */
+const DEFINICAO_SEMANA: DefinicaoFerramenta = {
+  name: "preparar_semana",
+  estrita: false,
+  description:
+    "Prepara o horário de funcionamento da semana (ainda NÃO grava). Junte num grupo os dias com o mesmo horário; mande todos os dias que o dono disse numa chamada só. Dia que ele não disse fica como está: não mande. Dia fechado: intervalos vazia.",
+  input_schema: esquema(
+    {
+      grupos: {
+        type: "array",
+        minItems: 1,
+        maxItems: 7,
+        items: esquema(
+          {
+            dias: {
+              type: "array",
+              items: {
+                type: "string",
+                enum: ["domingo", "segunda", "terca", "quarta", "quinta", "sexta", "sabado"],
+              },
+              description: "Os dias da semana que passam a ter este horário.",
+            },
+            intervalos: {
+              type: "array",
+              items: esquema({ inicio: hora("HH:MM"), fim: hora("HH:MM") }, ["inicio", "fim"]),
+              description: "De 0 a 2 intervalos. Lista vazia = fechado.",
+            },
+          },
+          ["dias", "intervalos"],
+        ),
+        description: "Grupos de dias com o mesmo horário.",
+      },
+    },
+    ["grupos"],
+  ),
+};
+
 /**
- * As 22, em ordem fixa e com as chaves ordenadas. As 8 de configuração têm `estrita: false`: a API
- * aceita no máximo `MAX_FERRAMENTAS_ESTRITAS` ferramentas estritas por pedido (D61); o Zod confere as 22.
+ * As 25 do conjunto normal, em ordem fixa e com as chaves ordenadas. As de configuração têm
+ * `estrita: false`: a API aceita no máximo `MAX_FERRAMENTAS_ESTRITAS` ferramentas estritas por pedido
+ * (D61); o Zod confere todas.
  */
 export const DEFINICOES_FERRAMENTAS_DONO: readonly DefinicaoFerramenta[] = DEFINICOES_BRUTAS.map(
   (d) => ordenar(d),
 );
+
+/**
+ * As 25 do conjunto de preparação: as do normal, com `preparar_servicos_iniciais` na posição de
+ * `preparar_servico_novo` e `preparar_semana` na de `preparar_horario`.
+ */
+export const DEFINICOES_FERRAMENTAS_PREPARACAO: readonly DefinicaoFerramenta[] =
+  DEFINICOES_BRUTAS.map((d) => {
+    if (d.name === "preparar_servico_novo") return ordenar(DEFINICAO_SERVICOS_INICIAIS);
+    if (d.name === "preparar_horario") return ordenar(DEFINICAO_SEMANA);
+    return ordenar(d);
+  });
 
 // ---------------------------------------------------------------------------------------------
 // Entradas (Zod, estrito)
@@ -608,10 +797,59 @@ const ESQUEMAS = {
     endereco: z.string().optional(),
     dizer_quanto_custa: z.boolean().optional(),
   }),
+  // Configuração guiada (PR C, etapa 1). As perguntas não têm limite aqui: 6 vai a `texto_invalido`
+  // (a mesma regra de `lerPerguntas`), e o esquema enviado ao modelo já diz o máximo de 5.
+  preparar_equipe: z.strictObject({
+    pessoas: z
+      .array(
+        z.strictObject({
+          profissional: zCodigo.optional(),
+          nome: z.string().optional(),
+          faz_tudo: z.boolean(),
+          servicos: z.array(zCodigo),
+        }),
+      )
+      .min(1)
+      .max(10),
+  }),
+  preparar_perguntas_orcamento: z.strictObject({
+    servicos: z.array(zCodigo).min(1).max(10),
+    perguntas: z.array(z.string()),
+  }),
+  preparar_ligacao: z.strictObject({ ligar: z.boolean() }),
+  preparar_servicos_iniciais: z.strictObject({
+    servicos: z
+      .array(
+        z.strictObject({
+          nome: z.string(),
+          duracao_min: z.number().int(),
+          tipo: z.enum(["fixo", "a_partir_de", "sob_orcamento"]),
+          valor_escrito_pelo_dono: z.string().optional(),
+        }),
+      )
+      .min(1)
+      .max(10),
+    profissionais: z.array(zCodigo).max(20),
+  }),
+  preparar_semana: z.strictObject({
+    grupos: z
+      .array(
+        z.strictObject({
+          dias: z.array(z.enum(DIAS_DA_SEMANA_NOMES)).min(1).max(7),
+          intervalos: z.array(z.strictObject({ inicio: zHora, fim: zHora })).max(2),
+        }),
+      )
+      .min(1)
+      .max(7),
+  }),
 } as const satisfies Record<NomeFerramentaDono, z.ZodType>;
 
 const ehNomeDeFerramentaDono = (nome: string): nome is NomeFerramentaDono =>
-  (NOMES_FERRAMENTAS_DONO as readonly string[]).includes(nome);
+  (NOMES_TODAS_AS_FERRAMENTAS as readonly string[]).includes(nome);
+
+/** Os nomes que o conjunto do momento aceita (o normal, ou o de preparação). */
+const conjuntoDoMomento = (preparacao: boolean): readonly string[] =>
+  preparacao ? NOMES_FERRAMENTAS_PREPARACAO : NOMES_FERRAMENTAS_DONO;
 
 const ehNomeQuePrepara = (nome: NomeFerramentaDono): boolean =>
   (NOMES_QUE_PREPARAM as readonly string[]).includes(nome);
@@ -649,6 +887,13 @@ export interface AmbienteFerramentasDono {
   readonly acoes: ModoDonoAcoes;
   /** As mensagens do dono deste turno (as pendentes): só o backend as conhece (R18). */
   readonly mensagensDoDono: readonly string[];
+  /** Conjunto de preparação (ausente = normal). Ferramenta do outro conjunto dá `ferramenta_desconhecida`. */
+  readonly preparacao?: boolean;
+  /**
+   * As mensagens que valem para o preço de `preparar_servicos_iniciais` (a janela; ausente = as do
+   * turno, `mensagensDoDono`).
+   */
+  readonly mensagensDaJanela?: readonly string[];
   readonly log: LogFerramentasDono;
   /** Sobe a conversa para o modelo de reforço (M2), se a estratégia e o estado deixam. */
   readonly pedirReforco: () => Promise<"subiu" | "ja_em_reforco" | "nao_disponivel">;
@@ -780,13 +1025,24 @@ function recusaDoErro(
   return recusa("erro_interno");
 }
 
+/**
+ * A recusa é `nada_muda` (o que o dono pediu já está como ele quer). Lê o código do resultado, nunca a
+ * frase. Uma recusa que não é `nada_muda` continua sendo recusa.
+ */
+export function ehRecusaNadaMuda(resultado: ResultadoFerramentaDono): boolean {
+  if (!resultado.erro) {
+    return false;
+  }
+  return (JSON.parse(resultado.conteudo) as { erro?: unknown }).erro === "nada_muda";
+}
+
 /** Executa uma chamada de ferramenta. Nunca lança, exceto `VezPerdidaNoTurnoDono`. */
 export async function executarFerramentaDono(
   amb: AmbienteFerramentasDono,
   nome: string,
   entradaBruta: unknown,
 ): Promise<ResultadoFerramentaDono> {
-  if (!ehNomeDeFerramentaDono(nome)) {
+  if (!ehNomeDeFerramentaDono(nome) || !conjuntoDoMomento(amb.preparacao === true).includes(nome)) {
     return recusa("ferramenta_desconhecida");
   }
   const lida = ESQUEMAS[nome].safeParse(entradaBruta);
@@ -883,6 +1139,11 @@ async function executar(
     case "preparar_desconto":
     case "preparar_informacao":
     case "preparar_atendente":
+    case "preparar_equipe":
+    case "preparar_perguntas_orcamento":
+    case "preparar_ligacao":
+    case "preparar_servicos_iniciais":
+    case "preparar_semana":
       return deConfig(await executarFerramentaDeConfig(amb, nome, e));
 
     case "ver_agenda": {

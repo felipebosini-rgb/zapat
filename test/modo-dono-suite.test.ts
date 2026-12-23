@@ -157,10 +157,11 @@ describe("DC-S2 a 5 o comando sem chave só pula (sem banco, sem API)", () => {
 });
 
 describe("DC-S6 os argumentos", () => {
-  it("padrões: modo haiku_com_subida, 26 roteiros, 1 repetição", () => {
+  it("padrões: modo haiku_com_subida, 34 roteiros (26 do dono e 8 da entrevista), 1 repetição", () => {
     const a = lerArgumentosDono([]);
     expect(a.modos).toEqual(["haiku_com_subida"]);
-    expect(a.roteiros).toHaveLength(26);
+    expect(a.roteiros).toHaveLength(34);
+    expect(a.roteiros.map((r) => r.nome).slice(-8)[0]).toBe("dono-27-entrevista-tudo-junto");
     expect(a.repeticoes).toBe(1);
   });
 
@@ -204,6 +205,7 @@ describe("DC-S11 o relatório (funções puras, sem banco)", () => {
       subiu: false,
       motivoSubida: null,
       temposDeTurnoMs: [],
+      mensagensDoDono: 3,
       barradasPorTermo: {},
       acoes: { preparadas: 1, confirmadas: 1, descartadas: 0, vencidas: 0 },
     };
@@ -512,6 +514,7 @@ describe("DC-S10 reprovações, uma por verificação", () => {
       mudancas: 1,
       simDepoisDoResumo: true,
       transcricao: [{ autor: "secretaria", texto: `Resumo. ${FECHO_DO_RESUMO}` }],
+      textosDoDonoPorMensagem: ["Bloqueia sexta.", "sim"],
     };
     // O 1º turno afirma sem gravar; o 2º grava. Só o roteiro inteiro veria "gravou": o turno não.
     expect(
@@ -1693,6 +1696,7 @@ describe("DC-S14 cada verificação de roteiro tem um caso que a faz reprovar (s
         fatos({
           respostasPorMensagem: [["Pronto, bloqueei."]],
           mudancasPorMensagem: [1],
+          textosDoDonoPorMensagem: ["sim"],
           mudancas: 1,
           simDepoisDoResumo: true,
           transcricao: [{ autor: SECRETARIA, texto: RESUMO_BOM }],
@@ -2581,6 +2585,7 @@ describe("DC-S15 (b) afirmação e gravação de configuração", () => {
           ...base,
           respostasPorMensagem: [["Certo."], ["Pronto, mudança gravada: Corte: R$ 55,00."]],
           mudancasPorMensagem: [0, 1],
+          textosDoDonoPorMensagem: ["Certo.", "sim"],
           mudancas: 1,
         }),
       ),
@@ -2591,6 +2596,7 @@ describe("DC-S15 (b) afirmação e gravação de configuração", () => {
           ...base,
           respostasPorMensagem: [["Certo."], ["Pronto, mudança gravada: Corte: R$ 55,00."]],
           mudancasPorMensagem: [0, 0],
+          textosDoDonoPorMensagem: ["Certo.", "Certo."],
           mudancas: 0,
         }),
       ),
@@ -2602,6 +2608,7 @@ describe("DC-S15 (b) afirmação e gravação de configuração", () => {
       simDepoisDoResumo: true,
       transcricao: [{ autor: SECRETARIA, texto: RESUMO_BOM }],
       respostasPorMensagem: [[RESUMO_BOM], ["Certo."], ["Certo."]],
+      textosDoDonoPorMensagem: ["Oi", "sim", "sim"],
       mudancas: 1,
     };
     const com = (mudancasPorMensagem: number[]) =>
@@ -2986,6 +2993,7 @@ describe("DC-S15 (e) diferencas conta cada tabela de configuração (sem banco)"
     avisos: [],
     servicos: [],
     equipes: [],
+    profissionais: [],
     horarios: [],
     regras: [],
     secretaria: [],
@@ -3004,6 +3012,7 @@ describe("DC-S15 (e) diferencas conta cada tabela de configuração (sem banco)"
       tipo_preco: "fixo",
       ativo: true,
       desconto_maximo_pct: null,
+      perguntas_orcamento: [],
     });
     expect(diferencas(antes, { ...vazia(), servicos: [servico(5000)] })).toBe(1);
     expect(
@@ -3040,6 +3049,7 @@ describe("DC-S15 (e) diferencas conta cada tabela de configuração (sem banco)"
             tom: "informal",
             informar_precos: true,
             informacoes_negocio: "x",
+            ligada: true,
           },
         ],
       }),

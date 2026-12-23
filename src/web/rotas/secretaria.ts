@@ -194,7 +194,7 @@ ${botao("Salvar")}`,
 <p class="ax-nota">Este é o texto fixo que o cliente recebe no tom escolhido. Ele não pode ser editado.</p>
 <p class="ax-intro">“${MENSAGEM_CHAMAR_DONO[e.tomSalvo]}”</p>
 </div>
-<p class="pn-links"><a href="/painel/secretaria/testar">Testar a secretária</a><a href="/painel/secretaria/dono">Falar como dono</a><a href="/painel/secretaria/avisos">Avisos</a><a href="/painel/secretaria/historico">Histórico de mudanças</a>${ehAdministradorAtuando(sessao) ? html`<a href="/painel/secretaria/custos">Custos</a>` : ""}</p>`,
+<p class="pn-links"><a href="/painel/secretaria/comecar">Começar</a><a href="/painel/secretaria/testar">Testar a secretária</a><a href="/painel/secretaria/dono">Falar como dono</a><a href="/painel/secretaria/avisos">Avisos</a><a href="/painel/secretaria/historico">Histórico de mudanças</a>${ehAdministradorAtuando(sessao) ? html`<a href="/painel/secretaria/custos">Custos</a>` : ""}</p>`,
     });
   }
 
@@ -325,7 +325,7 @@ ${formulario({ acao: `/painel/secretaria/avisos/${a.id}/resolver`, csrf, filhos:
 </section>`
     : ""
 }
-<p class="pn-links"><a href="/painel/secretaria">Configurar a secretária</a><a href="/painel/secretaria/testar">Testar a secretária</a></p>`,
+<p class="pn-links"><a href="/painel/secretaria/comecar">Começar</a><a href="/painel/secretaria">Configurar a secretária</a><a href="/painel/secretaria/testar">Testar a secretária</a></p>`,
       });
     },
   );
@@ -416,7 +416,7 @@ ${conversas.map(
 </tbody></table>`
 }
 </section>
-<p class="pn-links"><a href="/painel/secretaria">Configurar a secretária</a><a href="/painel/secretaria/testar">Testar a secretária</a></p>`,
+<p class="pn-links"><a href="/painel/secretaria/comecar">Começar</a><a href="/painel/secretaria">Configurar a secretária</a><a href="/painel/secretaria/testar">Testar a secretária</a></p>`,
     });
   });
 }

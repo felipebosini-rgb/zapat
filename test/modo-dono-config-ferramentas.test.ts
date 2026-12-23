@@ -314,6 +314,7 @@ const precoCorte: ServicoDaConfiguracao = {
   tipoPreco: "fixo",
   ativo: true,
   descontoMaximoPct: null,
+  perguntasDoOrcamento: [],
 };
 
 describe("4.3 textoTemValor", () => {
@@ -3017,6 +3018,78 @@ describe("4.6 ferramentas com banco", () => {
       expect(
         (await rodar("preparar_informacao", { modo: "tirar", trecho_atual: "a" }, ["x"])).json.erro,
       ).toBe("trecho_repetido");
+    });
+
+    it("correção 2: acrescentar um texto que já está por inteiro (sem maiúscula, acento ou pontuação final) é nada_muda; trecho parecido prepara", async () => {
+      const parecido = await rodar(
+        "preparar_informacao",
+        { modo: "acrescentar", texto_novo: "Estacionamento" },
+        ["Estacionamento"],
+      );
+      expect(parecido.json.preparado).toBe(true);
+
+      // O texto inteiro, com outra caixa e sem o ponto final.
+      const inteiro = await rodar(
+        "preparar_informacao",
+        { modo: "acrescentar", texto_novo: "aceitamos pix. estacionamento na porta" },
+        ["aceitamos pix. estacionamento na porta"],
+      );
+      expect(inteiro.json.erro).toBe("nada_muda");
+      expect(String(inteiro.json.orientacao)).toContain(
+        "Isso já está no texto de informações. Nada muda.",
+      );
+
+      // Uma linha do texto, por inteiro.
+      await ajustar(
+        "UPDATE public.secretaria_config SET informacoes_negocio = $2 WHERE empresa_id = $1",
+        [c.empresa, "Aceitamos Pix.\nEstacionamento na porta."],
+      );
+      const linha = await rodar(
+        "preparar_informacao",
+        { modo: "acrescentar", texto_novo: "Estacionamento na porta!" },
+        ["Estacionamento na porta!"],
+      );
+      expect(linha.json.erro).toBe("nada_muda");
+    });
+
+    it("correção 4 (E2): o texto novo igual ao texto inteiro, com mais de uma linha, é nada_muda (não só uma linha)", async () => {
+      await ajustar(
+        "UPDATE public.secretaria_config SET informacoes_negocio = $2 WHERE empresa_id = $1",
+        [c.empresa, "Aceitamos Pix.\nEstacionamento na porta."],
+      );
+      const inteiro = await rodar(
+        "preparar_informacao",
+        { modo: "acrescentar", texto_novo: "Aceitamos Pix. Estacionamento na porta." },
+        ["Aceitamos Pix. Estacionamento na porta."],
+      );
+      expect(inteiro.json.erro).toBe("nada_muda");
+    });
+
+    it("correção 4 (E4): acento não separa o texto novo do que já está (cartão e cartao são o mesmo)", async () => {
+      await ajustar(
+        "UPDATE public.secretaria_config SET informacoes_negocio = $2 WHERE empresa_id = $1",
+        [c.empresa, "Aceitamos cartão.\nEstacionamento na porta."],
+      );
+      const semAcento = await rodar(
+        "preparar_informacao",
+        { modo: "acrescentar", texto_novo: "aceitamos cartao" },
+        ["aceitamos cartao"],
+      );
+      expect(semAcento.json.erro).toBe("nada_muda");
+    });
+
+    it("correção 4 (E7): trocar um trecho pelo texto que já existe em outra linha prepara a troca; não é nada_muda", async () => {
+      await ajustar(
+        "UPDATE public.secretaria_config SET informacoes_negocio = $2 WHERE empresa_id = $1",
+        [c.empresa, "Aceitamos Pix.\nAceitamos cartão."],
+      );
+      const troca = await rodar(
+        "preparar_informacao",
+        { modo: "trocar", trecho_atual: "Aceitamos cartão.", texto_novo: "Aceitamos Pix." },
+        ["Aceitamos Pix."],
+      );
+      expect(troca.json.preparado).toBe(true);
+      expect(troca.json.erro).toBeUndefined();
     });
 
     it("M1 e M2 pela ferramenta: trocar Corte 50,00 por Corte 55,00 é texto_com_valor, com o texto novo; nenhuma ação", async () => {

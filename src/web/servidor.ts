@@ -41,6 +41,7 @@ import { registrarPagamento } from "./rotas/pagamento.ts";
 import { registrarPainel } from "./rotas/painel.ts";
 import { registrarProfissionais } from "./rotas/profissionais.ts";
 import { registrarSecretaria } from "./rotas/secretaria.ts";
+import { registrarSecretariaComecar } from "./rotas/secretaria-comecar.ts";
 import { registrarSecretariaDono } from "./rotas/secretaria-dono.ts";
 import { registrarSecretariaHistorico } from "./rotas/secretaria-historico.ts";
 import { registrarSecretariaLigar } from "./rotas/secretaria-ligar.ts";
@@ -355,6 +356,7 @@ export async function criarServidor(opcoes: OpcoesServidor): Promise<FastifyInst
   registrarSecretariaDono(app);
   registrarSecretariaHistorico(app);
   registrarSecretariaLigar(app);
+  registrarSecretariaComecar(app);
   // Orçamentos do painel (fatia 2.1a). O módulo nasce na primeira requisição: o cofre só existe com
   // o banco e a chave mestra, que um servidor de teste sem banco não tem.
   let orcamentosPainel: OrcamentosPainel | undefined = opcoes.orcamentosPainel;

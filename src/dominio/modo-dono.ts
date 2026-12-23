@@ -232,6 +232,9 @@ export const FILA_MAX_CARACTERES = 9000;
 /** Um "sim" que chega antes disto, depois da criação de uma ação da fila, não vale (D75). */
 export const ESPERA_DO_RESUMO_DA_FILA_MS = 3000;
 
+/** Quantas mensagens do dono a janela do preço de `preparar_servicos_iniciais` pode levar (1 a 10). */
+export const JANELA_DO_PRECO_MAX = 10;
+
 /** Um pedido guardado na fila: a ferramenta e a entrada, como o modelo mandou. */
 export interface PedidoNaFila {
   readonly nome: string;
@@ -245,6 +248,11 @@ export interface FilaDaAcao {
   readonly seqsDoPedido: readonly number[];
   /** Esta ação foi preparada pelo sistema depois de um "sim" (vale a espera de D75). */
   readonly daFila: boolean;
+  /**
+   * As mensagens do dono que valem para o preço do pedido de `preparar_servicos_iniciais` (a janela,
+   * de 1 a `JANELA_DO_PRECO_MAX`). Ausente nas ações antigas.
+   */
+  readonly seqsDaJanela?: readonly number[];
 }
 
 export const FILA_VAZIA: FilaDaAcao = { pedidos: [], seqsDoPedido: [], daFila: false };
@@ -307,7 +315,22 @@ export function lerFila(valor: unknown): FilaDaAcao | null {
   if (typeof daFila !== "boolean") {
     return null;
   }
-  return { pedidos: lidos, seqsDoPedido: seqsLidos, daFila };
+  // Chave ausente: a fila é a de antes (sem janela). Presente: 1 a `JANELA_DO_PRECO_MAX` seqs válidos.
+  if (valor.seqsDaJanela === undefined) {
+    return { pedidos: lidos, seqsDoPedido: seqsLidos, daFila };
+  }
+  const janela = valor.seqsDaJanela;
+  if (!Array.isArray(janela) || janela.length < 1 || janela.length > JANELA_DO_PRECO_MAX) {
+    return null;
+  }
+  const seqsJanela: number[] = [];
+  for (const s of janela) {
+    if (typeof s !== "number" || !Number.isInteger(s) || s < 1) {
+      return null;
+    }
+    seqsJanela.push(s);
+  }
+  return { pedidos: lidos, seqsDoPedido: seqsLidos, daFila, seqsDaJanela: seqsJanela };
 }
 
 /**
@@ -346,6 +369,12 @@ export const TEXTO_HA_MAIS_PEDIDOS =
 export const TEXTO_PEDIDO_SEM_RESUMO =
   "Parte do que você pediu ficou sem resumo, porque não consegui preparar. Mande essa parte de novo, em outra mensagem.";
 
+/**
+ * A fila acabou sem resumo novo e sem pedido sem resumo: todos os pedidos já estavam como o dono quer
+ * (`nada_muda`). Sem esta frase, o dono fica sem saber se o pedido foi feito (correção 4 da PR C, achado 3).
+ */
+export const TEXTO_PEDIDO_JA_FEITO = "O outro pedido já estava como você queria.";
+
 /** O "não", outra mensagem, resumo vencido ou falha derrubou a fila: o resto não foi feito (D76). */
 export const TEXTO_FILA_DESCARTADA =
   "O resto do que você pediu naquela mensagem também ficou sem fazer. Se ainda quiser, mande de novo.";
@@ -361,6 +390,13 @@ export const AVISO_FILA_DESCARTADA =
 /** Resposta de ferramenta para um pedido que está na fila: o sistema mostra o resumo depois (D74). */
 export const PROXIMO_PASSO_NA_FILA =
   "O sistema mostra o resumo deste pedido ao dono depois do sim do resumo anterior. Não escreva mais nada neste turno.";
+
+/**
+ * Resposta de ferramenta para um pedido igual (mesmo nome e mesma entrada, com as chaves em qualquer
+ * ordem) a outro desta resposta: não entra na fila e não é recusa, então não avisa o dono.
+ */
+export const PROXIMO_PASSO_REPETIDO =
+  "Este pedido é igual a outro desta resposta e não será feito de novo. Não escreva mais nada neste turno.";
 
 /** Por que uma ação não deu certo, em texto para o dono (um por resultado fechado). */
 const TEXTO_DA_FALHA: Readonly<Record<ResultadoDeFalha, string>> = {
@@ -587,6 +623,8 @@ export const TERMOS_VERBO_PRIMEIRA_PESSOA: readonly string[] = [
   "troquei",
   "criei",
   "cadastrei",
+  "liguei",
+  "desliguei",
   "atualizei",
   "desativei",
   "reativei",

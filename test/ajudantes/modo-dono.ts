@@ -1,6 +1,7 @@
 import { type ConfigAmbienteSecretaria, lerConfigSecretaria } from "../../src/config.ts";
 import type { Cofre } from "../../src/db/chaves.ts";
 import { obterCofre } from "../../src/db/chaves.ts";
+import type { EntrevistaConfig } from "../../src/db/entrevista.ts";
 import {
   criarModoDonoAcoes,
   type ModoDonoAcoes,
@@ -32,7 +33,7 @@ import {
 import { montarContextoDoDono, VERSAO_DO_PROMPT_DONO } from "../../src/modo-dono/prompt-dono.ts";
 import type { LogSecretaria } from "../../src/secretaria/canal.ts";
 import { modeloInicial } from "../../src/secretaria/roteamento.ts";
-import { type Ambiente, comoDonoAtor, prepararCifra } from "./agenda.ts";
+import { type Ambiente, comoDonoAtor, prepararCifra, semearEmpresa } from "./agenda.ts";
 import { criarConta } from "./banco.ts";
 import type { LinhaDeLog } from "./laco.ts";
 import { fone, type MundoLink, mundoLink } from "./link-marcacao.ts";
@@ -368,6 +369,24 @@ export interface OpcoesLacoDono {
   readonly cena?: CenaDono;
   /** Espera do "sim" de uma ação da fila (D75). Sem ela, vale a do laço (3 s). */
   readonly esperaDoResumoDaFilaMs?: number;
+  /** A configuração guiada (fatia 2.1c-2 PR C). Sem ela, o laço é o de sempre. */
+  readonly entrevista?: EntrevistaConfig;
+  /** O link de "quero configurar". Sem ele, o padrão do laço. */
+  readonly linkDeComecar?: string;
+  /** Não dá nome à atendente (a configuração guiada pergunta). */
+  readonly semNome?: boolean;
+}
+
+/**
+ * Uma empresa vazia (sem horário, serviço nem profissional), com a conta do dono e a chave de cifra,
+ * para a configuração guiada. Só tem o que o laço usa (`empresa`, `conta`, `m`, `s`).
+ */
+export async function cenaVazia(a: Ambiente): Promise<CenaDono> {
+  const empresa = await semearEmpresa(a, { semana: {} });
+  await prepararCifra(empresa);
+  const conta = await semearConta(a, empresa);
+  // Sem cena de orçamentos: só o que `montarLacoDono` e o laço leem.
+  return { empresa, conta, m: modoDonoDe(a), s: secretariaDe(a) } as unknown as CenaDono;
 }
 
 /**
@@ -380,14 +399,16 @@ export async function montarLacoDono(
   o: OpcoesLacoDono = {},
 ): Promise<MundoLacoDono> {
   const c = o.cena ?? (await cenaDono(a));
-  const salvou = await c.s.config.salvarConfigSecretaria(c.empresa, a.ator, {
-    nomeAtendente: "Ana",
-    tom: o.tom ?? "informal",
-    informarPrecos: true,
-    informacoesNegocio: "Atendemos de segunda a sábado. Aceitamos Pix.",
-  });
-  if (!salvou.ok) {
-    throw new Error("configuração da atendente recusada");
+  if (o.semNome !== true) {
+    const salvou = await c.s.config.salvarConfigSecretaria(c.empresa, a.ator, {
+      nomeAtendente: "Ana",
+      tom: o.tom ?? "informal",
+      informarPrecos: true,
+      informacoesNegocio: "Atendemos de segunda a sábado. Aceitamos Pix.",
+    });
+    if (!salvou.ok) {
+      throw new Error("configuração da atendente recusada");
+    }
   }
   const config = lerConfigSecretaria(o.env ?? {});
   const saidas: MundoLacoDono["saidas"] = [];
@@ -451,6 +472,8 @@ export async function montarLacoDono(
     ...(o.esperaDoResumoDaFilaMs === undefined
       ? {}
       : { esperaDoResumoDaFilaMs: o.esperaDoResumoDaFilaMs }),
+    ...(o.entrevista === undefined ? {} : { entrevista: o.entrevista }),
+    ...(o.linkDeComecar === undefined ? {} : { linkDeComecar: o.linkDeComecar }),
   });
   mundo.enviar = (texto, extra = {}) =>
     mundo.laco.receber({

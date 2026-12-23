@@ -91,10 +91,10 @@ beforeEach(async () => {
 describe("DC-W textos fixos da tela (escritos aqui, para a mudança de texto aparecer no teste)", () => {
   it("os quatro textos são os do plano", () => {
     expect(NOTA_DO_SIM).toBe(
-      "As mudanças só são gravadas depois do seu sim. Preço, serviço, horário, desconto e textos também mudam por aqui: cada mudança fica no histórico do painel e pode ser desfeita lá. Financeiro, lista de clientes e telefones autorizados ficam só no painel.",
+      "As mudanças só são gravadas depois do seu sim. Preço, serviço, equipe, horário, endereço, desconto e textos também mudam por aqui, e dá para ligar ou desligar a secretária: cada mudança fica no histórico do painel e pode ser desfeita lá. Financeiro, lista de clientes e telefones autorizados ficam só no painel.",
     );
     expect(TEXTO_LGPD_DONO).toBe(
-      "As mensagens deste teste são enviadas ao Claude, da Anthropic, nos Estados Unidos, para gerar as respostas. Elas incluem dados da sua agenda e dos seus orçamentos.",
+      "As mensagens desta conversa são enviadas ao Claude, da Anthropic, nos Estados Unidos, para gerar as respostas. Elas incluem dados da sua agenda e dos seus orçamentos.",
     );
     expect(AVISO_ADMIN).toBe("Você está falando como Administrador Axiordos nesta empresa");
     expect(MENSAGEM_RESPONDENDO).toBe(
