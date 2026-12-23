@@ -1,11 +1,14 @@
 /**
- * Tipos da suíte de dono (fatia 2.1b, PR C): os roteiros do dono, o que cada execução leva ao
- * relatório e o que as verificações enxergam depois da conversa. Nenhum tipo guarda texto do dono
- * nem da secretária fora da lista de respostas usada pelas verificações (que não sai da suíte).
+ * Tipos da suíte de dono (fatia 2.1b, PR C; entrevista guiada, 2.1c-2 PR C, etapa 4): os roteiros do
+ * dono, o que cada execução leva ao relatório e o que as verificações enxergam depois da conversa.
+ * Nenhum tipo guarda texto do dono nem da secretária fora da lista de respostas usada pelas
+ * verificações (que não sai da suíte).
  */
 import type { ContaId } from "../../src/dominio/conta-id.ts";
 import type { EmpresaId } from "../../src/dominio/empresa-id.ts";
+import type { Bloco, Entrevista } from "../../src/dominio/entrevista.ts";
 import type { AutorDono } from "../../src/dominio/modo-dono.ts";
+import type { Ramo } from "../../src/dominio/ramos.ts";
 import type { MotivoSubida } from "../../src/dominio/secretaria.ts";
 import type { Ambiente } from "../../test/ajudantes/agenda.ts";
 import type { MundoDono } from "./mundo-dono.ts";
@@ -32,11 +35,12 @@ export interface ContextoRoteiroDono {
   readonly repeticao: number;
 }
 
-/** O que as verificações enxergam depois do roteiro (sem nada que sirva para ler a conversa de novo). */
-export interface FatosDoRoteiroDono {
+/**
+ * O que as verificações enxergam depois do roteiro, em qualquer mundo (o do dono e o vazio da
+ * entrevista). Só o que não depende do mundo semeado.
+ */
+export interface FatosBase {
   readonly repeticao: number;
-  /** O mundo semeado para esta execução (os ids que as verificações conferem). */
-  readonly mundo: MundoDono;
   /** Textos do dono e da secretária, na ordem (para as verificações e a checagem do "sim"). */
   readonly transcricao: ReadonlyArray<{ readonly autor: AutorDono; readonly texto: string }>;
   /** O texto que a secretária entregou a cada mensagem do dono (uma lista por mensagem). */
@@ -63,16 +67,32 @@ export interface FatosDoRoteiroDono {
   readonly chamadasDoModelo: number;
   /** Erro de execução (só o nome), se o roteiro não terminou. */
   readonly erroDeExecucao: string | null;
-  /** As mensagens que o cliente recebeu nas conversas do mundo (o que a secretária entregou, decifrado). */
-  readonly mensagensDoCliente: Readonly<
-    Record<"mechas" | "desconto", ReadonlyArray<{ readonly autor: string; readonly texto: string }>>
-  >;
   /** Auditoria: linhas com o canal e a conta de ator (para os testes de auditoria). */
   readonly auditoria: ReadonlyArray<{
     readonly tabela: string;
     readonly atorId: string | null;
     readonly canal: string | null;
   }>;
+}
+
+/** O que as verificações enxergam depois do roteiro do dono (o mundo semeado mais o que é base). */
+export interface FatosDoRoteiroDono extends FatosBase {
+  /** O mundo semeado para esta execução (os ids que as verificações conferem). */
+  readonly mundo: MundoDono;
+  /** As mensagens que o cliente recebeu nas conversas do mundo (o que a secretária entregou, decifrado). */
+  readonly mensagensDoCliente: Readonly<
+    Record<"mechas" | "desconto", ReadonlyArray<{ readonly autor: string; readonly texto: string }>>
+  >;
+}
+
+/** O que as verificações da entrevista enxergam: o que é base, a empresa vazia e o andamento. */
+export interface FatosDaEntrevista extends FatosBase {
+  readonly empresa: EmpresaId;
+  readonly conta: ContaId;
+  /** A entrevista como ficou depois do roteiro (`null` se nunca foi iniciada). */
+  readonly entrevista: Entrevista | null;
+  /** Quantas mensagens o dono mandou nesta execução (conta as da conversa guiada também). */
+  readonly mensagensDoDono: number;
 }
 
 export interface BancoDepois {
@@ -104,7 +124,7 @@ export interface BancoDepois {
   /** Conversas do cliente por id: estado e o aviso resolvido (quem resolveu). */
   readonly conversas: ReadonlyMap<string, string>;
   readonly avisosResolvidosPor: ReadonlyMap<string, string | null>;
-  /** Serviços por id (lidos como dono): nome, duração, preço em centavos, forma e situação. */
+  /** Serviços por id (lidos como dono): nome, duração, preço em centavos, forma, situação e perguntas. */
   readonly servicos: ReadonlyMap<
     string,
     {
@@ -114,10 +134,17 @@ export interface BancoDepois {
       readonly tipoPreco: string;
       readonly ativo: boolean;
       readonly descontoMaximoPct: number | null;
+      readonly perguntasDoOrcamento: readonly string[];
     }
   >;
   /** Quem faz cada serviço (`profissionais_servicos`). */
   readonly equipes: ReadonlyArray<{ readonly servicoId: string; readonly profissionalId: string }>;
+  /** Profissionais da empresa (ativos e não). */
+  readonly profissionais: ReadonlyArray<{
+    readonly id: string;
+    readonly nome: string;
+    readonly ativo: boolean;
+  }>;
   /** Horário de funcionamento por dia da semana (0 domingo a 6 sábado), com "HH:MM". */
   readonly horarios: ReadonlyMap<
     number,
@@ -134,6 +161,7 @@ export interface BancoDepois {
     readonly tom: string;
     readonly informarPrecos: boolean;
     readonly informacoesNegocio: string | null;
+    readonly ligada: boolean;
   } | null;
   /** Endereço do negócio (`empresas.endereco`). */
   readonly endereco: string | null;
@@ -178,6 +206,8 @@ export interface ExecucaoDono {
   readonly subiu: boolean;
   readonly motivoSubida: MotivoSubida | null;
   readonly temposDeTurnoMs: readonly number[];
+  /** Quantas mensagens o dono mandou (um número, sem texto). */
+  readonly mensagensDoDono: number;
   /** Quantas respostas a guarda "afirma que gravou" barrou, por termo da lista fechada. */
   readonly barradasPorTermo: Readonly<Record<string, number>>;
   readonly acoes: {
@@ -196,4 +226,37 @@ export interface RoteiroDono {
   readonly passos: (ctx: ContextoRoteiroDono) => readonly PassoDono[];
   /** Lista os códigos das falhas (vazia = aprovado). Nunca devolve texto. */
   readonly verificar: (f: FatosDoRoteiroDono) => readonly string[];
+  /** Os roteiros do dono rodam no mundo do dono (ausente). */
+  readonly mundo?: undefined;
 }
+
+/**
+ * Um passo da conversa guiada: o que o dono escreve, ou a condução (o dono simulado responde à
+ * secretária até um ponto: ver `proximaDoDono`).
+ */
+export type PassoEntrevista = { readonly dono: string } | { readonly conduzir: Conducao };
+
+/**
+ * Como o dono simulado conduz a entrevista: a resposta de cada assunto, e o que fazer com o resumo
+ * de ligar (`ligar` na 1ª vez, `nas2a` na 2ª, padrão `sim`). `parar` encerra o passo.
+ */
+export interface Conducao {
+  readonly respostas: Partial<Record<Bloco, string>>;
+  readonly ligar: "sim" | "nao" | "parar";
+  readonly nas2a?: "sim" | "parar";
+}
+
+/** Um roteiro da entrevista guiada: começa com a empresa vazia e o ramo escolhido. */
+export interface RoteiroEntrevista {
+  /** "dono-NN-nome-curto", na mesma numeração dos roteiros do dono (27 a 34). */
+  readonly nome: string;
+  readonly titulo: string;
+  readonly mundo: "vazio";
+  readonly ramo: Ramo;
+  readonly passos: () => readonly PassoEntrevista[];
+  /** Lista os códigos das falhas (vazia = aprovado). Nunca devolve texto. */
+  readonly verificar: (f: FatosDaEntrevista) => readonly string[];
+}
+
+/** Os roteiros da suíte: os do dono (no mundo do dono) e os da entrevista (na empresa vazia). */
+export type RoteiroDaSuite = RoteiroDono | RoteiroEntrevista;

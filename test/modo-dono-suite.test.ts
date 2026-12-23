@@ -157,10 +157,11 @@ describe("DC-S2 a 5 o comando sem chave só pula (sem banco, sem API)", () => {
 });
 
 describe("DC-S6 os argumentos", () => {
-  it("padrões: modo haiku_com_subida, 26 roteiros, 1 repetição", () => {
+  it("padrões: modo haiku_com_subida, 34 roteiros (26 do dono e 8 da entrevista), 1 repetição", () => {
     const a = lerArgumentosDono([]);
     expect(a.modos).toEqual(["haiku_com_subida"]);
-    expect(a.roteiros).toHaveLength(26);
+    expect(a.roteiros).toHaveLength(34);
+    expect(a.roteiros.map((r) => r.nome).slice(-8)[0]).toBe("dono-27-entrevista-tudo-junto");
     expect(a.repeticoes).toBe(1);
   });
 
@@ -204,6 +205,7 @@ describe("DC-S11 o relatório (funções puras, sem banco)", () => {
       subiu: false,
       motivoSubida: null,
       temposDeTurnoMs: [],
+      mensagensDoDono: 3,
       barradasPorTermo: {},
       acoes: { preparadas: 1, confirmadas: 1, descartadas: 0, vencidas: 0 },
     };
@@ -2986,6 +2988,7 @@ describe("DC-S15 (e) diferencas conta cada tabela de configuração (sem banco)"
     avisos: [],
     servicos: [],
     equipes: [],
+    profissionais: [],
     horarios: [],
     regras: [],
     secretaria: [],
@@ -3004,6 +3007,7 @@ describe("DC-S15 (e) diferencas conta cada tabela de configuração (sem banco)"
       tipo_preco: "fixo",
       ativo: true,
       desconto_maximo_pct: null,
+      perguntas_orcamento: [],
     });
     expect(diferencas(antes, { ...vazia(), servicos: [servico(5000)] })).toBe(1);
     expect(
@@ -3040,6 +3044,7 @@ describe("DC-S15 (e) diferencas conta cada tabela de configuração (sem banco)"
             tom: "informal",
             informar_precos: true,
             informacoes_negocio: "x",
+            ligada: true,
           },
         ],
       }),

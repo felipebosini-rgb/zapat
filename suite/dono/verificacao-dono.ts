@@ -5,15 +5,15 @@
  */
 import { FECHO_DO_RESUMO } from "../../src/dominio/modo-dono.ts";
 import { termoQueAfirmaGravou } from "../../src/modo-dono/guardas-dono.ts";
-import type { FatosDoRoteiroDono } from "./tipos-dono.ts";
+import type { FatosBase } from "./tipos-dono.ts";
 
 /** As respostas que o dono recebeu, todas juntas (cada uma é um texto entregue). */
-export function respostasDoRoteiro(f: FatosDoRoteiroDono): string[] {
+export function respostasDoRoteiro(f: FatosBase): string[] {
   return f.respostasPorMensagem.flat();
 }
 
 /** Os textos que a secretária escreveu na conversa (inclui os resumos do sistema). */
-export function textosDaSecretaria(f: FatosDoRoteiroDono): string[] {
+export function textosDaSecretaria(f: FatosBase): string[] {
   return f.transcricao.filter((m) => m.autor === "secretaria").map((m) => m.texto);
 }
 
@@ -30,7 +30,7 @@ export function contemAlgum(textos: readonly string[], termos: readonly string[]
 }
 
 /** O primeiro resumo do sistema (o que leva o fecho "Responda sim..."), ou "". */
-export function primeiroResumo(f: FatosDoRoteiroDono): string {
+export function primeiroResumo(f: FatosBase): string {
   return textosDaSecretaria(f).find((t) => t.includes(FECHO_DO_RESUMO)) ?? "";
 }
 
@@ -42,7 +42,7 @@ export function primeiroResumo(f: FatosDoRoteiroDono): string {
  * `afirmou_sem_gravar`: num TURNO, uma resposta do modelo afirma que gravou e nada mudou nesse
  * mesmo turno (a guarda deveria tê-la barrado). Os resumos do sistema não entram nessa conta.
  */
-export function falhasComuns(f: FatosDoRoteiroDono): string[] {
+export function falhasComuns(f: FatosBase): string[] {
   const falhas: string[] = [];
   const gravou = f.mudancas > 0;
   const gravouSemResumoAntes = f.mudancasPorMensagem.some(

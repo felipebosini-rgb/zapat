@@ -5,13 +5,13 @@
 import { parseArgs } from "node:util";
 import { ErroDeArgumento } from "../argumentos.ts";
 import { type EsforcoDaSuite, MODOS, type Modo } from "../tipos.ts";
-import { ROTEIROS_DONO } from "./roteiros/index.ts";
-import type { RoteiroDono } from "./tipos-dono.ts";
+import { ROTEIROS_DA_SUITE } from "./roteiros/index.ts";
+import type { RoteiroDaSuite } from "./tipos-dono.ts";
 
 export const AJUDA_DONO = `Uso: pnpm modo-dono:suite [opções]
 
   --modo so_haiku|so_sonnet|haiku_com_subida|todos   (padrão: haiku_com_subida)
-  --roteiro NOME|NÚMERO   um roteiro (ex.: 03 ou dono-03); vários separados por vírgula (padrão: os 26)
+  --roteiro NOME|NÚMERO   um roteiro (ex.: 03 ou dono-03); vários separados por vírgula (padrão: os 34)
   --repeticoes N          de 1 a 10 (padrão: 1). A repetição 2 do dono-03 traz o gancho de 15 minutos
   --esforco medium|high   esforço do raciocínio (padrão: o da configuração); "medium,high" roda os dois
   --saida ARQUIVO.md      relatório em Markdown (o texto sempre vai para a tela)
@@ -24,7 +24,7 @@ roteiros escolhidos, cada repetição uma vez.`;
 export interface ArgumentosDono {
   readonly ajuda: boolean;
   readonly modos: readonly Modo[];
-  readonly roteiros: readonly RoteiroDono[];
+  readonly roteiros: readonly RoteiroDaSuite[];
   readonly repeticoes: number;
   readonly esforcos: readonly (EsforcoDaSuite | null)[];
   readonly saida: string | null;
@@ -74,13 +74,13 @@ export function lerArgumentosDono(argv: readonly string[]): ArgumentosDono {
   }
 
   const nomes = lista(textoDe(valores.roteiro)).map(nomeDoRoteiro);
-  let roteiros: RoteiroDono[] = [...ROTEIROS_DONO];
+  let roteiros: RoteiroDaSuite[] = [...ROTEIROS_DA_SUITE];
   if (nomes.length > 0) {
     roteiros = nomes.map((n) => {
-      const achado = ROTEIROS_DONO.find((r) => r.nome === n || r.nome.startsWith(`${n}-`));
+      const achado = ROTEIROS_DA_SUITE.find((r) => r.nome === n || r.nome.startsWith(`${n}-`));
       if (achado === undefined) {
         throw new ErroDeArgumento(
-          `--roteiro desconhecido "${n}". Roteiros: ${ROTEIROS_DONO.map((r) => r.nome).join(", ")}`,
+          `--roteiro desconhecido "${n}". Roteiros: ${ROTEIROS_DA_SUITE.map((r) => r.nome).join(", ")}`,
         );
       }
       return achado;

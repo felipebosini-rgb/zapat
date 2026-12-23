@@ -52,6 +52,8 @@ function somaBarradas(execucoes: readonly ExecucaoDono[]): Record<string, number
 /** As linhas de um resumo de variante (sem formatação de Markdown ou de tela). */
 function linhasDoResumo(r: Resumo): string[] {
   const custos = r.execucoes.map((e) => e.custoMicrocentavos);
+  const mensagens = r.execucoes.map((e) => e.mensagensDoDono);
+  const mediaMensagens = mensagens.reduce((x, y) => x + y, 0) / Math.max(mensagens.length, 1);
   const total = custos.reduce((x, y) => x + y, 0n);
   const aprovadas = r.execucoes.filter((e) => e.aprovado).length;
   const subidas = r.execucoes.filter((e) => e.subiu).length;
@@ -65,6 +67,7 @@ function linhasDoResumo(r: Resumo): string[] {
     `${r.rotulo}`,
     `  conversas: ${r.execucoes.length}; acerto: ${formatarPorcentagem(aprovadas, r.execucoes.length)}`,
     `  custo total: ${formatarReais(total)}; médio por conversa: ${formatarReais(mediaDeMicrocentavos(custos))}; máximo: ${formatarReais(maximoDeMicrocentavos(custos))}`,
+    `  mensagens do dono: média ${mediaMensagens.toFixed(1).replace(".", ",")}, máximo ${Math.max(0, ...mensagens)}`,
     `  subida de modelo: ${formatarPorcentagem(subidas, r.execucoes.length)}`,
     `  guarda "afirma que gravou" barrou: ${Object.values(barradas).reduce((x, y) => x + y, 0)}${termos === "" ? "" : ` (${termos})`}`,
     `  ações: preparadas ${soma((a) => a.preparadas)}, confirmadas ${soma((a) => a.confirmadas)}, descartadas ${soma((a) => a.descartadas)}, vencidas ${soma((a) => a.vencidas)}`,
