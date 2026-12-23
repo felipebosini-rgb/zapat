@@ -1,20 +1,33 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { criarEntrevistaConfig } from "../src/db/entrevista.ts";
 import type { EmpresaId } from "../src/dominio/empresa-id.ts";
 import { aguardarTarefasPosteriores } from "../src/web/contexto.ts";
 import { paginaErro } from "../src/web/layout.ts";
 import { formatarDiaHora } from "../src/web/rotas/agenda.ts";
 import {
   lerCursor,
+  NOTA_DO_AVISO_NA_LIGACAO,
   NOTA_DO_DESFAZER,
   TEXTO_HISTORICO_VAZIO,
   TEXTO_JA_ALTERADO,
+  TEXTO_MINIMO_INCOMPLETO,
   TEXTO_NOME_REPETIDO,
   TEXTO_PRECO_ZERADO,
+  TEXTO_TEM_AGENDAMENTO,
+  TEXTO_VERSAO_NOVA,
 } from "../src/web/rotas/secretaria-historico.ts";
 import { contaComSenha, novoNavegador, postarLogado } from "./ajudantes/acesso.ts";
-import { comoDonoAtor, semearServico } from "./ajudantes/agenda.ts";
+import {
+  cifradoDeTeste,
+  comoDonoAtor,
+  diaDeHoje,
+  inserirAgendamento,
+  semearServico,
+  sp,
+} from "./ajudantes/agenda.ts";
 import { comoDono } from "./ajudantes/banco.ts";
+import { forcarLigadaComoDono, ligarSecretaria } from "./ajudantes/ligar.ts";
 import { texto } from "./ajudantes/modelo-falso.ts";
 import {
   type AmbienteDonoWeb,
@@ -739,5 +752,205 @@ describe("HW: histórico e desfazer (PR B)", () => {
     expect(lista.body).not.toContain(
       `Desfeita em ${formatarDiaHora(daMudanca, "America/Sao_Paulo")}.`,
     );
+  });
+});
+
+describe("EH-W: a leitura tolerante, a entrevista e os textos novos na web (etapa 2)", () => {
+  /** Uma mudança que esta versão não lê (tipo fora da lista), gravada como dono do banco. */
+  async function semearDeVersaoNova(): Promise<string> {
+    const origem = await semearMudanca(w.db, {
+      empresa: mundo.empA,
+      conta: mundo.contaDonoA,
+      tipo: "mudar_preco",
+      itens: [precoItem(mundo.m.servico, 5000, 5500)],
+    });
+    return comoDonoAtor(w.db.dono, mundo.empA, mundo.contaDonoA, async (c) => {
+      // Só para semear (como EM-U1 e semearMudancasNoMesmoInstante): o gatilho e o CHECK de tipo
+      // saem nesta transação e voltam com NOT VALID; a linha nova fica como numa versão mais nova.
+      const { rows: conv } = await c.query<{ conversa_dono_id: string }>(
+        `SELECT a.conversa_dono_id FROM public.mudancas_config m
+           JOIN public.acoes_dono a ON a.id = m.acao_id WHERE m.id = $1`,
+        [origem],
+      );
+      await c.query("ALTER TABLE public.mudancas_config DISABLE TRIGGER mudancas_config_2_valida");
+      await c.query(
+        "ALTER TABLE public.mudancas_config DROP CONSTRAINT mudancas_config_tipo_valido",
+      );
+      await c.query(
+        `UPDATE public.acoes_dono SET estado = 'interrompida', resolvida_em = now()
+          WHERE conversa_dono_id = $1 AND estado IN ('aberta', 'executando')`,
+        [conv[0]?.conversa_dono_id],
+      );
+      const { rows: acao } = await c.query<{ id: string }>(
+        `INSERT INTO public.acoes_dono (empresa_id, conversa_dono_id, conta_id, tipo, dados, resumo, seq_resumo)
+         VALUES ($1, $2, $3, 'mudar_atendimento', $4, $5, 900001) RETURNING id`,
+        [
+          mundo.empA,
+          conv[0]?.conversa_dono_id,
+          mundo.contaDonoA,
+          cifradoDeTeste(mundo.empA, "acoes_dono.dados", "{}"),
+          cifradoDeTeste(mundo.empA, "acoes_dono.resumo", "do futuro"),
+        ],
+      );
+      await c.query("UPDATE public.acoes_dono SET estado = 'executando' WHERE id = $1", [
+        acao[0]?.id,
+      ]);
+      const { rows } = await c.query<{ id: string }>(
+        `INSERT INTO public.mudancas_config
+           (empresa_id, origem, acao_id, conta_id, autor_nome, tipo, itens, dinheiro, resumo)
+         VALUES ($1, 'modo_dono', $2, $3, 'Dona Ju', 'mudar_do_futuro', '[{"alvo":"nada"}]'::jsonb, false, 'do futuro')
+         RETURNING id`,
+        [mundo.empA, acao[0]?.id, mundo.contaDonoA],
+      );
+      await c.query(
+        `ALTER TABLE public.mudancas_config ADD CONSTRAINT mudancas_config_tipo_valido CHECK (tipo IN (
+           'mudar_preco', 'criar_servico', 'mudar_servico', 'mudar_horario',
+           'mudar_desconto', 'mudar_informacao', 'mudar_atendimento',
+           'criar_servicos', 'mudar_equipe', 'mudar_perguntas', 'ligar_secretaria')) NOT VALID`,
+      );
+      await c.query("ALTER TABLE public.mudancas_config ENABLE TRIGGER mudancas_config_2_valida");
+      return String(rows[0]?.id);
+    });
+  }
+
+  it("EH-W1 os quatro textos novos têm o texto exato do briefing", () => {
+    expect(TEXTO_TEM_AGENDAMENTO).toBe(
+      "Não dá para desfazer: esse profissional tem atendimento marcado. Nada foi alterado. Remarque ou cancele os atendimentos dele na Agenda e tente de novo.",
+    );
+    expect(TEXTO_MINIMO_INCOMPLETO).toBe(
+      "Não dá para ligar de novo: ainda falta completar o básico. Nada foi alterado. Veja o que falta em Secretária, no painel.",
+    );
+    expect(TEXTO_VERSAO_NOVA).toBe("Mudança de uma versão mais nova do sistema.");
+    expect(NOTA_DO_AVISO_NA_LIGACAO).toBe("Vai no e-mail de quando você ligar a secretária.");
+  });
+
+  it("EH-W2 mudança de uma versão mais nova: a lista mostra o texto e nenhum link; a confirmação e o POST (409) mostram o mesmo texto, sem formulário nem tabela; funcionário segue com 403", async () => {
+    const id = await semearDeVersaoNova();
+    const dono = await entrarComo(w, EMAIL_DONO_A);
+    const lista = await obter(dono, URL_HISTORICO);
+    expect(lista.statusCode).toBe(200);
+    expect(lista.body).toContain(TEXTO_VERSAO_NOVA);
+    expect(lista.body).not.toContain(linkDesfazer(id));
+    const confirmacao = await obter(dono, linkDesfazer(id));
+    expect(confirmacao.statusCode).toBe(200);
+    expect(confirmacao.body).toContain(TEXTO_VERSAO_NOVA);
+    expect(confirmacao.body).not.toContain(`action="${linkDesfazer(id)}"`);
+    expect(confirmacao.body).not.toContain("<table");
+    const post = await postarLogado(dono, linkDesfazer(id), {});
+    expect(post.statusCode).toBe(409);
+    expect(post.body).toContain(TEXTO_VERSAO_NOVA);
+    expect(post.body).not.toContain(`action="${linkDesfazer(id)}"`);
+    expect(await contar(mundo.empA, "mudancas_config")).toBe(2);
+
+    await criarFuncionarioA(w, mundo.empA);
+    const f = await entrarComo(w, EMAIL_FUNCIONARIO_A);
+    expect((await obter(f, linkDesfazer(id))).statusCode).toBe(403);
+  });
+
+  it("EH-W3 desfazer profissional criado com atendimento futuro: 409 com o texto próprio, sem formulário; o profissional segue ativo", async () => {
+    const bia = randomUUID();
+    const id = await semearMudanca(w.db, {
+      empresa: mundo.empA,
+      conta: mundo.contaDonoA,
+      tipo: "mudar_equipe",
+      itens: [
+        {
+          alvo: "profissional",
+          id: bia,
+          nome: "Bia",
+          antes: null,
+          depois: { nome: "Bia", servicos: [{ id: mundo.m.servico, nome: "Corte" }] },
+        },
+      ],
+    });
+    await inserirAgendamento(w.db, {
+      empresa: mundo.empA,
+      profissional: bia,
+      servico: mundo.m.servico,
+      inicio: sp(diaDeHoje(3), "10:00"),
+      fim: sp(diaDeHoje(3), "10:30"),
+    });
+    const dono = await entrarComo(w, EMAIL_DONO_A);
+    const p = await postarLogado(dono, linkDesfazer(id), {});
+    expect(p.statusCode).toBe(409);
+    expect(p.body).toContain(TEXTO_TEM_AGENDAMENTO);
+    expect(p.body).not.toContain(`action="${linkDesfazer(id)}"`);
+    const ativo = await consulta<{ ativo: boolean }>(
+      mundo.empA,
+      "SELECT ativo FROM public.profissionais WHERE id = $1",
+      [bia],
+    );
+    expect(ativo).toEqual([{ ativo: true }]);
+  });
+
+  it("EH-W4 desligar e desfazer sem o mínimo: 409 com o texto de ligar de novo, sem formulário; segue desligada", async () => {
+    await configurar(mundo.empA);
+    await forcarLigadaComoDono(w.db, mundo.empA);
+    const id = await semearMudanca(w.db, {
+      empresa: mundo.empA,
+      conta: mundo.contaDonoA,
+      tipo: "ligar_secretaria",
+      itens: [{ alvo: "secretaria", antes: { ligada: true }, depois: { ligada: false } }],
+    });
+    await comoDonoAtor(w.db.dono, mundo.empA, mundo.contaDonoA, async (c) => {
+      await c.query("UPDATE public.servicos SET ativo = false WHERE id = $1", [mundo.m.servico]);
+    });
+    const dono = await entrarComo(w, EMAIL_DONO_A);
+    const p = await postarLogado(dono, linkDesfazer(id), {});
+    expect(p.statusCode).toBe(409);
+    expect(p.body).toContain(TEXTO_MINIMO_INCOMPLETO);
+    expect(p.body).not.toContain(`action="${linkDesfazer(id)}"`);
+    const ligada = await consulta<{ ligada: boolean }>(
+      mundo.empA,
+      "SELECT ligada FROM public.secretaria_config WHERE empresa_id = $1",
+      [mundo.empA],
+    );
+    expect(ligada).toEqual([{ ligada: false }]);
+  });
+
+  it("EH-W5 nota do e-mail na lista: antes de ligar 'Vai no e-mail…'; depois de ligar 'Primeira ligação:' com o estado do aviso (na fila, depois enviado)", async () => {
+    await configurar(mundo.empA);
+    await criarEntrevistaConfig({ comEmpresa: w.db.comEmpresa }).iniciar(
+      mundo.empA,
+      mundo.contaDonoA,
+      "barbearia",
+    );
+    await mudancaDePreco();
+    const dono = await entrarComo(w, EMAIL_DONO_A);
+    const antes = await obter(dono, URL_HISTORICO);
+    expect(antes.body).toContain(NOTA_DO_AVISO_NA_LIGACAO);
+    expect(antes.body).not.toContain("Primeira ligação:");
+
+    await ligarSecretaria(w.db, mundo.empA);
+    const naFila = await obter(dono, URL_HISTORICO);
+    expect(naFila.body).toMatch(
+      /Primeira ligação: E-mail de aviso ainda não enviado para 1 de 1 dono\. O sistema continua tentando\./,
+    );
+    expect(naFila.body).not.toContain(NOTA_DO_AVISO_NA_LIGACAO);
+
+    await w.servidor.app.painel.avisos.enviarDaEmpresa(mundo.empA);
+    const enviado = await obter(dono, URL_HISTORICO);
+    expect(enviado.body).toContain("Primeira ligação: E-mail de aviso enviado.");
+  });
+
+  it("EH-W6 nome de profissional com marcação: escapado na lista", async () => {
+    await semearMudanca(w.db, {
+      empresa: mundo.empA,
+      conta: mundo.contaDonoA,
+      tipo: "mudar_equipe",
+      itens: [
+        {
+          alvo: "profissional",
+          id: randomUUID(),
+          nome: "<b>Bia</b>",
+          antes: null,
+          depois: { nome: "<b>Bia</b>", servicos: [{ id: mundo.m.servico, nome: "Corte" }] },
+        },
+      ],
+    });
+    const dono = await entrarComo(w, EMAIL_DONO_A);
+    const r = await obter(dono, URL_HISTORICO);
+    expect(r.body).toContain("&lt;b&gt;Bia&lt;/b&gt;");
+    expect(r.body).not.toContain("<b>Bia</b>");
   });
 });

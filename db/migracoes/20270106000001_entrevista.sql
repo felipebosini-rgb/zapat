@@ -33,8 +33,8 @@ CREATE TABLE public.entrevista_config (
     ramo IS NULL OR ramo IN ('barbearia', 'salao', 'oficina', 'outro')),
   CONSTRAINT entrevista_config_situacao_valida CHECK (
     situacao IN ('em_andamento', 'concluida')),
-  -- `<@` sozinho deixa passar NULL (o resultado e NULL, e CHECK aceita NULL): por isso o
-  -- array_position, que acha NULL dentro do array.
+  -- No PostgreSQL 18, `<@` com NULL na lista da um falso (e CHECK recusa). O array_position,
+  -- que acha NULL dentro do array, fica como segunda protecao.
   CONSTRAINT entrevista_config_resolvidos_validos CHECK (
     cardinality(resolvidos) <= 4
     AND resolvidos <@ ARRAY['contato', 'politicas', 'descontos', 'perguntas']::text[]

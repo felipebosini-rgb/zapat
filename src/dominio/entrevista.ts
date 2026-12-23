@@ -4,7 +4,7 @@
  * (entrevista-guiada-textos.md, seção 1), copiados sem mudar uma letra. Quem grava é `db/entrevista.ts`.
  */
 import type { Minimo } from "./ligar-secretaria.ts";
-import type { TipoMudanca } from "./mudancas.ts";
+import type { ItemMudanca, TipoMudanca } from "./mudancas.ts";
 import { MODELOS_DE_RAMO, type Ramo } from "./ramos.ts";
 
 export const BLOCOS = [
@@ -205,10 +205,22 @@ export function ehComecar(textos: readonly string[]): boolean {
   return todasSao(textos, RESPOSTAS_DE_COMECAR);
 }
 
-/** Qual assunto opcional uma mudança resolve. */
-export function mudancaResolveBloco(bloco: BlocoOpcional, tipo: TipoMudanca): boolean {
+/**
+ * Qual assunto opcional uma mudança resolve. O endereço é gravado por `mudar_atendimento` (alvo
+ * `empresa`): só esse item resolve o contato (decisão do diretor, fatia 2.1c-2 PR B). Nome ou tom
+ * sozinhos (`mudar_atendimento` sem `empresa`) não resolvem.
+ */
+export function mudancaResolveBloco(
+  bloco: BlocoOpcional,
+  tipo: TipoMudanca,
+  itens: readonly ItemMudanca[],
+): boolean {
   switch (bloco) {
     case "contato":
+      return (
+        tipo === "mudar_informacao" ||
+        (tipo === "mudar_atendimento" && itens.some((i) => i.alvo === "empresa"))
+      );
     case "politicas":
     case "perguntas":
       return tipo === "mudar_informacao";

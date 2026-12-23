@@ -7,6 +7,7 @@ import {
   criarMudancasConfig,
   type MudancaDetalhada,
 } from "../../db/mudancas-config.ts";
+import { lerSituacao } from "../../db/secretaria-ligar.ts";
 import { type EstadoDoAviso, textoDoEmail } from "../../dominio/avisos.ts";
 import type { EmpresaId } from "../../dominio/empresa-id.ts";
 import { descreverItens, inverterItens, type LinhaDaMudanca } from "../../dominio/mudancas.ts";
@@ -29,6 +30,14 @@ export const TEXTO_PRECO_ZERADO =
   "Não dá para desfazer: um serviço voltaria a custar R$ 0,00. Nada foi alterado. Acerte o preço em Serviços, no painel.";
 export const TEXTO_NOME_REPETIDO =
   "Não dá para desfazer: já existe outro serviço com o nome que voltaria. Nada foi alterado. Mude o nome em Serviços, no painel.";
+export const TEXTO_TEM_AGENDAMENTO =
+  "Não dá para desfazer: esse profissional tem atendimento marcado. Nada foi alterado. Remarque ou cancele os atendimentos dele na Agenda e tente de novo.";
+export const TEXTO_MINIMO_INCOMPLETO =
+  "Não dá para ligar de novo: ainda falta completar o básico. Nada foi alterado. Veja o que falta em Secretária, no painel.";
+/** Mudança de uma versão mais nova do sistema: a linha mostra só autor e data, sem desfazer. */
+export const TEXTO_VERSAO_NOVA = "Mudança de uma versão mais nova do sistema.";
+/** Sem primeira ligação ainda: o e-mail de dinheiro desta mudança sai quando a secretária for ligada. */
+export const NOTA_DO_AVISO_NA_LIGACAO = "Vai no e-mail de quando você ligar a secretária.";
 
 const URL_HISTORICO = "/painel/secretaria/historico";
 const TEXTO_DESFEITA = "Mudança desfeita.";
@@ -67,16 +76,35 @@ function tabelaDeMudanca(
 </table>`;
 }
 
+/**
+ * A nota de um aviso que ficou para a primeira ligação (fatia 2.1c-2): antes da primeira ligação,
+ * diz que sai quando ligar; depois, o estado do aviso `ligada` (sem aviso, sem nota).
+ */
+function notaDaLigacao(primeiraLigacaoEm: Date | null, textoLigada: string | null): string | null {
+  if (primeiraLigacaoEm === null) {
+    return NOTA_DO_AVISO_NA_LIGACAO;
+  }
+  return textoLigada === null ? null : `Primeira ligação: ${textoLigada}`;
+}
+
 function itemDoHistorico(
   m: MudancaDetalhada,
   fuso: string,
   estados: readonly EstadoDoAviso[],
+  nota: string | null,
 ): HtmlSeguro {
+  if (!m.legivel) {
+    return html`<li>
+<p><strong>${m.autorNome}</strong>, ${formatarDiaHora(m.criadoEm, fuso)}</p>
+<p class="ax-nota">${TEXTO_VERSAO_NOVA}</p>
+</li>`;
+  }
   const situacao = textoDoEmail(estados);
   return html`<li>
 <p><strong>${m.autorNome}</strong>, ${formatarDiaHora(m.criadoEm, fuso)}${m.origem === "desfazer" ? html` <span class="ax-selo vazado">Desfez uma mudança</span>` : ""}</p>
 <ul>${m.linhas.map((l) => html`<li>${l.rotulo}: de ${l.antes} para ${l.depois}</li>`)}</ul>
 ${situacao === null ? "" : html`<p class="ax-nota">${situacao}</p>`}
+${nota === null ? "" : html`<p class="ax-nota">${nota}</p>`}
 ${
   m.desfeita !== null
     ? html`<p class="ax-nota">Desfeita em ${formatarDiaHora(m.desfeita.em, fuso)}.</p>`
@@ -123,6 +151,11 @@ export function registrarSecretariaHistorico(app: FastifyInstance): void {
       );
       // O e-mail da primeira ligação da secretária (fatia 2.1c-2): uma nota no topo da lista.
       const textoLigada = textoDoEmail(await avisosEmail.estadoDoAvisoLigada(empresaId));
+      // Só se a página tem mudança de dinheiro que ficou para a ligação: lê se já foi ligada.
+      const temAvisoNaLigacao = pagina.mudancas.some((m) => m.avisoNaLigacao);
+      const primeiraLigacaoEm = temAvisoNaLigacao
+        ? (await lerSituacao(empresaId)).primeiraLigacaoEm
+        : null;
       const aviso =
         req.query.ok === "desfeita"
           ? avisoOk(TEXTO_DESFEITA)
@@ -142,7 +175,14 @@ ${textoLigada === null ? "" : html`<p class="ax-nota">Primeira ligação: ${text
 ${
   pagina.mudancas.length === 0
     ? html`<p class="ax-nota">${TEXTO_HISTORICO_VAZIO}</p>`
-    : html`<ul>${pagina.mudancas.map((m) => itemDoHistorico(m, fuso, estados.get(m.id) ?? []))}</ul>`
+    : html`<ul>${pagina.mudancas.map((m) =>
+        itemDoHistorico(
+          m,
+          fuso,
+          estados.get(m.id) ?? [],
+          m.avisoNaLigacao ? notaDaLigacao(primeiraLigacaoEm, textoLigada) : null,
+        ),
+      )}</ul>`
 }
 ${proximo === null ? "" : html`<p class="pn-links"><a href="${URL_HISTORICO}?c=${proximo.criadoEm.getTime()}_${proximo.id}">Mudanças mais antigas</a></p>`}
 </section>
@@ -175,6 +215,19 @@ ${proximo === null ? "" : html`<p class="pn-links"><a href="${URL_HISTORICO}?c=$
       return naoAchouMudanca(reply);
     }
     const fuso = await fusoDaEmpresa(empresaId);
+    if (!m.legivel) {
+      // Versão mais nova: só o texto, sem tabela nem formulário (GET 200; POST 409 com o mesmo texto).
+      return entregarPagina(req, reply, {
+        ...(e.status ? { status: e.status } : {}),
+        titulo: "Desfazer mudança",
+        largura: "larga",
+        conteudo: () => html`<section class="ax-cartao pn-bloco">
+<p class="ax-intro"><strong>${m.autorNome}</strong>, ${formatarDiaHora(m.criadoEm, fuso)}</p>
+<p class="ax-nota">${TEXTO_VERSAO_NOVA}</p>
+</section>
+<p class="pn-links"><a href="${URL_HISTORICO}">Voltar ao histórico</a></p>`,
+      });
+    }
     return entregarPagina(req, reply, {
       ...(e.status ? { status: e.status } : {}),
       titulo: "Desfazer mudança",
@@ -253,6 +306,23 @@ ${formulario({ acao: `${URL_HISTORICO}/${m.id}/desfazer`, csrf, filhos: botao("D
           return paginaDaConfirmacao(req, reply, empresaId, req.params.id, {
             status: 409,
             mensagem: TEXTO_NOME_REPETIDO,
+            comFormulario: false,
+          });
+        case "tem_agendamento":
+          return paginaDaConfirmacao(req, reply, empresaId, req.params.id, {
+            status: 409,
+            mensagem: TEXTO_TEM_AGENDAMENTO,
+            comFormulario: false,
+          });
+        case "minimo_incompleto":
+          return paginaDaConfirmacao(req, reply, empresaId, req.params.id, {
+            status: 409,
+            mensagem: TEXTO_MINIMO_INCOMPLETO,
+            comFormulario: false,
+          });
+        case "versao_nova":
+          return paginaDaConfirmacao(req, reply, empresaId, req.params.id, {
+            status: 409,
             comFormulario: false,
           });
         default: {

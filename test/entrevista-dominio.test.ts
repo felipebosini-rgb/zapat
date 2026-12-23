@@ -248,15 +248,41 @@ describe("EN-P5 pular e começar", () => {
 });
 
 describe("EN-P6 mudança que resolve um assunto opcional", () => {
+  const ENDERECO = [
+    { alvo: "empresa" as const, antes: { endereco: null }, depois: { endereco: "Rua 1, 10" } },
+  ];
+  const NOME = [
+    {
+      alvo: "secretaria" as const,
+      antes: { nomeAtendente: "Ana" },
+      depois: { nomeAtendente: "Bia" },
+    },
+  ];
+  const TOM = [
+    {
+      alvo: "secretaria" as const,
+      antes: { tom: "informal" as const },
+      depois: { tom: "formal" as const },
+    },
+  ];
+
   it("contato, políticas e perguntas: só mudar_informacao; descontos: mudar_desconto ou mudar_perguntas", () => {
-    expect(mudancaResolveBloco("contato", "mudar_informacao")).toBe(true);
-    expect(mudancaResolveBloco("politicas", "mudar_informacao")).toBe(true);
-    expect(mudancaResolveBloco("perguntas", "mudar_informacao")).toBe(true);
-    expect(mudancaResolveBloco("politicas", "mudar_desconto")).toBe(false);
-    expect(mudancaResolveBloco("descontos", "mudar_desconto")).toBe(true);
-    expect(mudancaResolveBloco("descontos", "mudar_perguntas")).toBe(true);
-    expect(mudancaResolveBloco("descontos", "mudar_informacao")).toBe(false);
-    expect(mudancaResolveBloco("contato", "mudar_preco")).toBe(false);
+    expect(mudancaResolveBloco("contato", "mudar_informacao", [])).toBe(true);
+    expect(mudancaResolveBloco("politicas", "mudar_informacao", [])).toBe(true);
+    expect(mudancaResolveBloco("perguntas", "mudar_informacao", [])).toBe(true);
+    expect(mudancaResolveBloco("politicas", "mudar_desconto", [])).toBe(false);
+    expect(mudancaResolveBloco("descontos", "mudar_desconto", [])).toBe(true);
+    expect(mudancaResolveBloco("descontos", "mudar_perguntas", [])).toBe(true);
+    expect(mudancaResolveBloco("descontos", "mudar_informacao", [])).toBe(false);
+    expect(mudancaResolveBloco("contato", "mudar_preco", [])).toBe(false);
+  });
+
+  it("contato resolve com mudar_atendimento que tem item de empresa (o endereço); nome ou tom sozinhos não resolvem", () => {
+    expect(mudancaResolveBloco("contato", "mudar_atendimento", ENDERECO)).toBe(true);
+    expect(mudancaResolveBloco("contato", "mudar_atendimento", NOME)).toBe(false);
+    expect(mudancaResolveBloco("contato", "mudar_atendimento", TOM)).toBe(false);
+    expect(mudancaResolveBloco("contato", "mudar_atendimento", [...NOME, ...ENDERECO])).toBe(true);
+    expect(mudancaResolveBloco("politicas", "mudar_atendimento", ENDERECO)).toBe(false);
   });
 });
 
