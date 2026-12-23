@@ -978,7 +978,8 @@ Os modelos de ramo ficam em `src/dominio/ramos.ts`, no código, e `src/secretari
 ### Limites conhecidos
 
 - Um serviço desativado entre a leitura e a gravação ainda entra na lista do profissional. Inofensivo: só serviço ativo conta no mínimo e aparece para o cliente.
-- `mudar_equipe` cabe até cerca de 130 vínculos (a ação guarda até 20.000 caracteres). A PR C precisa de um texto próprio para a recusa.
+- `mudar_equipe` cabe de 60 a 130 vínculos, conforme o tamanho dos nomes: o resumo mostrado ao dono (4.000 caracteres) estoura antes dos dados da ação (20.000). A PR C precisa de um texto próprio para a recusa.
+- Se alguém liga a secretária enquanto um desfazer ainda grava, a mudança desfeita mostra a nota "Primeira ligação" no histórico sem dever. O e-mail sai com o preço certo.
 - `lerConfiguracao` ainda não traz perguntas nem vínculos (PR C).
 
 ## Cobrança na reserva (fatia B1, PR A)
