@@ -982,7 +982,7 @@ Os modelos de ramo ficam em `src/dominio/ramos.ts`, no código, e `src/secretari
 - Se alguém liga a secretária enquanto um desfazer ainda grava, a mudança desfeita mostra a nota "Primeira ligação" no histórico sem dever. O e-mail sai com o preço certo.
 - `lerConfiguracao` ainda não traz perguntas nem vínculos (PR C).
 
-## Cobrança na reserva (fatia B1, PR A)
+## Cobrança na reserva (fatia B1, PRs A e B)
 
 Migração `20270110000001_cobranca_na_reserva.sql`. Código: `src/dominio/pagamento.ts` (regras puras), `src/db/cobrancas.ts` (dentro da transação de quem marca), `src/db/pagamentos.ts` (resolver, liberar, checkout) e `src/pagamento/checkout.ts` (abre o pagamento, com a chamada ao Mercado Pago injetada). Decisões: `decisoes.md`, seção 26.
 
@@ -1031,11 +1031,42 @@ Empresa (`FOR SHARE`), cliente (consultiva 7301, só ao marcar), conexão (`FOR 
 
 No COMMIT, um pagamento que vira `confirmou` exige o agendamento `confirmado`, e um que vira `devolver` exige a devolução. Atualizar taxa ou situação depois, sem mudar o destino, não confere de novo: o dono pode ter cancelado o atendimento pago.
 
+### Conversa com o Mercado Pago (PR B)
+
+Migração `20270110000002_ligar_mercado_pago.sql` (só `mp_autorizacoes`). A rede nunca roda dentro de `comEmpresa`: cada passo reserva numa transação curta, chama o Mercado Pago fora dela e grava o resultado em outra.
+
+| Peça | Código |
+| --- | --- |
+| Porta, adaptador real e falso | `src/pagamento/{provedor,mercado-pago,falso}.ts` |
+| Chaves da conta: ligar, renovar, desligar, apagar | `src/db/mp-conexoes.ts`, `src/pagamento/acesso.ts` |
+| Conferir uma cobrança | `src/db/conferencias.ts`, `src/pagamento/conferencia.ts` |
+| Devolver | `src/db/devolucoes.ts`, `src/pagamento/devolucao.ts` |
+| Laço | `src/db/fila-pagamentos.ts`, `src/pagamento/laco.ts` |
+| Fachada que as rotas usam | `src/pagamento/online.ts` (`painel.pagamento`; `null` = desligado neste ambiente) |
+| Rotas | `src/web/rotas/{aviso-mercado-pago,pagamento,link-marcacao}.ts` |
+
+- **`mp_autorizacoes`**: a tentativa de ligar a conta. Uma vez, 10 minutos, só pela mesma pessoa, sessão e empresa. Guarda o hash do estado e o verificador PKCE cifrado. Sem auditoria, como `mp_chaves`: é credencial.
+- **Reserva de tarefa:** 60 s (`conferindo_ate`, `enviando_ate`, `renovando_ate`). Se o processo cair, outro toma quando ela vence. Quem fecha confere que a reserva ainda é a sua, comparando o instante como texto: o `Date` do Node perde os microssegundos.
+- **Conferir:** consulta pelo id o que os avisos trouxeram e os pagamentos ainda em aberto, e depois busca pela referência. O que se achou é resolvido mesmo se outra parte falhou. Falha não gasta um ponto da conferência: repete em 1, 2, 5, 15 e 60 min. Aviso que chega no meio (`avisos_seq` mudou) faz conferir de novo na hora.
+- **Devolver:** a tentativa é contada antes do envio, e da segunda em diante consulta o pagamento primeiro. São 12 tentativas em 6,36 dias; depois, `falhou`. Pagamento contestado (`charged_back`) visto na consulta conta como tentativa e não manda pedido.
+- **Chave recusada (401):** renova uma vez e repete uma vez. Não deu: `sem_acesso`, e as tarefas da conta param (adiadas de 24 em 24 h) até religar, ou até uma renovação que já estava em curso dar certo. A tarefa do laço renova 30 dias antes do vencimento; recusa ali só marca `renovacao_recusada`, porque a chave em uso ainda pode valer.
+- **Validade curta:** chave que vale 60 dias ou menos só entra na fila do laço depois de metade da validade (`renovando_ate`). Um 401 renova na hora: só o segura uma espera de até 5 min. Sem a espera a fila a daria sempre por vencida e o laço giraria sem parar.
+- **Ambiente:** a conta só cobra, confere e devolve se o `ambiente` dela for o da configuração (`criarAcessoMp`, `conexaoLigadaNaTransacao`).
+- **Trocar ou desligar a conta:** a antiga fica `encerrando` e guarda a chave por 30 dias, e mais enquanto houver cobrança aberta ou devolução pendente. Religar a mesma conta revive a mesma linha e acorda as conferências, as devoluções e os avisos que ficaram sem consulta.
+- **Laço:** duas voltas independentes, `liberar` (só banco) e rede (até 4 tarefas ao mesmo tempo, uma por empresa). Tarefa que lança erro fica 60 s de fora. Só `main.ts` inicia.
+- **Aviso** (`POST /avisos/mercado-pago/:referencia`): só diz o que consultar. O corpo é descartado; valor e situação vêm sempre da consulta ao Mercado Pago.
+
 ### Limites conhecidos
 
 - A diferença entre `>=` e `>` em `reserva_ate` é de um microssegundo e nenhum teste a separa.
 - O dono do banco pode desligar os gatilhos, como nas outras fatias.
 - Cancelada enquanto a cobrança ainda está `criando` e o processo caiu: a cobrança fica `criando`, sem endereço e sem tarefa. Ninguém tem como pagá-la.
+- A janela de 30 dias da renovação está escrita na migração `...0001` (gatilho da fila) e em `mp-conexoes.ts`: mude as duas juntas.
+- Processo que cai entre a resposta de uma renovação e a gravação perde a chave nova: a renovação seguinte é recusada e o dono precisa religar. A folga de 30 dias serve para isso.
+- Situação de pagamento que o Mercado Pago inventar depois é `resposta_invalida`: a conferência repete e a cobrança não encerra até o código conhecê-la.
+- A busca por referência lê até 200 pagamentos por cobrança, e o laço até 500 tarefas por vez: uma empresa com mais de 500 vencidas atrasa as outras.
+- Cobrança que ficou numa conta de outro ambiente (configuração trocada com reserva aberta) é conferida de hora em hora sem sucesso, e a devolução dela termina `falhou`. Só acontece em ambiente de teste.
+- `mp_autorizacoes` só cresce (nada se apaga, R10).
 
 ### Para testes
 

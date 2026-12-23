@@ -553,26 +553,41 @@ ${entrada({ nome: "whatsapp", rotulo: "Seu WhatsApp, com DDD", tipo: "tel", valo
         }
 
         const pedido = campo(corpo, "pedido");
-        const resultado = await marcarPeloLink(
-          link.empresaId,
-          {
-            servicoId: e.servico.id,
-            profissionalId: e.profissional.id,
-            inicio,
-            nome,
-            telefone: campo(corpo, "whatsapp"),
-          },
-          pedido,
-        );
+        const dados = {
+          servicoId: e.servico.id,
+          profissionalId: e.profissional.id,
+          inicio,
+          nome,
+          telefone: campo(corpo, "whatsapp"),
+        };
+        // Sem pagamento ligado neste ambiente, a marcação é a de sempre (recusa serviço pago). Com ele,
+        // o serviço pago fica reservado e o endereço do pagamento é pedido ao Mercado Pago fora da transação.
+        const pagamento = req.server.painel.pagamento;
+        const resultado =
+          pagamento === null
+            ? await marcarPeloLink(link.empresaId, dados, pedido)
+            : await pagamento.marcarPeloLink(link.empresaId, dados, pedido);
         if (!resultado.ok) {
           return recusaNeutra(reply, negocio, tema, link, e);
         }
-        // Com pagamento (serviço que cobra online) a gestão mostra a espera, e não "confirmado".
         const destino = urlDaGestao(link.codigo, resultado.token);
-        return reply.redirect(
-          resultado.pagamento === null ? `${destino}?confirmado=1` : destino,
-          303,
+        if (resultado.pagamento === null) {
+          return reply.redirect(`${destino}?confirmado=1`, 303);
+        }
+        // Repetido (duplo clique): só lê a gestão, sem abrir o pagamento de novo.
+        if (resultado.repetido) {
+          return reply.redirect(destino, 303);
+        }
+        if (pagamento === null) {
+          // Não há como chegar aqui sem pagamento ligado (a marcação recusa serviço pago): falha fechada.
+          throw new Error("serviço pago marcado sem pagamento ligado");
+        }
+        // Nunca vai direto ao Mercado Pago: a gestão mostra o botão "Pagar" quando o endereço existe.
+        const aberto = await pagamento.abrirPagamento(
+          link.empresaId,
+          resultado.pagamento.cobrancaId,
         );
+        return reply.redirect(aberto.ok ? destino : `${destino}?pagamento=falhou`, 303);
       }),
     ),
   );
@@ -665,7 +680,12 @@ ${pagar}
             break;
           }
           case "expirado":
-            conteudo = html`${avisoDevolucao}<div class="ax-cartao"><p class="ax-intro">O prazo para pagar passou e o horário foi liberado.</p><p class="ax-nota">Se quiser, <a href="/agendar/${link.codigo}">escolha outro horário</a>.</p></div>`;
+            // `?pagamento=falhou` (a volta da marcação sem endereço) muda só este texto.
+            conteudo = html`${avisoDevolucao}<div class="ax-cartao">${
+              consulta?.pagamento === "falhou"
+                ? html`<p class="ax-intro">Não conseguimos abrir o pagamento agora, e o horário foi liberado. Nada foi cobrado.</p>`
+                : html`<p class="ax-intro">O prazo para pagar passou e o horário foi liberado.</p>`
+            }<p class="ax-nota">Se quiser, <a href="/agendar/${link.codigo}">escolha outro horário</a>.</p></div>`;
             break;
         }
         return pagina(reply, 200, paginaDoNegocio(negocio, tema, "Seu agendamento", conteudo));

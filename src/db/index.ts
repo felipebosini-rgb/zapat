@@ -108,6 +108,7 @@ export {
   ErroSemPermissao,
   plataforma,
 } from "./plataforma.ts";
+export { executorPadrao } from "./pool.ts";
 export type {
   AgendamentoDoCliente,
   DadosProposta,

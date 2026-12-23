@@ -1,3 +1,4 @@
+import type { AmbienteMp } from "./dominio/pagamento.ts";
 import { LIMITE_MENSAGENS_SIMULADOR_POR_DIA } from "./dominio/secretaria.ts";
 import { MODELO_HAIKU, MODELO_SONNET, modeloTemPreco } from "./secretaria/precos.ts";
 
@@ -409,4 +410,87 @@ export function lerFotosDir(env: Ambiente = process.env): string | null {
 export function lerChaveAnthropic(env: Ambiente = process.env): string | null {
   const v = env.ANTHROPIC_API_KEY?.trim();
   return v ? v : null;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Configuração do Mercado Pago (fatia B1, PR B). Tudo ou nada: as mensagens dizem os NOMES que
+// faltam, nunca os valores.
+// ---------------------------------------------------------------------------------------------
+
+export type ConfigMercadoPago =
+  | { readonly modo: "falso"; readonly ambiente: "teste"; readonly segredoAviso: string }
+  | {
+      readonly modo: "real";
+      readonly ambiente: AmbienteMp;
+      readonly clientId: string;
+      readonly clientSecret: string;
+      readonly segredoAviso: string;
+    };
+
+const SEGREDO_AVISO_FALSO = "segredo-do-mp-falso";
+const VARIAVEIS_MERCADO_PAGO = [
+  "MERCADO_PAGO_CLIENT_ID",
+  "MERCADO_PAGO_CLIENT_SECRET",
+  "MERCADO_PAGO_SEGREDO_AVISO",
+  "MERCADO_PAGO_AMBIENTE",
+] as const;
+
+function valorDe(env: Ambiente, nome: string): string {
+  return env[nome]?.trim() ?? "";
+}
+
+/**
+ * Lê a configuração do Mercado Pago. `null`: sem nenhuma variável (o pagamento fica desligado).
+ * `falso`: modo em memória para desenvolvimento e testes; recusado com o painel em produção, e as
+ * outras quatro variáveis são ignoradas. `real`: as quatro juntas, com o painel em https.
+ */
+export function lerConfigMercadoPago(
+  env: Ambiente,
+  painel: Pick<ConfigPainel, "ambiente" | "painelUrlBase">,
+): ConfigMercadoPago | null {
+  const modo = valorDe(env, "MERCADO_PAGO_MODO");
+  if (modo !== "" && modo !== "real" && modo !== "falso") {
+    throw new ConfigInvalidaError("MERCADO_PAGO_MODO deve ser falso ou real");
+  }
+  if (modo === "falso") {
+    if (painel.ambiente === "producao") {
+      throw new ConfigInvalidaError("MERCADO_PAGO_MODO=falso não vale em produção");
+    }
+    return { modo: "falso", ambiente: "teste", segredoAviso: SEGREDO_AVISO_FALSO };
+  }
+
+  const presentes = VARIAVEIS_MERCADO_PAGO.filter((nome) => valorDe(env, nome) !== "");
+  if (presentes.length === 0) {
+    if (modo === "real") {
+      throw new ConfigInvalidaError(
+        `MERCADO_PAGO_MODO=real exige ${VARIAVEIS_MERCADO_PAGO.join(", ")}`,
+      );
+    }
+    return null;
+  }
+  const faltam = VARIAVEIS_MERCADO_PAGO.filter((nome) => !presentes.includes(nome));
+  if (faltam.length > 0) {
+    throw new ConfigInvalidaError(`Mercado Pago incompleto: faltam ${faltam.join(", ")}`);
+  }
+
+  const ambiente = valorDe(env, "MERCADO_PAGO_AMBIENTE");
+  if (ambiente !== "teste" && ambiente !== "producao") {
+    throw new ConfigInvalidaError("MERCADO_PAGO_AMBIENTE deve ser teste ou producao");
+  }
+  // Conta de teste aceita cartão de teste: com o painel em produção, ela não cobraria dinheiro de
+  // verdade, mas confirmaria horário sem pagamento. Recusa a subida (a mensagem não traz valores).
+  if (ambiente === "teste" && painel.ambiente === "producao") {
+    throw new ConfigInvalidaError("MERCADO_PAGO_AMBIENTE=teste não vale com o painel em produção");
+  }
+  // O MP não avisa por http: o aviso e a volta precisam de um painel em https.
+  if (!painel.painelUrlBase.startsWith("https://")) {
+    throw new ConfigInvalidaError("Mercado Pago exige PAINEL_URL_BASE em https");
+  }
+  return {
+    modo: "real",
+    ambiente,
+    clientId: valorDe(env, "MERCADO_PAGO_CLIENT_ID"),
+    clientSecret: valorDe(env, "MERCADO_PAGO_CLIENT_SECRET"),
+    segredoAviso: valorDe(env, "MERCADO_PAGO_SEGREDO_AVISO"),
+  };
 }
