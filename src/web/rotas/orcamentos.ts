@@ -117,6 +117,8 @@ const ehChaveMensagem = (v: unknown): v is ChaveMensagem =>
 const MENSAGENS_DAS_REGRAS = {
   regras: "Regras da empresa guardadas.",
   servico: "Regras do serviço guardadas.",
+  servico_sem_cobranca:
+    "Regras do serviço guardadas. A cobrança online deste serviço foi desligada, porque ela só funciona com preço fixo acima de zero.",
 } as const;
 type ChaveRegras = keyof typeof MENSAGENS_DAS_REGRAS;
 const ehChaveRegras = (v: unknown): v is ChaveRegras =>
@@ -675,7 +677,7 @@ ${servicos.map((s) => formularioDoServico(s, csrf, regras, e))}
     const perguntas = comErro?.digitado.perguntas ?? s.perguntas.join("\n");
     return html`<div class="pn-orc-servico" id="s-${s.id}">
 <h3>${s.nome} <span class="ax-nota">(tabela: ${formatarReais(s.precoCentavos)})</span></h3>
-${e.ok === "servico" && e.okServicoId === s.id ? avisoOk(MENSAGENS_DAS_REGRAS.servico) : ""}
+${(e.ok === "servico" || e.ok === "servico_sem_cobranca") && e.okServicoId === s.id ? avisoOk(MENSAGENS_DAS_REGRAS[e.ok]) : ""}
 ${formulario({
   acao: `${BASE}/regras/servico/${s.id}`,
   csrf,
@@ -812,7 +814,8 @@ ${botao("Guardar este serviço", "linha")}`,
         perguntas,
       });
       if (r.ok) {
-        return reply.redirect(`${BASE}/regras?ok=servico&s=${servicoId}#s-${servicoId}`, 303);
+        const chave = r.cobrancaDesligada ? "servico_sem_cobranca" : "servico";
+        return reply.redirect(`${BASE}/regras?ok=${chave}&s=${servicoId}#s-${servicoId}`, 303);
       }
       if (r.motivo === "nao_encontrado") {
         return naoEncontrada(

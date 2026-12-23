@@ -106,7 +106,6 @@ export interface PaginaDeMudancas {
 
 /** Resultado interno da rotina de 3.3: `divergencias` só existe para o desfazer. */
 type Conferencia =
-  | { readonly ok: true }
   | {
       readonly ok: false;
       readonly motivo:
@@ -116,7 +115,9 @@ type Conferencia =
         | "dado_invalido"
         | "preco_zerado";
       readonly divergencias: readonly ItemMudanca[];
-    };
+    }
+  /** Os itens EFETIVOS: os da chamada, com o desligamento da cobrança que o sistema acrescentou. */
+  | { readonly ok: true; readonly itens: readonly ItemMudanca[] };
 
 type LinhaServico = {
   id: string;
@@ -126,6 +127,7 @@ type LinhaServico = {
   tipo_preco: string;
   ativo: boolean;
   desconto_maximo_pct: number | null;
+  cobrar_online: boolean;
 };
 type LinhaRegras = { desconto_maximo_pct: number; limite_dono_centavos: number | null };
 type LinhaSecretaria = {
@@ -157,6 +159,7 @@ const COLUNA_DO_CAMPO = {
   tipoPreco: "tipo_preco",
   ativo: "ativo",
   descontoMaximoPct: "desconto_maximo_pct",
+  cobrarOnline: "cobrar_online",
 } as const;
 
 const NOME_DA_TRAVA_DO_SERVICO = "servicos_empresa_nome_idx";
@@ -246,6 +249,45 @@ function deixaPrecoZero(item: ItemMudanca, servicos: ReadonlyMap<string, LinhaSe
 }
 
 /**
+ * Cobrança na reserva (etapa 3 da B1): o item tira o serviço do preço fixo acima de zero (preço ou
+ * forma) e a cobrança está ligada na linha travada. Acrescenta o desligamento ao item (antes
+ * ligada, depois desligada), para o histórico, o e-mail e o desfazer mostrarem a linha a mais.
+ * O item que já traz `cobrarOnline` (vindo do desfazer) fica como está; a conferência já passou.
+ */
+function acrescentarDesligamentoDaCobranca(
+  itens: readonly ItemMudanca[],
+  servicos: ReadonlyMap<string, LinhaServico>,
+): ItemMudanca[] {
+  return itens.map((item): ItemMudanca => {
+    if (item.alvo !== "servico" || item.antes === null) {
+      return item;
+    }
+    const antes = item.antes as CamposServico;
+    const depois = item.depois as CamposServico;
+    if (!("precoCentavos" in depois) && !("tipoPreco" in depois)) {
+      return item;
+    }
+    if ("cobrarOnline" in antes || "cobrarOnline" in depois) {
+      return item;
+    }
+    const linha = servicos.get(item.id);
+    if (!linha?.cobrar_online) {
+      return item;
+    }
+    const precoFinal = depois.precoCentavos ?? linha.preco_centavos;
+    const formaFinal = depois.tipoPreco ?? linha.tipo_preco;
+    if (formaFinal === "fixo" && precoFinal > 0) {
+      return item;
+    }
+    return {
+      ...item,
+      antes: { ...antes, cobrarOnline: true },
+      depois: { ...depois, cobrarOnline: false },
+    } as ItemMudanca;
+  });
+}
+
+/**
  * A rotina de 3.3 sobre uma lista de itens (ordem de D14): empresa existe (leitura simples), trava 1
  * (7306), SAVEPOINT, serviços por id, regras e secretária, linha da empresa (só com horário ou
  * endereço), conferência, D20, gravação. Divergência, nome repetido ou preço zero: `ROLLBACK TO
@@ -279,7 +321,8 @@ async function conferirEGravar(
     const servicos = new Map<string, LinhaServico>();
     if (idsServico.length > 0) {
       const r = await tx.query<LinhaServico>(
-        `SELECT id, nome, duracao_min, preco_centavos, tipo_preco, ativo, desconto_maximo_pct
+        `SELECT id, nome, duracao_min, preco_centavos, tipo_preco, ativo, desconto_maximo_pct,
+                cobrar_online
            FROM public.servicos WHERE id = ANY($1::uuid[]) ORDER BY id FOR NO KEY UPDATE`,
         [idsServico],
       );
@@ -447,8 +490,12 @@ async function conferirEGravar(
       return await recusar(aplicando ? "dado_invalido" : "preco_zerado");
     }
 
+    // Cobrança na reserva (etapa 3): depois do D20, o item que tira o preço fixo acima de zero
+    // com a cobrança ligada ganha o desligamento. Gravação e retorno usam os itens efetivos.
+    const efetivos = acrescentarDesligamentoDaCobranca(itens, servicos);
+
     // Gravação: serviços (atualiza e cria), depois vínculos, horários, regras, secretaria, empresa.
-    for (const item of itens) {
+    for (const item of efetivos) {
       if (item.alvo !== "servico") {
         continue;
       }
@@ -469,7 +516,8 @@ async function conferirEGravar(
              preco_centavos = CASE WHEN $6::boolean THEN $7::int ELSE preco_centavos END,
              tipo_preco = CASE WHEN $8::boolean THEN $9::text ELSE tipo_preco END,
              ativo = CASE WHEN $10::boolean THEN $11::boolean ELSE ativo END,
-             desconto_maximo_pct = CASE WHEN $12::boolean THEN $13::int ELSE desconto_maximo_pct END
+             desconto_maximo_pct = CASE WHEN $12::boolean THEN $13::int ELSE desconto_maximo_pct END,
+             cobrar_online = CASE WHEN $14::boolean THEN $15::boolean ELSE cobrar_online END
            WHERE id = $1`,
           [
             item.id,
@@ -485,11 +533,13 @@ async function conferirEGravar(
             d.ativo ?? null,
             mexe("descontoMaximoPct"),
             d.descontoMaximoPct ?? null,
+            mexe("cobrarOnline"),
+            d.cobrarOnline ?? null,
           ],
         );
       }
     }
-    for (const item of itens) {
+    for (const item of efetivos) {
       if (item.alvo !== "servico_equipe") {
         continue;
       }
@@ -500,7 +550,7 @@ async function conferirEGravar(
         );
       }
     }
-    for (const item of itens) {
+    for (const item of efetivos) {
       if (item.alvo !== "horario") {
         continue;
       }
@@ -515,7 +565,7 @@ async function conferirEGravar(
         );
       }
     }
-    for (const item of itens) {
+    for (const item of efetivos) {
       if (item.alvo === "regras") {
         const d = item.depois as Record<string, unknown>;
         await tx.query(
@@ -561,7 +611,7 @@ async function conferirEGravar(
       }
     }
     await tx.query("RELEASE SAVEPOINT mudancas_itens");
-    return { ok: true };
+    return { ok: true, itens: efetivos };
   } catch (e) {
     if (ehErroDeBanco(e, "23505", NOME_DA_TRAVA_DO_SERVICO)) {
       return await recusar("nome_repetido");
@@ -644,9 +694,10 @@ export function criarMudancasConfig({ comEmpresa }: OpcoesMudancasConfig): Mudan
         }
         return { ok: false, motivo: conferido.motivo };
       }
-      // Passo 3: o nome do autor e os donos ativos (para os avisos).
+      // Passo 3: o nome do autor e os donos ativos (para os avisos). Vale o que foi gravado.
+      const efetivos = conferido.itens;
       const { nome, donos } = await autorDe(tx, p.contaId);
-      const dinheiro = mexeEmDinheiro(itens);
+      const dinheiro = mexeEmDinheiro(efetivos);
       const r = await tx.query<{ id: string }>(
         `INSERT INTO public.mudancas_config
            (empresa_id, origem, acao_id, conta_id, autor_nome, tipo, itens, dinheiro, resumo)
@@ -658,7 +709,7 @@ export function criarMudancasConfig({ comEmpresa }: OpcoesMudancasConfig): Mudan
           p.contaId,
           nome,
           p.tipo,
-          JSON.stringify(itens),
+          JSON.stringify(efetivos),
           dinheiro,
           resumo,
         ],
@@ -721,8 +772,9 @@ export function criarMudancasConfig({ comEmpresa }: OpcoesMudancasConfig): Mudan
             }
             return { ok: false, motivo: conferido.motivo };
           }
+          const efetivos = conferido.itens;
           const { nome } = await autorDe(tx, contaId);
-          const dinheiro = mexeEmDinheiro(invertidos);
+          const dinheiro = mexeEmDinheiro(efetivos);
           const nova = await tx.query<{ id: string }>(
             `INSERT INTO public.mudancas_config
                (empresa_id, origem, desfaz_id, conta_id, autor_nome, tipo, itens, dinheiro, resumo)
@@ -734,9 +786,9 @@ export function criarMudancasConfig({ comEmpresa }: OpcoesMudancasConfig): Mudan
               contaId,
               nome,
               original.tipo,
-              JSON.stringify(invertidos),
+              JSON.stringify(efetivos),
               dinheiro,
-              resumoDoDesfazer(invertidos),
+              resumoDoDesfazer(efetivos),
             ],
           );
           return { ok: true, mudancaId: String(nova.rows[0]?.id) };

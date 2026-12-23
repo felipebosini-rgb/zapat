@@ -165,7 +165,7 @@ export interface DadosRegrasDoServico {
 }
 
 export type ResultadoRegrasDoServico =
-  | { readonly ok: true }
+  | { readonly ok: true; readonly cobrancaDesligada?: true }
   | {
       readonly ok: false;
       readonly motivo: "nao_encontrado" | "tipo_preco" | "desconto_maximo" | "perguntas";
@@ -846,13 +846,31 @@ export function criarOrcamentosPainel({
       return naEmpresa(
         empresaId,
         async (tx): Promise<ResultadoRegrasDoServico> => {
-          const { rowCount } = await tx.query(
+          // Lê antes de gravar, com a linha travada: a cobrança online só fica ligada com preço
+          // fixo acima de zero, e o aviso "cobrança desligada" sai só quando este salvamento a desliga.
+          const antes = await tx.query<{ cobrar_online: boolean }>(
+            "SELECT cobrar_online FROM public.servicos WHERE empresa_id = $1 AND id = $2 FOR NO KEY UPDATE",
+            [empresaId, servicoId],
+          );
+          const linhaAntes = antes.rows[0];
+          if (linhaAntes === undefined) {
+            return { ok: false, motivo: "nao_encontrado" };
+          }
+          const r = await tx.query<{ cobrar_online: boolean }>(
             `UPDATE public.servicos
-                SET tipo_preco = $3, desconto_maximo_pct = $4, perguntas_orcamento = $5::text[]
-              WHERE empresa_id = $1 AND id = $2`,
+                SET tipo_preco = $3, desconto_maximo_pct = $4, perguntas_orcamento = $5::text[],
+                    cobrar_online = cobrar_online AND $3 = 'fixo' AND preco_centavos > 0
+              WHERE empresa_id = $1 AND id = $2
+              RETURNING cobrar_online`,
             [empresaId, servicoId, dados.tipoPreco, desconto, perguntas],
           );
-          return (rowCount ?? 0) > 0 ? { ok: true } : { ok: false, motivo: "nao_encontrado" };
+          const depois = r.rows[0];
+          if (depois === undefined) {
+            return { ok: false, motivo: "nao_encontrado" };
+          }
+          return linhaAntes.cobrar_online && !depois.cobrar_online
+            ? { ok: true, cobrancaDesligada: true }
+            : { ok: true };
         },
         conta,
       );

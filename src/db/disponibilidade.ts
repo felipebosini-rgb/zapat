@@ -270,6 +270,8 @@ export async function horarioLivreNaTransacao(
 export interface ServicoDoProfissional {
   readonly duracaoMin: number;
   readonly precoCentavos: number;
+  /** O serviço cobra online (exige pagamento na reserva). */
+  readonly cobrarOnline: boolean;
 }
 
 /** Serviço ativo que o profissional ativo faz (sem travar nada). `null` = não vale. */
@@ -278,8 +280,12 @@ export async function servicoDoProfissionalNaTransacao(
   servicoId: string,
   profissionalId: string,
 ): Promise<ServicoDoProfissional | null> {
-  const { rows } = await tx.query<{ duracao_min: number; preco_centavos: number }>(
-    `SELECT s.duracao_min, s.preco_centavos
+  const { rows } = await tx.query<{
+    duracao_min: number;
+    preco_centavos: number;
+    cobrar_online: boolean;
+  }>(
+    `SELECT s.duracao_min, s.preco_centavos, s.cobrar_online
        FROM public.servicos s
        JOIN public.profissionais_servicos ps
          ON ps.empresa_id = s.empresa_id AND ps.servico_id = s.id
@@ -291,5 +297,9 @@ export async function servicoDoProfissionalNaTransacao(
   const linha = rows[0];
   return linha === undefined
     ? null
-    : { duracaoMin: linha.duracao_min, precoCentavos: linha.preco_centavos };
+    : {
+        duracaoMin: linha.duracao_min,
+        precoCentavos: linha.preco_centavos,
+        cobrarOnline: linha.cobrar_online === true,
+      };
 }

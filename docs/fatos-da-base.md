@@ -38,6 +38,12 @@ Armadilhas já medidas neste repositório, com origem e data. Só entra o que fo
 - **`horarios_funcionamento` devolve `time` como "08:00:00".** Ler com `to_char(inicio, 'HH24:MI')` para comparar com "08:00". Atendimento fora do funcionamento é recusado pelo banco. Origem: briefing da C-2 (medição da coordenação), 22/12/2026.
 - **Fuso e `mesmoDia`.** Trocar o fuso da empresa por SQL depois de marcar um atendimento que cruza a meia-noite local muda a leitura: sábado aberto até 23:30, atendimento das 22:45, fuso `America/Noronha`, lido como 23:45 a 00:15 com `mesmoDia` falso. Pelo painel a troca é recusada com atendimento futuro, então o caso não acontece por ali; o risco é o aviso "fica fora do horário" contar a menos. Origem: revisão 3 da PR C, 22/12/2026.
 
+- **Permissão de coluna vem antes do gatilho.** UPDATE do app em coluna sem GRANT dá 42501 e o gatilho BEFORE nem roda; para testar o gatilho, grave como dono. Origem: fatia B1 PR A, 22/12/2026.
+- **`servicos` tem `GRANT UPDATE` na tabela inteira** (`20261218000002_configuracao.sql`): coluna nova já nasce alterável pelo app, ao contrário de `empresas`, que lista colunas. Origem: idem.
+- **O relógio do banco (`clock_timestamp()`) não deixa testar o instante exato de um limite.** Mutante de `>=` por `>` contra ele sobrevive; teste um pouco antes e um pouco depois. Origem: idem.
+- **Dois clones no mesmo ambiente:** crie um banco `*_teste` por clone (dono `zapat_owner`) e aponte `DATABASE_URL_*_TESTE` para ele; o Vitest não sobrescreve variável já definida. O dbmate exige `?sslmode=disable`. Origem: idem.
+- **`mp_pagamento` só aceita de 1 a 20 dígitos**; identificador de teste como "B1" é recusado. Origem: idem.
+
 ## Modelo e ferramentas
 
 - **Com `strict: true`, o modelo escreve os campos na ordem de `properties`.** Um campo opcional que vem antes de outro que o modelo escreve primeiro some, sem erro. Em ordem alfabética, `hora_fim` nunca chegou em `preparar_bloqueio` (0 de 16; 16 de 16 na ordem natural, Haiku 5.5 e Sonnet 5.5) e `validade_dias` sumiu em 8 de 8 no Haiku. Declare os campos na ordem em que uma pessoa os escreveria. As ferramentas da secretária de clientes (`src/secretaria/ferramentas.ts`) ainda ordenam tudo: hoje só `ver_horarios` tem opcional no meio (`profissional_id`). Origem: suíte real do dono, 22/12/2026.
@@ -47,6 +53,10 @@ Armadilhas já medidas neste repositório, com origem e data. Só entra o que fo
 - **Ferramentas estritas têm teto na API.** Com 22 estritas, a API recusa com "Too many strict tools"; com 20, com "compiled grammar is too large"; com 14, passa. As 8 de configuração do Modo Dono vão com `estrita: false` e o Zod confere (D61). Origem: PR C, medido pela coordenação em 22/12/2026.
 - **Campo opcional no meio de uma lista estrita some.** Em `preparar_bloqueio`, `profissional` era opcional e vinha antes de outro campo obrigatório: o modelo pulava e não voltava (0 de 7 certas no Haiku). Obrigatório no esquema, 11 de 11. O Zod continua aceitando sem ele (D88). Origem: correção 5 da PR C, medido com a API em 22/12/2026.
 - **Preço escrito igual a uma duração não vira preço.** Em "Cadastra sobrancelha, 30 min, 40 reais", o valor "30" (o da duração) é recusado pela ferramenta de serviço novo e nada é criado. Origem: suíte de dono, roteiro 18, 22/12/2026.
+
+- **Carga de marcação pelo link precisa de um telefone por rodada.** O link recusa o 3º agendamento futuro do mesmo telefone; com nove telefones, a carga esgotava a marcação paga. Origem: B1 PR A (PG35), 23/12/2026.
+- **Teste de carga precisa exigir um mínimo de sucessos por operação.** No PG35 a mudança por mensagem voltava `dado_invalido` em 200 de 200 (o item tinha `antes` igual a `depois`) e o teste passava, porque descartava o resultado. Origem: B1 PR A, 23/12/2026.
+- **`UPDATE` que espera outra transação reavalia o `WHERE` com a linha nova.** Repita no `WHERE` o status que você leu, não uma lista de status aceitos: com a lista, cancelar uma reserva cancelava a que acabara de ser paga. Origem: B1 PR A, 23/12/2026.
 
 ## Ambiente de nuvem (sessões do Claude)
 

@@ -24,6 +24,7 @@ import {
 import type { Tema } from "../../dominio/aparencia.ts";
 import { formatarReais } from "../../dominio/dinheiro.ts";
 import type { EmpresaId } from "../../dominio/empresa-id.ts";
+import type { MotivoDevolucao } from "../../dominio/pagamento.ts";
 import { normalizarTelefone } from "../../dominio/telefone.ts";
 import { lerUuid } from "../../dominio/uuid.ts";
 import { gerarCodigoLink, pareceCodigoLink } from "../../seguranca/token.ts";
@@ -311,6 +312,50 @@ export function registrarLinkMarcacao(
   // Marcar
   // -------------------------------------------------------------------------------------------
 
+  /** Os textos da devolução por motivo e situação: o que o cliente lê sobre o dinheiro que pagou. */
+  const TEXTO_DA_DEVOLUCAO: Readonly<
+    Record<MotivoDevolucao, Readonly<Record<"pendente" | "feita" | "falhou", string>>>
+  > = {
+    horario_ocupado: {
+      pendente:
+        "Recebemos seu pagamento, mas o horário não pôde ser mantido. O valor será devolvido.",
+      feita: "O valor pago foi devolvido.",
+      falhou: "Não conseguimos devolver o valor ainda. Fale com o estabelecimento.",
+    },
+    reserva_cancelada: {
+      pendente:
+        "Recebemos seu pagamento, mas o horário não pôde ser mantido. O valor será devolvido.",
+      feita: "O valor pago foi devolvido.",
+      falhou: "Não conseguimos devolver o valor ainda. Fale com o estabelecimento.",
+    },
+    pagamento_repetido: {
+      pendente: "Recebemos um pagamento a mais. Ele será devolvido.",
+      feita: "O pagamento feito a mais foi devolvido.",
+      falhou:
+        "Não conseguimos devolver o pagamento feito a mais ainda. Fale com o estabelecimento.",
+    },
+    valor_diferente: {
+      pendente: "O valor pago é diferente do valor cobrado e será devolvido.",
+      feita: "O pagamento de valor diferente foi devolvido.",
+      falhou:
+        "Não conseguimos devolver o pagamento de valor diferente ainda. Fale com o estabelecimento.",
+    },
+  };
+
+  /** O aviso da devolução na gestão: `pendente` e `falhou` em alerta, `feita` em confirmação. */
+  function avisoDaDevolucao(
+    estado: "pendente" | "feita" | "falhou" | null,
+    motivo: MotivoDevolucao | null,
+  ): HtmlSeguro | "" {
+    if (estado === null || motivo === null) {
+      return "";
+    }
+    const texto = TEXTO_DA_DEVOLUCAO[motivo][estado];
+    return estado === "feita"
+      ? html`<div class="ax-aviso ok" role="status">${texto}</div>`
+      : html`<div class="ax-aviso erro" role="alert">${texto}</div>`;
+  }
+
   /** Resposta neutra de uma recusa de marcar: a MESMA, qualquer que seja o motivo. */
   function recusaNeutra(
     reply: FastifyReply,
@@ -522,7 +567,12 @@ ${entrada({ nome: "whatsapp", rotulo: "Seu WhatsApp, com DDD", tipo: "tel", valo
         if (!resultado.ok) {
           return recusaNeutra(reply, negocio, tema, link, e);
         }
-        return reply.redirect(`${urlDaGestao(link.codigo, resultado.token)}?confirmado=1`, 303);
+        // Com pagamento (serviço que cobra online) a gestão mostra a espera, e não "confirmado".
+        const destino = urlDaGestao(link.codigo, resultado.token);
+        return reply.redirect(
+          resultado.pagamento === null ? `${destino}?confirmado=1` : destino,
+          303,
+        );
       }),
     ),
   );
@@ -552,45 +602,70 @@ ${entrada({ nome: "whatsapp", rotulo: "Seu WhatsApp, com DDD", tipo: "tel", valo
         const gestao = urlDaGestao(link.codigo, token);
         const enderecoCompleto = `${req.server.painel.config.painelUrlBase}${gestao}`;
         const consulta = req.query as Record<string, unknown> | null | undefined;
+        // `?confirmado=1` só vale para a reserva que já está confirmada: a que aguarda pagamento
+        // nunca mostra "confirmado", mesmo com o parâmetro na URL.
         const aviso =
           consulta?.confirmado === "1"
             ? "Agendamento confirmado."
             : consulta?.remarcado === "1"
               ? "Agendamento remarcado."
               : null;
-        const guarde =
-          aviso !== null && (g.estado === "ativo" || g.estado === "so_leitura")
-            ? html`<div class="pn-guarde">
-<div class="ax-aviso ok" role="status"><strong>${aviso}</strong> Guarde este link: é só seu e é o único jeito de cancelar ou remarcar pela internet.</div>
+        const bloco = (titulo: string): HtmlSeguro => html`<div class="pn-guarde">
+<div class="ax-aviso ok" role="status"><strong>${titulo}</strong> Guarde este link: é só seu e é o único jeito de cancelar ou remarcar pela internet.</div>
 <p class="pn-endereco-texto" aria-label="Endereço para cancelar ou remarcar">${enderecoCompleto}</p>
 <p class="ax-nota">Selecione e copie o endereço acima. Se perder este link, fale com o estabelecimento.</p>
-</div>`
-            : "";
+</div>`;
+        const guarde =
+          aviso !== null && (g.estado === "ativo" || g.estado === "so_leitura") ? bloco(aviso) : "";
+        // Devolução de qualquer pagamento da cobrança, em qualquer estado. O texto depende do motivo
+        // (um pagamento a mais não diz que o horário não ficou), e não do estado do agendamento.
+        const avisoDevolucao = avisoDaDevolucao(g.devolucao, g.devolucaoMotivo);
         let conteudo: HtmlSeguro;
         switch (g.estado) {
           case "ativo":
-            conteudo = html`${guarde}
+            conteudo = html`${avisoDevolucao}${guarde}
 <div class="ax-cartao">
 ${resumoDaGestao(g)}
+${g.pago ? html`<p class="ax-nota">Pagamento confirmado.</p>` : ""}
 <p class="ax-nota">Você pode remarcar ou cancelar por aqui até ${limiteLegivel(g.limite)}.</p>
-<p class="pn-links"><a class="ax-botao" href="${gestao}/remarcar">Remarcar</a><a class="ax-botao linha" href="${gestao}/cancelar">Cancelar agendamento</a></p>
+<p class="pn-links"><a class="ax-botao" href="${gestao}/remarcar">Remarcar</a>${g.pago ? html`<span class="ax-nota">Para cancelar, fale com o estabelecimento.</span>` : html`<a class="ax-botao linha" href="${gestao}/cancelar">Cancelar agendamento</a>`}</p>
 </div>`;
             break;
           case "so_leitura":
-            conteudo = html`${guarde}
+            conteudo = html`${avisoDevolucao}${guarde}
 <div class="ax-cartao">
 ${resumoDaGestao(g)}
+${g.pago ? html`<p class="ax-nota">Pagamento confirmado.</p>` : ""}
 <p class="ax-nota">O prazo para mudar por aqui já passou. Para mudar, fale com o estabelecimento.</p>
 </div>`;
             break;
           case "passado":
-            conteudo = html`<div class="ax-cartao"><p class="ax-intro">Este horário já passou.</p></div>`;
+            conteudo = html`${avisoDevolucao}<div class="ax-cartao"><p class="ax-intro">Este horário já passou.</p></div>`;
             break;
           case "cancelado":
-            conteudo = html`<div class="ax-cartao"><p class="ax-intro">Este agendamento foi cancelado.</p></div>`;
+            conteudo = html`${avisoDevolucao}<div class="ax-cartao"><p class="ax-intro">Este agendamento foi cancelado.</p></div>`;
             break;
           case "remarcado":
-            conteudo = html`<div class="ax-cartao"><p class="ax-intro">Este agendamento foi remarcado.</p><p class="ax-nota">Use o link novo que apareceu na remarcação, ou fale com o estabelecimento.</p></div>`;
+            conteudo = html`${avisoDevolucao}<div class="ax-cartao"><p class="ax-intro">Este agendamento foi remarcado.</p><p class="ax-nota">Use o link novo que apareceu na remarcação, ou fale com o estabelecimento.</p></div>`;
+            break;
+          case "aguardando_pagamento": {
+            // Pagar só vira botão se o endereço é https; sem ele, a página espera e se atualiza.
+            const pagar =
+              g.checkoutUrl?.startsWith("https://") === true
+                ? html`<p class="pn-links"><a class="ax-botao" href="${g.checkoutUrl}" rel="noreferrer">Pagar</a></p>
+<p class="ax-nota">Já pagou? Atualize esta página em instantes.</p>`
+                : html`<p class="ax-nota">Estamos abrindo o pagamento. <a href="${gestao}">Atualize esta página em instantes.</a></p>`;
+            const ate = g.reservaAte === null ? "" : g.reservaAte.slice(-5);
+            conteudo = html`${avisoDevolucao}${bloco("Horário reservado.")}
+<div class="ax-cartao">
+${resumoDaGestao(g)}
+<p class="ax-intro">Seu horário está reservado até ${ate}. Ele só fica confirmado depois do pagamento.</p>
+${pagar}
+</div>`;
+            break;
+          }
+          case "expirado":
+            conteudo = html`${avisoDevolucao}<div class="ax-cartao"><p class="ax-intro">O prazo para pagar passou e o horário foi liberado.</p><p class="ax-nota">Se quiser, <a href="/agendar/${link.codigo}">escolha outro horário</a>.</p></div>`;
             break;
         }
         return pagina(reply, 200, paginaDoNegocio(negocio, tema, "Seu agendamento", conteudo));
@@ -611,7 +686,8 @@ ${resumoDaGestao(g)}
         return naoEncontrada(reply);
       }
       const gestao = urlDaGestao(link.codigo, token);
-      if (g.estado !== "ativo") {
+      // Atendimento pago não se cancela por aqui (quem decide a devolução é a empresa).
+      if (g.estado !== "ativo" || g.pago) {
         return reply.redirect(gestao, 303);
       }
       return comNegocio(reply, link, (negocio, tema) =>
@@ -658,7 +734,9 @@ ${resumoDaGestao(g)}
             html`${avisoErro(
               r === "fora_do_prazo"
                 ? `O prazo para cancelar por aqui já passou. ${FALE_COM_O_ESTABELECIMENTO}`
-                : "Este agendamento já foi cancelado ou remarcado.",
+                : r === "pago_fale_com_a_empresa"
+                  ? "Este atendimento já foi pago. Para cancelar, fale com o estabelecimento."
+                  : "Este agendamento já foi cancelado ou remarcado.",
             )}
 <p class="pn-links"><a href="${gestao}">Ver o agendamento</a></p>`,
           ),
@@ -972,7 +1050,9 @@ ${bloco(
               : html`${avisoErro(
                   r.motivo === "fora_do_prazo"
                     ? `O prazo para remarcar por aqui já passou. ${FALE_COM_O_ESTABELECIMENTO}`
-                    : "Este agendamento já foi cancelado ou remarcado.",
+                    : r.motivo === "aguardando_pagamento"
+                      ? "Este horário ainda aguarda o pagamento."
+                      : "Este agendamento já foi cancelado ou remarcado.",
                 )}
 <p class="pn-links"><a href="${gestao}">Ver o agendamento</a></p>`,
           ),

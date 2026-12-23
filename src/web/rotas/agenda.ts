@@ -32,7 +32,7 @@ import {
   type MotivoRecusa,
   OBSERVACAO_MAX,
 } from "../../dominio/agenda.ts";
-import { ATOR_LINK_PUBLICO, ATOR_SECRETARIA } from "../../dominio/atores.ts";
+import { ATOR_LINK_PUBLICO, ATOR_PAGAMENTO, ATOR_SECRETARIA } from "../../dominio/atores.ts";
 import { formatarReais } from "../../dominio/dinheiro.ts";
 import { temCaractereDeControle } from "../../dominio/texto.ts";
 import { lerUuid } from "../../dominio/uuid.ts";
@@ -259,6 +259,8 @@ const RECUSAS: Readonly<Record<MotivoRecusa, { status: number; texto: string }>>
 };
 
 const SELOS: Readonly<Record<Agendamento["status"], { classe: string; texto: string }>> = {
+  proposto: { classe: "ax-selo alerta", texto: "Aguardando pagamento" },
+  expirado: { classe: "ax-selo", texto: "Não pago" },
   confirmado: { classe: "ax-selo ok", texto: "Confirmado" },
   cancelado: { classe: "ax-selo erro", texto: "Cancelado" },
   remarcado: { classe: "ax-selo alerta", texto: "Remarcado" },
@@ -729,12 +731,23 @@ ${botao("Salvar")}`,
     if (h.atorId === ATOR_SECRETARIA) {
       return "pela secretária";
     }
+    if (h.atorId === ATOR_PAGAMENTO) {
+      return "pelo pagamento online";
+    }
     return h.atorId === contaId ? "por você" : "por outra pessoa da equipe";
   }
 
   function descreverEvento(h: EventoHistorico): string {
     if (h.acao === "inserir") {
-      return "Horário marcado";
+      return h.statusDepois === "proposto"
+        ? "Horário reservado, aguardando pagamento"
+        : "Horário marcado";
+    }
+    if (h.statusDepois === "confirmado") {
+      return "Pagamento confirmado";
+    }
+    if (h.statusDepois === "expirado") {
+      return "Reserva liberada sem pagamento";
     }
     if (h.statusDepois === "cancelado") {
       return "Horário cancelado";
@@ -762,8 +775,10 @@ ${botao("Salvar")}`,
       a.origem === "secretaria" && (await agendamentosDeTeste(empresaId, [a.id])).has(a.id);
     const ok = parametro(req, "ok");
     // Relógio do PostgreSQL (o mesmo que o POST usa), não o do processo.
-    const podeAlterar =
-      a.status === "confirmado" && a.inicio.getTime() > (await agoraDoBanco(empresaId)).getTime();
+    // Proposto (aguardando pagamento) futuro: só cancelar. Confirmado futuro: remarcar e cancelar.
+    const futuro = a.inicio.getTime() > (await agoraDoBanco(empresaId)).getTime();
+    const podeRemarcar = a.status === "confirmado" && futuro;
+    const podeCancelar = (a.status === "confirmado" || a.status === "proposto") && futuro;
     return entregar(req, reply, {
       titulo: "Horário marcado",
       conteudo: () => html`${ehChaveSucesso(ok) ? avisoOk(SUCESSOS[ok]) : ""}
@@ -785,8 +800,8 @@ ${detalhe.remarcadoDeId ? html`<dt>Remarcado de</dt><dd><a href="/painel/agenda/
 ${detalhe.remarcadoParaId ? html`<dt>Remarcado para</dt><dd><a href="/painel/agenda/${detalhe.remarcadoParaId}">ver o horário novo</a></dd>` : ""}
 </dl>
 ${
-  podeAlterar
-    ? html`<p class="pn-links"><a class="ax-botao" href="/painel/agenda/${a.id}/remarcar">Remarcar</a><a class="ax-botao linha" href="/painel/agenda/${a.id}/cancelar">Cancelar horário</a></p>`
+  podeRemarcar || podeCancelar
+    ? html`<p class="pn-links">${podeRemarcar ? html`<a class="ax-botao" href="/painel/agenda/${a.id}/remarcar">Remarcar</a>` : ""}${podeCancelar ? html`<a class="ax-botao linha" href="/painel/agenda/${a.id}/cancelar">Cancelar horário</a>` : ""}</p>`
     : ""
 }
 </div>
@@ -836,7 +851,7 @@ ${botao("Sim, cancelar o horário")}`,
     if (a === null) {
       return semAgendamento(reply);
     }
-    if (a.status !== "confirmado") {
+    if (a.status !== "confirmado" && a.status !== "proposto") {
       return paginaCancelar(req, reply, a, {
         status: 409,
         erroGeral: "Este horário não está mais confirmado. Veja os detalhes.",
@@ -965,7 +980,10 @@ ${horariosEmFormulario({
     if (a.status !== "confirmado") {
       return paginaRemarcar(req, reply, a, {
         status: 409,
-        erroGeral: "Este horário não está mais confirmado. Veja os detalhes.",
+        erroGeral:
+          a.status === "proposto"
+            ? "Este horário ainda aguarda o pagamento: não dá para remarcar. Você pode cancelá-lo."
+            : "Este horário não está mais confirmado. Veja os detalhes.",
         profissional: a.profissionalId,
         data: diaLocal(a.inicio, fuso),
       });
