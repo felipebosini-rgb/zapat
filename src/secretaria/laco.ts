@@ -482,16 +482,15 @@ export function criarLaco(o: OpcoesLaco): Secretaria {
               is_error: true,
             }))
         : [];
-    // R20 (só canal whatsapp): se o turno anterior caiu por erro e a secretária foi desligada e ligada
-    // antes desta vez, `ligar` tirou da fila a mensagem do cliente que ficou no histórico sem resposta.
-    // Ela não pode parecer pendente ao lado da nova: fecha com o texto neutro, como o caminho do turno
-    // parado. Se a anterior à pendente não é do cliente, nada muda.
+    // R20 (só canal whatsapp): o turno anterior caiu com a mensagem do cliente sem resposta no histórico
+    // e a secretária foi desligada e ligada (`ligar` tirou essa mensagem da fila). Ela não pode parecer
+    // pendente ao lado da nova: fecha com o texto neutro, como o caminho do turno parado. "Sem resposta"
+    // é pela hora do banco, não pela ordem: a mensagem da pendente chegou depois da última linha do
+    // histórico e a secretária não disse nada depois dela. Ordem não serve: o cliente pode escrever de
+    // novo enquanto a secretária responde, e a resposta cai entre as duas.
     if (conversa.canal === "whatsapp" && (ultima?.papel === "user" || reparos.length > 0)) {
       const primeira = Math.min(...seqsPendentes);
-      const anterior = (await conversas.transcricao(empresaId, conversaId))
-        .filter((m) => m.seq < primeira)
-        .at(-1);
-      if (anterior?.autor === "cliente") {
+      if (await conversas.ficouSemResposta(empresaId, conversaId, primeira)) {
         if (reparos.length > 0) {
           await anexar("user", reparos);
         }

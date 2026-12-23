@@ -77,6 +77,31 @@ async function montar(
   return w;
 }
 
+/**
+ * Como `montar`, mas com alguns métodos de conversas trocados (para cair num ponto do turno). A
+ * secretária fica ligada, como em `montar`.
+ */
+async function montarComConversas(
+  roteiro: (m: MundoLink) => readonly Passo[],
+  trocas: Partial<SecretariaConversas>,
+): Promise<MundoDoLaco> {
+  const m = await mundoSecretaria(a);
+  const w = await montarMundoDoLaco(
+    a,
+    { ...s, conversas: { ...s.conversas, ...trocas } },
+    roteiro(m),
+    {
+      mundo: m,
+    },
+  );
+  await ligarSecretaria(a, m.empresa);
+  return w;
+}
+
+/** Quantas vezes o texto neutro aparece nos pedidos feitos ao modelo. */
+const vezesNeutro = (pedidos: readonly { readonly mensagens: readonly unknown[] }[]): number =>
+  JSON.stringify(pedidos.map((p) => p.mensagens)).split(TEXTO_NAO_RESPONDIDA_DESLIGADA).length - 1;
+
 /** Uma mensagem do WhatsApp (o telefone de teste do canal real). */
 const dizerNoWa = (w: MundoDoLaco, t: string) => w.enviar(t, { canal: "whatsapp", telefone: TEL });
 
@@ -536,6 +561,145 @@ describe("R20: desligada ou sem o mínimo no WhatsApp", () => {
     ]);
     expect(JSON.stringify(pedido?.mensagens[4])).toContain("nova");
     expect(JSON.stringify(pedido?.mensagens[4])).not.toContain("tool_result");
+  });
+
+  it("S1: B chega no turno de A, o modelo falha e o dono é chamado, o dono libera, chega C: nenhum texto neutro", async () => {
+    let conversaId = "";
+    const w = await montar(() => [
+      async () => {
+        await s.conversas.gravarMensagemCliente(w.m.empresa, conversaId, "segunda");
+        return erroDoModelo("requisicao_invalida", 400);
+      },
+      texto("Resposta terceira"),
+    ]);
+    conversaId = await conversaWa(w);
+    await dizerNoWa(w, "primeira");
+    expect(await contar(a, w.m.empresa, "avisos_dono")).toBe(1);
+    expect(await s.conversas.liberarConversa(w.m.empresa, conversaId, a.ator)).toBe(true);
+    expect(await dizerNoWa(w, "terceira")).toMatchObject({
+      situacao: "respondida",
+      respostas: ["Resposta terceira"],
+    });
+    expect(w.modelo.pedidos).toHaveLength(2);
+    expect(vezesNeutro(w.modelo.pedidos)).toBe(0);
+  });
+
+  it("S2: B chega no turno de A, A é respondida, o turno de B cai, chega C: nenhum texto neutro; B e C no último bloco", async () => {
+    let conversaId = "";
+    let registros = 0;
+    const w = await montarComConversas(
+      () => [
+        async () => {
+          await s.conversas.gravarMensagemCliente(w.m.empresa, conversaId, "segunda");
+          return texto("Resposta primeira");
+        },
+        texto("não deve sair"),
+        texto("Resposta terceira"),
+      ],
+      {
+        registrarChamada: (vez, chamada, alerta) => {
+          registros += 1;
+          if (registros === 2) {
+            throw new Error("banco indisponível");
+          }
+          return s.conversas.registrarChamada(vez, chamada, alerta);
+        },
+      },
+    );
+    conversaId = await conversaWa(w);
+    await expect(dizerNoWa(w, "primeira")).rejects.toThrow("banco indisponível");
+    expect(await dizerNoWa(w, "terceira")).toMatchObject({
+      situacao: "respondida",
+      respostas: ["Resposta terceira"],
+    });
+    expect(w.modelo.pedidos).toHaveLength(3);
+    expect(vezesNeutro(w.modelo.pedidos)).toBe(0);
+    const ultimo = JSON.stringify(w.modelo.pedidos[2]?.mensagens.at(-1));
+    expect(ultimo).toContain("segunda");
+    expect(ultimo).toContain("terceira");
+  });
+
+  it("S3: queda em A, desliga, liga; C cai por erro; chega D: exatamente um texto neutro, logo depois de A; C e D no último bloco", async () => {
+    let falhar = true;
+    const w = await montarComConversas(
+      () => [texto("não deve sair"), texto("não deve sair"), texto("Resposta quarta")],
+      {
+        registrarChamada: (vez, chamada, alerta) => {
+          if (falhar) {
+            throw new Error("banco indisponível");
+          }
+          return s.conversas.registrarChamada(vez, chamada, alerta);
+        },
+      },
+    );
+    await expect(dizerNoWa(w, "primeira")).rejects.toThrow("banco indisponível");
+    await desligar(w);
+    await ligarSecretaria(a, w.m.empresa);
+    await expect(dizerNoWa(w, "segunda")).rejects.toThrow("banco indisponível");
+    falhar = false;
+    expect(await dizerNoWa(w, "quarta")).toMatchObject({
+      situacao: "respondida",
+      respostas: ["Resposta quarta"],
+    });
+    // A linha da tentativa que caiu (C) fica no histórico; o pedido seguinte traz as pendentes (C e D) no
+    // último bloco. O aviso neutro entra só uma vez, depois de A.
+    const pedido = w.modelo.pedidos[2];
+    expect(pedido?.mensagens.map((x) => x.papel)).toEqual(["user", "assistant", "user", "user"]);
+    expect(pedido?.mensagens[1]?.blocos).toEqual([
+      { type: "text", text: TEXTO_NAO_RESPONDIDA_DESLIGADA },
+    ]);
+    const ultimo = JSON.stringify(pedido?.mensagens.at(-1));
+    expect(ultimo).toContain("segunda");
+    expect(ultimo).toContain("quarta");
+    // No último pedido (o histórico completo) o aviso aparece uma vez só.
+    expect(vezesNeutro(w.modelo.pedidos.slice(-1))).toBe(1);
+  });
+
+  it("S4: B chega no turno de A, A é respondida, o turno de B cai; desliga, liga; chega C: exatamente um texto neutro, depois de B e antes de C", async () => {
+    let conversaId = "";
+    let registros = 0;
+    const w = await montarComConversas(
+      () => [
+        async () => {
+          await s.conversas.gravarMensagemCliente(w.m.empresa, conversaId, "segunda");
+          return texto("Resposta primeira");
+        },
+        texto("não deve sair"),
+        texto("Resposta terceira"),
+      ],
+      {
+        registrarChamada: (vez, chamada, alerta) => {
+          registros += 1;
+          if (registros === 2) {
+            throw new Error("banco indisponível");
+          }
+          return s.conversas.registrarChamada(vez, chamada, alerta);
+        },
+      },
+    );
+    conversaId = await conversaWa(w);
+    await expect(dizerNoWa(w, "primeira")).rejects.toThrow("banco indisponível");
+    await desligar(w);
+    await ligarSecretaria(a, w.m.empresa);
+    expect(await dizerNoWa(w, "terceira")).toMatchObject({
+      situacao: "respondida",
+      respostas: ["Resposta terceira"],
+    });
+    const pedido = w.modelo.pedidos[2];
+    expect(pedido?.mensagens.map((x) => x.papel)).toEqual([
+      "user",
+      "assistant",
+      "user",
+      "assistant",
+      "user",
+    ]);
+    expect(JSON.stringify(pedido?.mensagens[2])).toContain("segunda");
+    expect(pedido?.mensagens[3]?.blocos).toEqual([
+      { type: "text", text: TEXTO_NAO_RESPONDIDA_DESLIGADA },
+    ]);
+    expect(JSON.stringify(pedido?.mensagens[4])).toContain("terceira");
+    // No último pedido (o histórico completo) o aviso aparece uma vez só.
+    expect(vezesNeutro(w.modelo.pedidos.slice(-1))).toBe(1);
   });
 
   it("erro no turno sem desligar, e mensagem nova: nenhum texto neutro no pedido seguinte; as pendentes seguem juntas", async () => {

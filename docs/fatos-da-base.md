@@ -41,6 +41,7 @@ Armadilhas já medidas neste repositório, com origem e data. Só entra o que fo
 - **`a.ator` dos testes não é dono de empresa nenhuma:** nome de autor sai "Axiordos". Origem: fatia 2.1c-2 PR A, 22/12/2026.
 - **Empresa de teste nova nasce desligada** (`ligada = false`): teste no canal `whatsapp` precisa de `ligarSecretaria` (`test/ajudantes/ligar.ts`). `montarMundoDoLaco` não liga. Origem: fatia 2.1c-2 PR A, 22/12/2026.
 - **Erro dentro de ferramenta de agenda não derruba o turno:** `executarFerramenta` o devolve ao modelo como resultado de erro. Para simular queda com ferramenta em aberto, falhe em `anexarHistorico` com papel `user`. Origem: fatia 2.1c-2 PR A, 22/12/2026.
+- **A ordem das mensagens não diz o que foi respondido.** Se o cliente escreve B enquanto A é respondida, a transcrição fica A, B, resposta de A. Para saber se algo ficou sem resposta, compare a hora do banco (`ficouSemResposta`). Para testar: falhe em `registrarChamada`, que derruba o turno com a linha do cliente já no histórico. Origem: fatia 2.1c-2 PR A, revisão 3, 22/12/2026.
 
 ## Modelo e ferramentas
 

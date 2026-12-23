@@ -659,3 +659,52 @@ describe("ligar, desligar e a situação (módulo de banco)", () => {
     expect(await ligacaoDe(a).conversasDeClientesAbertas(outra)).toBe(1);
   });
 });
+
+describe("ficouSemResposta: a pendente sem resposta pela hora do banco", () => {
+  /** Uma conversa de WhatsApp com a mensagem 1 do cliente já no histórico do modelo. */
+  async function conversaComHistorico() {
+    const empresa = await empresaCom();
+    const s = secretariaDe(a);
+    const conversa = await inserirConversaDireta(a, empresa, {
+      telefone: telefoneReal(1),
+      canal: "whatsapp",
+    });
+    await s.conversas.gravarMensagemCliente(empresa, conversa, "primeira");
+    const vez = await vezDe(s, { id: conversa, empresaId: empresa });
+    await s.conversas.anexarHistorico(vez, "user", [{ type: "text", text: "primeira" }]);
+    return { empresa, conversa, s };
+  }
+
+  it("sem histórico do modelo: false", async () => {
+    const empresa = await empresaCom();
+    const s = secretariaDe(a);
+    const conversa = await inserirConversaDireta(a, empresa, {
+      telefone: telefoneReal(1),
+      canal: "whatsapp",
+    });
+    await s.conversas.gravarMensagemCliente(empresa, conversa, "pendente");
+    expect(await s.conversas.ficouSemResposta(empresa, conversa, 1)).toBe(false);
+  });
+
+  it("com outra empresa: false", async () => {
+    const { empresa, conversa, s } = await conversaComHistorico();
+    const outra = await empresaCom();
+    await s.conversas.gravarMensagemCliente(empresa, conversa, "pendente");
+    expect(await s.conversas.ficouSemResposta(outra, conversa, 2)).toBe(false);
+    expect(await s.conversas.ficouSemResposta(empresa, conversa, 2)).toBe(true);
+  });
+
+  it("pendente posterior ao histórico, sem resposta da secretária: true", async () => {
+    const { empresa, conversa, s } = await conversaComHistorico();
+    await s.conversas.gravarMensagemCliente(empresa, conversa, "pendente");
+    expect(await s.conversas.ficouSemResposta(empresa, conversa, 2)).toBe(true);
+  });
+
+  it("com resposta da secretária depois da última linha do histórico: false", async () => {
+    const { empresa, conversa, s } = await conversaComHistorico();
+    await s.conversas.gravarMensagemCliente(empresa, conversa, "pendente");
+    const vez = await vezDe(s, { id: conversa, empresaId: empresa });
+    await s.conversas.gravarMensagemSecretaria(vez, "resposta");
+    expect(await s.conversas.ficouSemResposta(empresa, conversa, 2)).toBe(false);
+  });
+});
