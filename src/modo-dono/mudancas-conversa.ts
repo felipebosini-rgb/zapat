@@ -27,7 +27,7 @@ import type {
 } from "../dominio/mudancas.ts";
 import { rotuloDoPreco, type TipoPreco } from "../dominio/orcamentos.ts";
 import type { Tom } from "../dominio/secretaria.ts";
-import { contemTermo, normalizarTexto } from "../secretaria/texto.ts";
+import { contemTermo, normalizarComSeparadores, normalizarTexto } from "../secretaria/texto.ts";
 import { conferirValorDoDono, podeSerPreco, valoresEscritosPeloDono } from "./valor-do-dono.ts";
 
 /** O que a montagem devolve: nada muda (a frase para o dono), ou a mudança pronta. */
@@ -1127,7 +1127,7 @@ export function perguntaDeDiaAmbiguo(dias: readonly DiaSemana[]): string {
 const RE_HORA_E_MEIA = /(?<![\p{L}\d])(?:(\d{1,2}|uma|um)\s*)?(?:horas?|h)\s*e\s*meia(?!\p{L})/giu;
 const RE_MEIA_HORA = /(?<!\p{L})meia\s+hora(?!\p{L})/giu;
 const RE_HORA_COMPOSTA =
-  /(?<![\p{L}\d])(\d{1,2}|uma|um)\s*(?:horas?|h)(?:\s*e\s*|(?=\d))([0-5]?\d)(?!\d)(?:\s*(?:minutinhos|minutinho|minutos|minuto|mins|min)(?!\p{L}))?/giu;
+  /(?<![\p{L}\d])(\d{1,2}|uma|um)\s*(?:horas?|h)(?:\s*e\s*|\s*(?=\d))([0-5]?\d)(?!\d)(?!\s*(?:reais|real|às|as)(?!\p{L}))(?:\s*(?:minutinhos|minutinho|minutos|minuto|mins|min)(?!\p{L}))?/giu;
 const RE_HORA_SIMPLES = /(?<![\p{L}\d])(\d{1,2}|uma|um)\s*(?:horas?|h)(?!\p{L})/giu;
 const RE_MINUTO_SIMPLES =
   /(?<![\p{L}\d])(\d{1,3})\s*(?:minutinhos|minutinho|minutos|minuto|mins|min)(?!\p{L})/giu;
@@ -1154,12 +1154,15 @@ function colherMinutos(
 
 /**
  * As durações que o dono escreveu COM unidade, em minutos (cada mensagem lida separada). "30" sem
- * unidade, preço e dia não contam. "1 hora e 30" é 90, e o trecho dessa hora composta não conta de novo.
+ * unidade, preço e dia não contam. "1 hora e 30" e "1h 30" são 90, e o trecho dessa hora composta não
+ * conta de novo. Um número logo depois da hora que vem antes de "reais" (ou de "às") é preço (ou
+ * horário), não minuto: "barba 1h 30 reais" é 60.
  */
 export function minutosEscritos(mensagens: readonly string[]): ReadonlySet<number> {
   const achados = new Set<number>();
   for (const mensagem of mensagens) {
-    let texto = normalizarTexto(mensagem);
+    // Com separadores: a vírgula e o ponto e vírgula separam ("corte 1h, 30 min" não é 1h30).
+    let texto = normalizarComSeparadores(mensagem);
     texto = colherMinutos(
       texto,
       RE_HORA_E_MEIA,

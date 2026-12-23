@@ -133,10 +133,11 @@ async function avisoDaLigacao(req: FastifyRequest, empresaId: EmpresaId): Promis
     const texto = situacao.ligada
       ? html`<strong>${TEXTO_AVISO_PARADA}</strong> ${textoDasFaltas(situacao.minimo)}.`
       : html`<strong>${TEXTO_AVISO_DESLIGADA}</strong> ${TEXTO_AVISO_DESLIGADA_EXPLICA}`;
-    // Sem o mínimo completo, o link leva à página que ensina a montar a secretária (Começar).
+    // Sem o mínimo completo, o link leva à página que ensina a montar a secretária (Começar). O espaço
+    // antes dele separa os dois links (sem ele, o HTML sai colado: "Ver a secretáriaComeçar").
     const comecar = minimoCompleto(situacao.minimo)
       ? ""
-      : html`<a href="/painel/secretaria/comecar">Começar</a>`;
+      : html` <a href="/painel/secretaria/comecar">Começar</a>`;
     return html`<p class="ax-nota">${texto} <a href="/painel/secretaria">Ver a secretária</a>${comecar}</p>`;
   } catch (erro) {
     const nome = (erro as { name?: unknown }).name;

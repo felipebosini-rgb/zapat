@@ -1,7 +1,7 @@
 /**
  * O laço do dono (plano 7 e 9): recebe a mensagem do DONO (conta achada pelo banco, nunca pelo
  * texto), pega a vez da conversa, resolve o "sim" ANTES de qualquer chamada ao modelo, chama o
- * modelo com as 22 ferramentas e entrega a resposta. Quem manda é o backend:
+ * modelo com as 25 ferramentas e entrega a resposta. Quem manda é o backend:
  *
  *  - R17: o "sim" é conferido pelo sistema (`confirmacao-dono.ts`): a ação guardada no banco é a que
  *    executa, com os dados que o dono viu; o modelo NÃO é chamado no turno do "sim". Qualquer outra
@@ -50,6 +50,7 @@ import {
   TEXTO_FIM,
   TEXTO_OFERTA,
   TEXTO_PULAR_OBRIGATORIO,
+  TEXTO_RESUMO_ANTERIOR_DESCARTADO,
   textoDaAbertura,
   textoDoConvite,
   textoDoTetoDaEntrevista,
@@ -228,6 +229,11 @@ function conduzEntrevista(e: Entrevista | null): boolean {
   return e !== null && e.situacao === "em_andamento" && e.tetoEm === null;
 }
 
+/** "Continuar a conversa" dá a abertura (e a pergunta seguinte) só com a entrevista em andamento e sem teto. */
+function ehAberturaDoComecar(e: Entrevista | null): boolean {
+  return e !== null && e.situacao !== "concluida" && e.tetoEm === null;
+}
+
 type Campos = Record<string, string | number | boolean>;
 
 /** Como um turno terminou: `parar` impede o laço externo de pegar mais mensagens. */
@@ -321,7 +327,11 @@ export function criarLacoDono(o: OpcoesLacoDono): LacoDono {
     const estadoEnt = await estadoDaEntrevista(empresaId);
     const { conduzindo, preparacao } = estadoEnt;
     const sistema = montarSistemaDono(conversa.contextoEmpresa, preparacao);
+    // O raciocínio da conversa pode ter sido gerado com o conjunto da preparação, e a conversa pode ter
+    // passado por ele e voltado ao normal (a versão do prompt volta a coincidir). Com entrevista, o
+    // descarte vale sempre; sem ela, só com a versão diferente.
     const descartarRaciocinio =
+      estadoEnt.entrevista !== null ||
       conversa.versaoPrompt !== (preparacao ? VERSAO_DO_PROMPT_PREPARACAO : VERSAO_DO_PROMPT_DONO);
     const idsPendentes = pendentes.map((p) => p.id);
     const seqsPendentes = pendentes.map((p) => p.seq);
@@ -683,6 +693,12 @@ export function criarLacoDono(o: OpcoesLacoDono): LacoDono {
 
     // --- R17: a ação da conversa é resolvida ANTES de qualquer chamada ao modelo.
     const blocosDoSistema: BlocoOpaco[] = [];
+    // "Continuar a conversa" com um resumo aberto que cai neste turno: os avisos saem antes da abertura.
+    const comecaComAbertura =
+      o.entrevista !== undefined &&
+      ehComecar(textosPendentes) &&
+      ehAberturaDoComecar(estadoEnt.entrevista);
+    const avisosDoComecar: string[] = [];
     const acao = await acoes.acaoDaConversa(ctx);
     if (acao !== null) {
       // D76: a fila cai junto com a ação quando ela não é confirmada; o dono recebe o aviso no turno.
@@ -754,12 +770,29 @@ export function criarLacoDono(o: OpcoesLacoDono): LacoDono {
         conduzindo &&
         acao.tipo === "ligar_secretaria" &&
         ehLigarSecretaria(acao.itens) &&
-        ehAgoraNao(textosPendentes)
+        ehAgoraNao(textosPendentes) &&
+        seqsPendentes.every((s) => s > acao.seqResumo)
       ) {
         // Configuração guiada: "não" ou "depois" no resumo de ligar descarta a ação e segue a entrevista,
         // sem o modelo e sem outro texto antes do próximo passo. Não resolve assunto nenhum.
         await acoes.descartarAcao(ctx, acao.id);
+        // O pedido partiu do dono (ainda não houve oferta): a recusa conta como a primeira oferta, e o
+        // próximo passo não repete a oferta.
+        if (estadoEnt.entrevista?.ofertasDeLigar === 0 && o.entrevista !== undefined) {
+          await o.entrevista.marcarOferta(empresaId, vez.contaId, 0);
+        }
         return fimDoTurnoSemModelo(null, {}, extrasDaFila, true);
+      } else if (
+        conduzindo &&
+        acao.tipo === "ligar_secretaria" &&
+        ehLigarSecretaria(acao.itens) &&
+        ehAgoraNao(textosPendentes) &&
+        acao.resumo !== null
+      ) {
+        // Toque duplo: o "não" foi escrito ANTES deste resumo (o dono ainda não o tinha visto), então
+        // não responde a ele. A ação fica aberta e o resumo sai de novo, sem o modelo e sem descartar;
+        // o "sim" seguinte liga. A fila (se houver) não cai.
+        return fimDoTurnoSemModelo(acao.resumo, {}, []);
       } else {
         // Comando novo, "não", "sim, mas às 15h", pergunta, resumo ilegível: o resumo anterior cai
         // (vencido, se já passou dos 15 minutos) e o modelo é avisado por um bloco do sistema.
@@ -768,8 +801,15 @@ export function criarLacoDono(o: OpcoesLacoDono): LacoDono {
           : await acoes.descartarAcao(ctx, acao.id);
         if (caiu) {
           blocosDoSistema.push({ type: "text", text: AVISO_RESUMO_DESCARTADO });
+          if (comecaComAbertura) {
+            avisosDoComecar.push(TEXTO_RESUMO_ANTERIOR_DESCARTADO);
+          }
           if (acao.fila.pedidos.length > 0) {
-            await entregar(TEXTO_FILA_DESCARTADA);
+            if (comecaComAbertura) {
+              avisosDoComecar.push(TEXTO_FILA_DESCARTADA);
+            } else {
+              await entregar(TEXTO_FILA_DESCARTADA);
+            }
             blocosDoSistema.push({ type: "text", text: AVISO_FILA_DESCARTADA });
           }
         }
@@ -789,10 +829,11 @@ export function criarLacoDono(o: OpcoesLacoDono): LacoDono {
         if (e.tetoEm !== null) {
           return fimDoTurnoSemModelo(textoDoTetoDaEntrevista(linkDeComecar));
         }
+        // Os avisos do que caiu (se houver) vêm antes da abertura; a pergunta segue por último.
         return fimDoTurnoSemModelo(
-          textoDaAbertura(conversa.canal),
+          null,
           { trocasSemResolver: 0 },
-          [],
+          [...avisosDoComecar, textoDaAbertura(conversa.canal)],
           true,
         );
       }

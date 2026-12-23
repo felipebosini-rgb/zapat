@@ -196,6 +196,51 @@ describe("EF configuração guiada: ferramentas com banco", () => {
   // preparar_servicos_iniciais
   // -------------------------------------------------------------------------------------------
 
+  describe("preparar_equipe: o limite de 100 vínculos conta os serviços desativados", () => {
+    /**
+     * Ju vinculada a `desativados` serviços que já estão desligados (eles contam no limite e não
+     * aparecem no resumo), e `ativos` serviços ativos que ainda não são dela (o resumo fica pequeno).
+     */
+    async function vincularJu(desativados: number, ativos: number): Promise<void> {
+      const ids: string[] = [];
+      for (let i = 1; i <= desativados; i += 1) {
+        ids.push(await semearServico(a, c.empresa, { nome: `Antigo ${i}`, precoCentavos: 1000 }));
+      }
+      await semearProfissional(a, c.empresa, { nome: "Ju", servicos: ids });
+      await ajustar("UPDATE public.servicos SET ativo = false WHERE id = ANY($1::uuid[])", [ids]);
+      for (let i = 1; i <= ativos; i += 1) {
+        await semearServico(a, c.empresa, { nome: `Novo ${i}`, precoCentavos: 1000 });
+      }
+    }
+    async function equipeDaJu(): Promise<Saida> {
+      // A Ju existente vai pelo código P (como `ver_configuracao` a mostra).
+      const cfg = await rodar("ver_configuracao", { assunto: "servicos" }, turno());
+      const profissionais = cfg.json.profissionais as Array<{ nome: string; codigo: string }>;
+      const codigoJu = profissionais.find((p) => p.nome === "Ju")?.codigo ?? "";
+      expect(codigoJu).not.toBe("");
+      return rodar(
+        "preparar_equipe",
+        { pessoas: [{ profissional: codigoJu, faz_tudo: true, servicos: [] }] },
+        turno(),
+      );
+    }
+
+    it("EF-C4a 99 desativados vinculados e 2 ativos (101 no total) passam do limite e recusam, mesmo com o resumo pequeno", async () => {
+      await vincularJu(99, 2);
+      const r = await equipeDaJu();
+      expect(r.erro).toBe(true);
+      expect(r.json.erro).toBe("resumo_grande");
+      expect(await acoesAbertas()).toBe(0);
+    }, 120_000);
+
+    it("EF-C4b 99 desativados vinculados e 1 ativo (100 no total) estão no limite e passam", async () => {
+      await vincularJu(99, 1);
+      const r = await equipeDaJu();
+      expect(r.erro).toBe(false);
+      expect(await acoesAbertas()).toBe(1);
+    }, 120_000);
+  });
+
   describe("preparar_servicos_iniciais", () => {
     const MSG = "corte 50, barba 35, os dois 75. faço sobrancelha tb, 15, uns 10 min";
     const tabela = [
@@ -255,6 +300,37 @@ describe("EF configuração guiada: ferramentas com banco", () => {
         },
       );
       expect(String(r.json.resumo)).toContain("Corte: 40 min, R$ 50,00.");
+    });
+
+    it("EF-J1 o preço só na janela (uma mensagem anterior), a duração no turno: aceita 50 e 40 min", async () => {
+      const r = await rodar(
+        "preparar_servicos_iniciais",
+        {
+          servicos: [
+            { nome: "Corte", duracao_min: 40, tipo: "fixo", valor_escrito_pelo_dono: "50" },
+          ],
+          profissionais: [],
+        },
+        { mensagens: ["40 minutos"], janela: ["corte 50", "40 minutos"], preparacao: true },
+      );
+      expect(r.erro).toBe(false);
+      expect(String(r.json.resumo)).toContain("Corte: 40 min, R$ 50,00.");
+    });
+
+    it("EF-J2 a duração só na janela, o preço no turno: '40 min' sem (sugestão)", async () => {
+      const r = await rodar(
+        "preparar_servicos_iniciais",
+        {
+          servicos: [
+            { nome: "Corte", duracao_min: 40, tipo: "fixo", valor_escrito_pelo_dono: "50" },
+          ],
+          profissionais: [],
+        },
+        { mensagens: ["50"], janela: ["corte 40 minutos", "50"], preparacao: true },
+      );
+      expect(r.erro).toBe(false);
+      expect(String(r.json.resumo)).toContain("Corte: 40 min, R$ 50,00.");
+      expect(String(r.json.resumo)).not.toContain("(sugestão)");
     });
 
     it("preço por extenso recusa, com 'No serviço Corte: ' na frente", async () => {
@@ -727,11 +803,60 @@ describe("EF configuração guiada: ferramentas com banco", () => {
       const desliga = await rodar("preparar_ligacao", { ligar: false }, turno("desliga"));
       expect(desliga.erro).toBe(false);
     });
+
+    it("EF-L5 ligada e parada (o único serviço foi desativado depois de ligar): ligar diz que está parada e o que falta; com o mínimo, nada muda", async () => {
+      const corte = await semearServico(a, c.empresa, { nome: "Corte", precoCentavos: 5000 });
+      await semearProfissional(a, c.empresa, { nome: "Ju", servicos: [corte] });
+      await ajustar("UPDATE public.secretaria_config SET ligada = true WHERE empresa_id = $1", [
+        c.empresa,
+      ]);
+      await ajustar("UPDATE public.servicos SET ativo = false WHERE empresa_id = $1", [c.empresa]);
+
+      const parada = await rodar("preparar_ligacao", { ligar: true }, turno("liga"));
+      expect(parada.json.erro).toBe("nada_muda");
+      expect(parada.json.orientacao).toBe(
+        "Diga ao dono, com estas palavras: Eu estou ligada, mas parada: falta um serviço ativo e um profissional que faça um serviço ativo.",
+      );
+      expect(await acoesAbertas()).toBe(0);
+
+      await ajustar("UPDATE public.servicos SET ativo = true WHERE empresa_id = $1", [c.empresa]);
+      const ja = await rodar("preparar_ligacao", { ligar: true }, turno("liga"));
+      expect(ja.json.orientacao).toBe(
+        "Diga ao dono, com estas palavras: Eu já estou ligada. Nada muda.",
+      );
+    });
   });
 
   // -------------------------------------------------------------------------------------------
   // preparar_equipe
   // -------------------------------------------------------------------------------------------
+
+  describe("preparar_servico_novo: o preço vem do turno, nunca da janela", () => {
+    it("EF-J3 o preço só na janela: recusa por valor não escrito; com o preço no turno, aceita", async () => {
+      await semearProfissional(a, c.empresa, { nome: "Ju" });
+      const entrada = {
+        nome: "Barba",
+        duracao_min: 30,
+        tipo: "fixo",
+        valor_escrito_pelo_dono: "50",
+        profissionais: [],
+      };
+      const soJanela = await rodar("preparar_servico_novo", entrada, {
+        mensagens: ["barba 30 min"],
+        janela: ["barba 50", "barba 30 min"],
+      });
+      expect(soJanela.erro).toBe(true);
+      expect(soJanela.json.erro).toBe("valor_nao_escrito");
+      expect(await acoesAbertas()).toBe(0);
+
+      const noTurno = await rodar("preparar_servico_novo", entrada, {
+        mensagens: ["barba 50 reais, 30 min"],
+        janela: ["barba 50 reais, 30 min"],
+      });
+      expect(noTurno.erro).toBe(false);
+      expect(await acoesAbertas()).toBe(1);
+    });
+  });
 
   describe("preparar_preco: o valor tem de estar no turno, a janela não vale aqui", () => {
     it("EF-P1 60 só numa mensagem anterior (a janela): recusa por valor não escrito; com o 60 no turno, aceita", async () => {

@@ -52,6 +52,9 @@ export interface EstadoDoBloco {
 export const TEXTO_ABERTURA =
   "Vamos deixar tudo pronto para eu atender os seus clientes. Pergunto um assunto por vez. Pode parar quando quiser: eu continuo de onde paramos.";
 export const TEXTO_OFERTA = "O principal está pronto. O resto a gente vê depois.";
+/** Vem antes da abertura quando "continuar a conversa" descarta um resumo aberto (nada foi gravado). */
+export const TEXTO_RESUMO_ANTERIOR_DESCARTADO =
+  "O resumo anterior foi descartado e nada foi gravado.";
 export const TEXTO_FIM = "Terminamos. Se quiser mudar algo, é só me escrever ou usar o painel.";
 /** Resposta a um "pular" num assunto obrigatório; quem chama repete a pergunta em seguida. */
 export const TEXTO_PULAR_OBRIGATORIO = "Desse assunto eu preciso para atender.";

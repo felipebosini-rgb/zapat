@@ -1100,13 +1100,21 @@ function prepararPerguntasOrcamento(
 
 /**
  * `preparar_ligacao`: ligar exige o mínimo completo (quando está desligada); desligar não exige nada.
- * O que já está assim não muda e vira recusa de "nada_muda" pelo `daMontagem`.
+ * Ligada e sem o mínimo, ligar diz que ela está parada e o que falta. O que já está assim não muda e
+ * vira recusa de "nada_muda" pelo `daMontagem`.
  */
 function prepararLigacao(cfg: ConfiguracaoDoDono, e: Record<string, unknown>): ResultadoDeConfig {
   const ligar = e.ligar as boolean;
   const { ligada, minimo } = cfg.ligacao;
   if (ligar && !ligada && !minimoCompleto(minimo)) {
     return recusa("minimo_incompleto", orientacaoDoMinimo(minimo));
+  }
+  // Ligada, mas parada (um serviço desativado depois de ligar): não há o que ligar; diz o que falta.
+  if (ligar && ligada && !minimoCompleto(minimo)) {
+    return recusa(
+      "nada_muda",
+      `Diga ao dono, com estas palavras: Eu estou ligada, mas parada: ${textoDasFaltas(minimo)}.`,
+    );
   }
   return daMontagem(montarLigacao(ligada, ligar), RESUMO_GRANDE_OUTRO);
 }

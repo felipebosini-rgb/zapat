@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { lerConfigSecretaria } from "../src/config.ts";
-import { criarEntrevistaConfig } from "../src/db/entrevista.ts";
+import { criarEntrevistaConfig, type EntrevistaConfig } from "../src/db/entrevista.ts";
 import type { ChamadaDoDono, ModoDonoConversas } from "../src/db/modo-dono-conversas.ts";
 import type { ContaId } from "../src/dominio/conta-id.ts";
 import type { EmpresaId } from "../src/dominio/empresa-id.ts";
@@ -16,11 +16,13 @@ import {
   TEXTO_FIM,
   TEXTO_OFERTA,
   TEXTO_PULAR_OBRIGATORIO,
+  TEXTO_RESUMO_ANTERIOR_DESCARTADO,
   textoDaAbertura,
   textoDoConvite,
   textoDoTetoDaEntrevista,
 } from "../src/dominio/entrevista.ts";
 import {
+  TEXTO_FILA_DESCARTADA,
   TEXTO_HA_MAIS_PEDIDOS,
   TEXTO_PEDIDO_SEM_RESUMO,
   TEXTO_SIM_CEDO,
@@ -28,6 +30,7 @@ import {
 } from "../src/dominio/modo-dono.ts";
 import type { ItemMudanca } from "../src/dominio/mudancas.ts";
 import { MODELOS_DE_RAMO, type Ramo } from "../src/dominio/ramos.ts";
+import { microcentavosDeNano } from "../src/dominio/secretaria.ts";
 import { ehSimDoDono } from "../src/modo-dono/confirmacao-dono.ts";
 import {
   DEFINICOES_FERRAMENTAS_DONO,
@@ -35,7 +38,8 @@ import {
 } from "../src/modo-dono/ferramentas-dono.ts";
 import type { MensagemDono } from "../src/modo-dono/laco-dono.ts";
 import type { PedidoModelo } from "../src/secretaria/modelo.ts";
-import { USO_ZERO } from "../src/secretaria/modelo.ts";
+import { USO_ZERO, type UsoModelo } from "../src/secretaria/modelo.ts";
+import { custoNanoUsd } from "../src/secretaria/precos.ts";
 import {
   type Ambiente,
   abrirAmbiente,
@@ -45,7 +49,13 @@ import {
   semearServico,
 } from "./ajudantes/agenda.ts";
 import { forcarLigadaComoDono } from "./ajudantes/ligar.ts";
-import { ferramenta, ferramentas, type Passo, texto } from "./ajudantes/modelo-falso.ts";
+import {
+  ferramenta,
+  ferramentas,
+  type Passo,
+  texto,
+  USO_PEQUENO,
+} from "./ajudantes/modelo-falso.ts";
 import {
   autorizarTelefone,
   cenaDono,
@@ -515,6 +525,116 @@ describe("EL pular e o assunto perguntado", () => {
     expect(await falar(w, "oi")).toEqual(["Qual serviço você faz?"]);
     expect(linhaDoPedido(w.modelo.pedidos.at(-1))).toContain("assunto de agora: serviços");
   });
+
+  it("EL47 pede para ligar antes de qualquer oferta, com o mínimo pronto, e responde 'não': vem a pergunta de contato, e não a oferta de novo", async () => {
+    const w = await mundo([ferramenta("preparar_ligacao", { ligar: true })], { ofertas: 0 });
+    const resumo = await falar(w, "liga a secretária");
+    expect(resumo).toHaveLength(1);
+    expect(resumo[0]).toMatch(/ligar/i);
+    expect(await falar(w, "não")).toEqual([Q("contato")]);
+    expect((await lerEntrevista(w))?.ofertasDeLigar).toBe(1);
+    expect(await ligadaNoBanco(w)).toBe(false);
+  });
+
+  it("EL48 'Continuar a conversa' com um resumo aberto: o aviso do descarte sai antes da abertura, e a pergunta seguinte por último", async () => {
+    const w = await mundo([ferramenta("preparar_ligacao", { ligar: true })], { ofertas: 1 });
+    expect(await falar(w, "liga a secretária")).toHaveLength(1);
+    expect(await acoesAbertas(w)).toBe(1);
+
+    expect(await falar(w, "Quero configurar")).toEqual([
+      TEXTO_RESUMO_ANTERIOR_DESCARTADO,
+      ABERTURA,
+      Q("contato"),
+    ]);
+    expect(await acoesAbertas(w)).toBe(0);
+  });
+
+  it("EL49 'Continuar a conversa' com um resumo aberto e uma fila: os dois avisos saem antes da abertura, e a pergunta por último", async () => {
+    // Igual ao EL43: o primeiro pedido ganha o resumo e o segundo fica na fila.
+    const escova = () =>
+      ferramentas([
+        {
+          nome: "preparar_servicos_iniciais",
+          entrada: {
+            servicos: [
+              { nome: "Escova", duracao_min: 20, tipo: "fixo", valor_escrito_pelo_dono: "25" },
+            ],
+            profissionais: [],
+          },
+        },
+        {
+          nome: "preparar_servicos_iniciais",
+          entrada: {
+            servicos: [
+              { nome: "Escova", duracao_min: 20, tipo: "fixo", valor_escrito_pelo_dono: "25" },
+            ],
+            profissionais: [],
+          },
+        },
+      ]);
+    const w = await mundo([preparaAtendente, escova], { vazia: true });
+    await falar(w, "Quero configurar");
+    await falar(w, "Ana, informal");
+    expect((await falar(w, "sim"))[1]).toBe(Q("servicos"));
+    expect(await falar(w, "escova 25, e a mesma escova de novo")).toHaveLength(2);
+    expect(await acoesAbertas(w)).toBe(1);
+
+    expect(await falar(w, "Quero configurar")).toEqual([
+      TEXTO_RESUMO_ANTERIOR_DESCARTADO,
+      TEXTO_FILA_DESCARTADA,
+      ABERTURA,
+      Q("servicos"),
+    ]);
+    expect(await acoesAbertas(w)).toBe(0);
+  });
+
+  it("EL46 toque duplo no último opcional: um 'pular' escrito antes do resumo da oferta não descarta o resumo; ele sai de novo, e o 'sim' liga e conclui", async () => {
+    const c = await cenaDono(a);
+    const ent = entrevistaDe();
+    await ent.iniciar(c.empresa, c.conta, RAMO);
+    for (const bloco of ["contato", "politicas", "descontos"] as const) {
+      await ent.resolver(c.empresa, c.conta, bloco);
+    }
+    // Uma oferta já feita: a próxima (a de agora) é a última.
+    await ent.marcarOferta(c.empresa, c.conta, 0);
+
+    // O segundo toque chega depois do primeiro turno pegar a vez e antes de o resumo da oferta existir:
+    // fica gravado com um `seq` menor que o do resumo.
+    const ponte: { w: MundoLacoDono | null; feito: boolean } = { w: null, feito: false };
+    const comGancho: EntrevistaConfig = {
+      ...ent,
+      resolver: async (empresaId, atorId, bloco) => {
+        const resolveu = await ent.resolver(empresaId, atorId, bloco);
+        if (bloco === "perguntas" && !ponte.feito && ponte.w !== null) {
+          ponte.feito = true;
+          expect(await ponte.w.enviar("pular")).toMatchObject({ situacao: "na_fila" });
+        }
+        return resolveu;
+      },
+    };
+    const w = await montarLacoDono(a, [texto("Não deveria chamar o modelo.")], {
+      cena: c,
+      entrevista: comGancho,
+      linkDeComecar: LINK,
+      esperaDoResumoDaFilaMs: 0,
+    });
+    ponte.w = w;
+
+    expect(await falar(w, "Quero configurar")).toEqual([ABERTURA, Q("perguntas")]);
+    // O primeiro "pular" dá o resumo; o toque duplo sai o mesmo resumo de novo, e a ação segue aberta.
+    const primeiro = await falar(w, "pular");
+    expect(primeiro).toHaveLength(2);
+    expect(primeiro[0]).toMatch(/ligar/i);
+    expect(primeiro[1]).toBe(primeiro[0]);
+    expect(await acoesAbertas(w)).toBe(1);
+    expect(w.modelo.pedidos).toHaveLength(0);
+
+    const sim = await falar(w, "sim");
+    expect(sim).toHaveLength(2);
+    expect(await ligadaNoBanco(w)).toBe(true);
+    expect(sim[1]).toBe(TEXTO_FIM);
+    expect((await lerEntrevista(w))?.situacao).toBe("concluida");
+  });
 });
 
 // ---------------------------------------------------------------------------------------------
@@ -560,6 +680,34 @@ describe("EL o pedido ao modelo na configuração", () => {
     const pedido = w.modelo.pedidos.at(-1);
     expect(pedido?.ferramentas).toEqual(DEFINICOES_FERRAMENTAS_DONO);
     expect(pedido?.descartarRaciocinioInvalido).toBe(true);
+  });
+
+  it("EL45 conversa aberta no normal (sem entrevista), entrevista iniciada, turno na preparação, liga, turno normal: os dois pedidos levam o descarte", async () => {
+    const c = await cenaDono(a);
+    const ent = entrevistaDe();
+    const w = await montarLacoDono(a, [texto("Olá, na preparação."), texto("Tudo bem!")], {
+      cena: c,
+      entrevista: ent,
+      linkDeComecar: LINK,
+      esperaDoResumoDaFilaMs: 0,
+    });
+    // Sem entrevista, a conversa abre no modo normal (o convite, sem o modelo).
+    expect(await falar(w, "Quero configurar")).toEqual([textoDoConvite(LINK)]);
+
+    await ent.iniciar(c.empresa, c.conta, RAMO);
+    expect(await falar(w, "oi")).toEqual(["Olá, na preparação."]);
+    expect(w.modelo.pedidos[0]?.descartarRaciocinioInvalido).toBe(true);
+
+    // A oferta de ligar: "sim" liga (a espera da fila é zero neste teste).
+    const aOferta = await falar(w, "Quero configurar");
+    expect(aOferta[1]).toBe(TEXTO_OFERTA);
+    expect(await falar(w, "sim")).toHaveLength(2);
+    expect(await ligadaNoBanco(w)).toBe(true);
+
+    expect(await falar(w, "oi, tudo bem?")).toEqual(["Tudo bem!"]);
+    const normal = w.modelo.pedidos.at(-1);
+    expect(normal?.ferramentas).toEqual(DEFINICOES_FERRAMENTAS_DONO);
+    expect(normal?.descartarRaciocinioInvalido).toBe(true);
   });
 });
 
@@ -753,8 +901,14 @@ describe("EL o 'sim' do ligar pela direção (2.5)", () => {
     expect(ehSimDoDono(["pode ligar"], "ligar_secretaria", DESLIGAR)).toBe(false);
     expect(ehSimDoDono(["pode desligar"], "ligar_secretaria", DESLIGAR)).toBe(true);
     expect(ehSimDoDono(["pode desligar"], "ligar_secretaria", LIGAR)).toBe(false);
-    expect(ehSimDoDono(["liga"], "ligar_secretaria", LIGAR)).toBe(true);
-    expect(ehSimDoDono(["sim desliga"], "ligar_secretaria", DESLIGAR)).toBe(true);
+    expect(ehSimDoDono(["sim pode desligar"], "ligar_secretaria", DESLIGAR)).toBe(true);
+    expect(ehSimDoDono(["sim, pode ligar"], "ligar_secretaria", LIGAR)).toBe(true);
+    // "liga" e "ligar" soltos são o pedido, não o sim (um toque duplo não confirma o resumo).
+    expect(ehSimDoDono(["liga"], "ligar_secretaria", LIGAR)).toBe(false);
+    expect(ehSimDoDono(["ligar"], "ligar_secretaria", LIGAR)).toBe(false);
+    expect(ehSimDoDono(["desliga"], "ligar_secretaria", DESLIGAR)).toBe(false);
+    expect(ehSimDoDono(["desligar"], "ligar_secretaria", DESLIGAR)).toBe(false);
+    expect(ehSimDoDono(["sim desliga"], "ligar_secretaria", DESLIGAR)).toBe(false);
   });
 
   it("EL36 sem itens, 'pode ligar' não é sim (o de sempre); 'pode ligar?' nunca é", () => {
@@ -909,5 +1063,504 @@ describe("EL fila de pedidos na preparação", () => {
     expect(
       await contar(a, w.c.empresa, "servicos", "nome = 'Corte' AND preco_centavos = 5000"),
     ).toBe(1);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// O preço na janela (3.2, revisão 1, achado 5): as mensagens do dono desde a última confirmada,
+// as 10 últimas, só na preparação; a fila leva a janela junto.
+// ---------------------------------------------------------------------------------------------
+
+describe("EL preço na janela (R18)", () => {
+  const preparaCorte40 = () =>
+    ferramenta("preparar_servicos_iniciais", {
+      servicos: [{ nome: "Corte", duracao_min: 40, tipo: "fixo", valor_escrito_pelo_dono: "50" }],
+      profissionais: [],
+    });
+  /** Até o "sim" do nome: a última ação confirmada é a da atendente; o próximo assunto é o serviço. */
+  async function atendenteConfirmada(w: MundoLacoDono): Promise<void> {
+    expect(await falar(w, "Quero configurar")).toEqual([ABERTURA, Q("nome")]);
+    expect(await falar(w, "Ana, informal")).toHaveLength(1);
+    expect((await falar(w, "sim"))[1]).toBe(Q("servicos"));
+  }
+
+  it("EL50 'corte 50' no turno 1 (a IA pergunta o tempo) e '40 minutos' no turno 2: aceita 5000 e 40 min, sem (sugestão)", async () => {
+    const w = await mundo([preparaAtendente, texto("Quanto tempo leva o corte?"), preparaCorte40], {
+      vazia: true,
+    });
+    await atendenteConfirmada(w);
+    expect(await falar(w, "corte 50")).toEqual(["Quanto tempo leva o corte?"]);
+
+    const resumo = await falar(w, "40 minutos");
+    expect(resumo[0]).toContain("Corte: 40 min, R$ 50,00.");
+    expect(resumo[0]).not.toContain("(sugestão)");
+    expect(await acoesAbertas(w)).toBe(1);
+    expect((await falar(w, "sim"))[0]).toContain("Corte");
+    expect(
+      await contar(
+        a,
+        w.c.empresa,
+        "servicos",
+        "nome = 'Corte' AND preco_centavos = 5000 AND duracao_min = 40",
+      ),
+    ).toBe(1);
+  });
+
+  it("EL51 o 50 antes da última ação confirmada, e a lista depois dela sem o número: recusa", async () => {
+    const w = await mundo(
+      [
+        texto("Anotei o preço do corte."),
+        preparaAtendente,
+        preparaCorte40,
+        texto("Qual o preço do corte?"),
+      ],
+      { vazia: true },
+    );
+    expect(await falar(w, "Quero configurar")).toEqual([ABERTURA, Q("nome")]);
+    expect(await falar(w, "corte 50, e a Ana é informal")).toEqual(["Anotei o preço do corte."]);
+    expect(await falar(w, "Ana, informal")).toHaveLength(1);
+    expect((await falar(w, "sim"))[1]).toBe(Q("servicos"));
+
+    expect(await falar(w, "40 minutos")).toEqual(["Qual o preço do corte?"]);
+    expect(await acoesAbertas(w)).toBe(0);
+  });
+
+  it("EL52 o 50 só na fala da secretária: recusa", async () => {
+    const w = await mundo(
+      [
+        preparaAtendente,
+        texto("Você quer que o corte custe 50 reais?"),
+        preparaCorte40,
+        texto("Qual o preço do corte?"),
+      ],
+      { vazia: true },
+    );
+    await atendenteConfirmada(w);
+    expect(await falar(w, "corte")).toEqual(["Você quer que o corte custe 50 reais?"]);
+
+    expect(await falar(w, "40 minutos")).toEqual(["Qual o preço do corte?"]);
+    expect(await acoesAbertas(w)).toBe(0);
+  });
+
+  it("EL53 onze mensagens do dono: o 50 da 1ª some da janela de 10 e recusa; o da 2ª entra e aceita", async () => {
+    const fillers = (n: number) => Array.from({ length: n }, () => texto("Ok."));
+    // 1ª mensagem com o 50; 11ª com a duração e o pedido.
+    const recusa = await mundo(
+      [preparaAtendente, ...fillers(10), preparaCorte40, texto("Qual o preço do corte?")],
+      { vazia: true },
+    );
+    await atendenteConfirmada(recusa);
+    expect(await falar(recusa, "corte 50")).toEqual(["Ok."]);
+    for (let i = 2; i <= 10; i += 1) {
+      expect(await falar(recusa, `oi ${i}`)).toEqual(["Ok."]);
+    }
+    expect(await falar(recusa, "40 minutos")).toEqual(["Qual o preço do corte?"]);
+    expect(await acoesAbertas(recusa)).toBe(0);
+
+    // O 50 na 2ª mensagem: a janela de 10 (2ª a 11ª) o inclui.
+    const aceita = await mundo([preparaAtendente, ...fillers(10), preparaCorte40], { vazia: true });
+    await atendenteConfirmada(aceita);
+    expect(await falar(aceita, "oi 1")).toEqual(["Ok."]);
+    expect(await falar(aceita, "corte 50")).toEqual(["Ok."]);
+    for (let i = 3; i <= 10; i += 1) {
+      expect(await falar(aceita, `oi ${i}`)).toEqual(["Ok."]);
+    }
+    const resumo = await falar(aceita, "40 minutos");
+    expect(resumo[0]).toContain("Corte: 40 min, R$ 50,00.");
+    expect(await acoesAbertas(aceita)).toBe(1);
+  });
+
+  it("EL54 dois pedidos na fila, o segundo com o preço de uma mensagem anterior: vira resumo depois do primeiro 'sim'", async () => {
+    const trio = () =>
+      ferramentas([
+        {
+          nome: "preparar_servicos_iniciais",
+          entrada: {
+            servicos: [
+              { nome: "Sobrancelha", duracao_min: 10, tipo: "fixo", valor_escrito_pelo_dono: "15" },
+            ],
+            profissionais: [],
+          },
+        },
+        {
+          nome: "preparar_servicos_iniciais",
+          entrada: {
+            servicos: [
+              { nome: "Barba", duracao_min: 30, tipo: "fixo", valor_escrito_pelo_dono: "35" },
+            ],
+            profissionais: [],
+          },
+        },
+      ]);
+    // A espera da fila é zero: o "sim" do pedido da fila conta logo depois do resumo.
+    const w = await mundo([preparaAtendente, texto("Anotado."), trio], {
+      vazia: true,
+      esperaDoResumoDaFilaMs: 0,
+    });
+    await atendenteConfirmada(w);
+    expect(await falar(w, "barba 35")).toEqual(["Anotado."]);
+
+    const primeiro = await falar(w, "sobrancelha 15, e a barba também");
+    expect(primeiro).toEqual([expect.stringContaining("Sobrancelha"), TEXTO_HA_MAIS_PEDIDOS]);
+
+    const depois = await falar(w, "sim");
+    expect(depois).toEqual([
+      expect.stringContaining("Serviço novo: Sobrancelha."),
+      expect.stringContaining("Barba"),
+    ]);
+    expect(await acoesAbertas(w)).toBe(1);
+    expect((await falar(w, "sim"))[0]).toContain("Serviço novo: Barba.");
+    expect(
+      await contar(a, w.c.empresa, "servicos", "nome = 'Barba' AND preco_centavos = 3500"),
+    ).toBe(1);
+  });
+
+  it("EL55 três pedidos na fila: a janela segue com o terceiro depois do sim do segundo", async () => {
+    const trio = () =>
+      ferramentas([
+        {
+          nome: "preparar_servicos_iniciais",
+          entrada: {
+            servicos: [
+              { nome: "Sobrancelha", duracao_min: 10, tipo: "fixo", valor_escrito_pelo_dono: "15" },
+            ],
+            profissionais: [],
+          },
+        },
+        {
+          nome: "preparar_servicos_iniciais",
+          entrada: {
+            servicos: [
+              { nome: "Barba", duracao_min: 30, tipo: "fixo", valor_escrito_pelo_dono: "35" },
+            ],
+            profissionais: [],
+          },
+        },
+        {
+          nome: "preparar_servicos_iniciais",
+          entrada: {
+            servicos: [
+              { nome: "Corte", duracao_min: 30, tipo: "fixo", valor_escrito_pelo_dono: "60" },
+            ],
+            profissionais: [],
+          },
+        },
+      ]);
+    const w = await mundo([preparaAtendente, texto("Anotado."), texto("Anotado, de novo."), trio], {
+      vazia: true,
+      esperaDoResumoDaFilaMs: 0,
+    });
+    await atendenteConfirmada(w);
+    expect(await falar(w, "barba 35")).toEqual(["Anotado."]);
+    expect(await falar(w, "corte 60")).toEqual(["Anotado, de novo."]);
+
+    expect(await falar(w, "sobrancelha 15, e os outros")).toEqual([
+      expect.stringContaining("Sobrancelha"),
+      TEXTO_HA_MAIS_PEDIDOS,
+    ]);
+    expect(await falar(w, "sim")).toEqual([
+      expect.stringContaining("Serviço novo: Sobrancelha."),
+      expect.stringContaining("Barba"),
+      TEXTO_HA_MAIS_PEDIDOS,
+    ]);
+    expect(await falar(w, "sim")).toEqual([
+      expect.stringContaining("Serviço novo: Barba."),
+      expect.stringContaining("Corte"),
+    ]);
+    expect(await falar(w, "sim")).toEqual([
+      expect.stringContaining("Serviço novo: Corte."),
+      Q("horarios"),
+    ]);
+    expect(
+      await contar(a, w.c.empresa, "servicos", "nome = 'Corte' AND preco_centavos = 6000"),
+    ).toBe(1);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// O custo da entrevista no turno do laço (3.5, revisão 1, achado 6): a chamada da entrevista sai
+// do teto comum e soma no teto dela, com o valor exato da conta do módulo de preços.
+// ---------------------------------------------------------------------------------------------
+
+describe("EL custo da entrevista no turno (M8)", () => {
+  const CAMBIO = lerConfigSecretaria({}).cambioCentavosPorDolar;
+  const microDe = (uso: UsoModelo): bigint =>
+    microcentavosDeNano(custoNanoUsd(MODELO_HAIKU, uso), CAMBIO);
+  /** Entrada grande (acima de 100 mil tokens, a faixa mais cara): cerca de 60 milhões de microcentavos. */
+  const USO_GRANDE: UsoModelo = { ...USO_ZERO, entrada: 220_000 };
+
+  it("EL56 a chamada feita na entrevista soma, com o valor exato, no custo da entrevista; fora dela, zero", async () => {
+    const w = await mundo([texto("Qual o nome da atendente?", { uso: USO_PEQUENO })], {
+      vazia: true,
+    });
+    await falar(w, "Quero configurar");
+    expect(await falar(w, "oi")).toEqual(["Qual o nome da atendente?"]);
+    const esperado = microDe(USO_PEQUENO);
+    expect(esperado).toBeGreaterThan(0n);
+    expect(await entrevistaDe().custoDaEntrevista(w.c.empresa)).toBe(esperado);
+    expect(await entrevistaDe().custoNaConversa(w.c.empresa, (await w.conversa()).id)).toBe(
+      esperado,
+    );
+
+    // Sem entrevista iniciada, a mesma chamada não entra no custo da entrevista.
+    const c = await cenaDono(a);
+    const fora = await montarLacoDono(a, [texto("Olá.", { uso: USO_PEQUENO })], {
+      cena: c,
+      entrevista: entrevistaDe(),
+      linkDeComecar: LINK,
+    });
+    expect(await falar(fora, "oi")).toEqual(["Olá."]);
+    expect(await entrevistaDe().custoDaEntrevista(c.empresa)).toBe(0n);
+  });
+
+  it("EL57 duas chamadas na entrevista no mesmo turno: a entrevista não conta no teto comum, então a 2ª chamada não corta", async () => {
+    // 1ª chamada: uma ferramenta que falha (nome inválido), com o uso grande; 2ª: o texto.
+    const w = await mundo(
+      [
+        ferramentas(
+          [{ nome: "preparar_atendente", entrada: { nome: "x".repeat(200), tom: "informal" } }],
+          {
+            uso: USO_GRANDE,
+          },
+        ),
+        texto("Pode repetir o nome da atendente?", { uso: USO_PEQUENO }),
+      ],
+      { vazia: true },
+    );
+    expect(await falar(w, "Quero configurar")).toEqual([ABERTURA, Q("nome")]);
+    expect(await falar(w, "Ana, informal")).toEqual(["Pode repetir o nome da atendente?"]);
+
+    const grande = microDe(USO_GRANDE);
+    const total = grande + microDe(USO_PEQUENO);
+    expect(grande).toBeGreaterThan(50_000_000n);
+    expect(total).toBeLessThan(300_000_000n);
+    expect(await entrevistaDe().custoDaEntrevista(w.c.empresa)).toBe(total);
+    expect(await ligadaNoBanco(w)).toBe(false);
+  });
+});
+
+describe("EL custo da entrevista perto do teto comum (M8)", () => {
+  it("EL58 a parte comum (49,5 milhões de microcentavos, antes da entrevista) e duas chamadas na entrevista: a 2ª não corta", async () => {
+    const CAMBIO = lerConfigSecretaria({}).cambioCentavosPorDolar;
+    const microDe = (uso: UsoModelo): bigint =>
+      microcentavosDeNano(custoNanoUsd(MODELO_HAIKU, uso), CAMBIO);
+    // Comum: 180 mil tokens de entrada, a faixa acima de 100 mil. Entrevista: 20 mil tokens na 1ª chamada.
+    const USO_COMUM: UsoModelo = { ...USO_ZERO, entrada: 180_000 };
+    const USO_ENTREVISTA: UsoModelo = { ...USO_ZERO, entrada: 20_000 };
+    const comum = microDe(USO_COMUM);
+    expect(comum).toBeLessThan(50_000_000n);
+    expect(comum).toBeGreaterThan(49_000_000n);
+
+    const c = await cenaDono(a);
+    const ent = entrevistaDe();
+    const w = await montarLacoDono(
+      a,
+      [
+        texto("Olá.", { uso: USO_COMUM }),
+        ferramentas(
+          [{ nome: "preparar_atendente", entrada: { nome: "x".repeat(200), tom: "informal" } }],
+          {
+            uso: USO_ENTREVISTA,
+          },
+        ),
+        texto("Pode repetir?", { uso: USO_PEQUENO }),
+      ],
+      { cena: c, entrevista: ent, linkDeComecar: LINK },
+    );
+    // Antes de a entrevista começar, a conversa é normal: essa chamada é da parte comum.
+    expect(await falar(w, "oi")).toEqual(["Olá."]);
+    await ent.iniciar(c.empresa, c.conta, RAMO);
+
+    expect(await falar(w, "oi de novo")).toEqual(["Pode repetir?"]);
+    expect(await ent.custoDaEntrevista(c.empresa)).toBe(
+      microDe(USO_ENTREVISTA) + microDe(USO_PEQUENO),
+    );
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// Qual assunto fica resolvido (revisão 1, achado 7)
+// ---------------------------------------------------------------------------------------------
+
+describe("EL qual assunto fica resolvido", () => {
+  it("EL59 dois 'pular' seguidos: o segundo, escrito antes da pergunta seguinte, repete a pergunta que o dono ainda não viu (não pula um assunto)", async () => {
+    const c = await cenaDono(a);
+    const ent = entrevistaDe();
+    await ent.iniciar(c.empresa, c.conta, RAMO);
+    await ent.marcarOferta(c.empresa, c.conta, 0);
+    // O segundo "pular" chega enquanto o primeiro turno tem a vez: fica gravado antes da pergunta de politicas.
+    const ponte: { w: MundoLacoDono | null; feito: boolean } = { w: null, feito: false };
+    const comGancho: EntrevistaConfig = {
+      ...ent,
+      resolver: async (empresaId, atorId, bloco) => {
+        const resolveu = await ent.resolver(empresaId, atorId, bloco);
+        if (bloco === "contato" && !ponte.feito && ponte.w !== null) {
+          ponte.feito = true;
+          expect(await ponte.w.enviar("pular")).toMatchObject({ situacao: "na_fila" });
+        }
+        return resolveu;
+      },
+    };
+    const w = await montarLacoDono(a, [texto("Não deveria chamar o modelo.")], {
+      cena: c,
+      entrevista: comGancho,
+      linkDeComecar: LINK,
+      esperaDoResumoDaFilaMs: 0,
+    });
+    ponte.w = w;
+
+    expect(await falar(w, "Quero configurar")).toEqual([ABERTURA, Q("contato")]);
+    expect(await falar(w, "pular")).toEqual([Q("politicas"), Q("politicas")]);
+    expect((await lerEntrevista(w))?.resolvidos).toContain("contato");
+    expect((await lerEntrevista(w))?.resolvidos).not.toContain("politicas");
+    expect(w.modelo.pedidos).toHaveLength(0);
+  });
+
+  it("EL60 a mudança de nome da atendente não resolve a pergunta do endereço (só o endereço resolve o contato)", async () => {
+    const w = await mundo([ferramenta("preparar_atendente", { nome: "Bia", tom: "informal" })], {
+      ofertas: 1,
+      esperaDoResumoDaFilaMs: 0,
+    });
+    expect(await falar(w, "Quero configurar")).toEqual([ABERTURA, Q("contato")]);
+    expect(await falar(w, "Muda o nome da atendente para Bia")).toHaveLength(1);
+    // O "sim" confirma a troca de nome, e a pergunta do endereço continua de pé.
+    expect(await falar(w, "sim")).toEqual([expect.any(String), Q("contato")]);
+    expect((await lerEntrevista(w))?.resolvidos).not.toContain("contato");
+  });
+
+  it("EL61 a pergunta mais recente antes do resumo é a que vale: o endereço resolve o contato, mesmo com a pergunta de serviços lá no início", async () => {
+    const w = await mundo(
+      [
+        preparaAtendente,
+        preparaServicos,
+        preparaSemana,
+        preparaEquipe,
+        () => ferramenta("preparar_atendente", { endereco: "Rua X, 10" }),
+      ],
+      { vazia: true, ofertas: 1, esperaDoResumoDaFilaMs: 0 },
+    );
+    expect(await falar(w, "Quero configurar")).toEqual([ABERTURA, Q("nome")]);
+    await falar(w, "Ana, informal");
+    expect((await falar(w, "sim"))[1]).toBe(Q("servicos"));
+    await falar(w, "corte 50, barba 35, os dois 75 e sobrancelha 15");
+    expect((await falar(w, "sim"))[1]).toBe(Q("horarios"));
+    await falar(w, "seg a sex 9 às 19 e sáb 9 às 14");
+    expect((await falar(w, "sim"))[1]).toBe(Q("equipe"));
+    await falar(w, "a Ju faz tudo");
+    expect((await falar(w, "sim"))[1]).toBe(Q("contato"));
+
+    expect(await falar(w, "Rua X, 10")).toHaveLength(1);
+    // O sim grava o endereço (resolve o contato) e o próximo assunto é a política.
+    expect(await falar(w, "sim")).toEqual([expect.any(String), Q("politicas")]);
+    expect((await lerEntrevista(w))?.resolvidos).toContain("contato");
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// Ramos do "sim" e do "não" (revisão 1, achado 8)
+// ---------------------------------------------------------------------------------------------
+
+describe("EL ramos do sim e do não na configuração", () => {
+  it("EL62 o 'sim' que falha (o serviço já existe quando o sim chega) ainda segue a entrevista: o aviso e a próxima pergunta", async () => {
+    const w = await mundo([preparaAtendente, preparaServicos], {
+      vazia: true,
+      esperaDoResumoDaFilaMs: 0,
+    });
+    await falar(w, "Quero configurar");
+    await falar(w, "Ana, informal");
+    expect((await falar(w, "sim"))[1]).toBe(Q("servicos"));
+    expect(await falar(w, "corte 50, barba 35, os dois 75 e sobrancelha 15")).toHaveLength(1);
+    // O painel cadastra o Corte antes do sim: o sim não grava (falha), mas a entrevista segue.
+    await semearServico(a, w.c.empresa, { nome: "Corte", precoCentavos: 5000 });
+    const falhou = await falar(w, "sim");
+    expect(falhou).toHaveLength(2);
+    expect(falhou[1]).toBe(Q("horarios"));
+    expect(await acoesAbertas(w)).toBe(0);
+  });
+
+  it("EL63 o pedido da fila é preparado de novo depois do 'sim' de ligar: a ferramenta da preparação não vale mais, e o pedido vai sem resumo", async () => {
+    const c = await cenaDono(a);
+    let w: MundoLacoDono | undefined;
+    // A fila leva a Ju pelo código, como o modelo escreve (o código vem do painel da conversa).
+    const duasCoisas = async () =>
+      ferramentas([
+        { nome: "preparar_ligacao", entrada: { ligar: true } },
+        {
+          nome: "preparar_servicos_iniciais",
+          entrada: {
+            servicos: [
+              { nome: "Escova", duracao_min: 20, tipo: "fixo", valor_escrito_pelo_dono: "25" },
+            ],
+            profissionais: [(await w?.cod("profissional", c.profissional)) ?? ""],
+          },
+        },
+      ]);
+    w = await montarLacoDono(a, [duasCoisas], {
+      cena: c,
+      entrevista: entrevistaDe(),
+      linkDeComecar: LINK,
+      esperaDoResumoDaFilaMs: 0,
+    });
+    await entrevistaDe().iniciar(c.empresa, c.conta, RAMO);
+    await entrevistaDe().marcarOferta(c.empresa, c.conta, 0);
+    expect(await falar(w, "liga a secretária e a escova é 25")).toEqual([
+      expect.stringContaining("ligar"),
+      TEXTO_HA_MAIS_PEDIDOS,
+    ]);
+    expect(await acoesAbertas(w)).toBe(1);
+
+    const depois = await falar(w, "sim");
+    expect(depois).toContain(TEXTO_PEDIDO_SEM_RESUMO);
+    expect(depois.join("\n")).not.toContain("Escova");
+    expect(await ligadaNoBanco(w)).toBe(true);
+    expect(await acoesAbertas(w)).toBe(0);
+  });
+
+  it("EL64 'não' no resumo de DESLIGAR não é a recusa da oferta: vai ao modelo, como qualquer outra resposta", async () => {
+    const w = await mundo([ferramenta("preparar_ligacao", { ligar: false }), texto("Certo.")], {
+      ofertas: 0,
+      esperaDoResumoDaFilaMs: 0,
+    });
+    // A secretária já está ligada (a linha da config nasce com o laço; ligar antes dela não conta).
+    await forcarLigadaComoDono(a, w.c.empresa);
+    expect(await falar(w, "desliga a secretária")).toHaveLength(1);
+    expect(await acoesAbertas(w)).toBe(1);
+    expect(await falar(w, "não")).toEqual(["Certo."]);
+    expect(w.modelo.pedidos).toHaveLength(2);
+    expect(await ligadaNoBanco(w)).toBe(true);
+  });
+
+  it("EL65 'não' no resumo de ligar com outro pedido na fila: o aviso da fila sai antes da pergunta seguinte", async () => {
+    const c = await cenaDono(a);
+    let w: MundoLacoDono | undefined;
+    const duasCoisas = async () =>
+      ferramentas([
+        { nome: "preparar_ligacao", entrada: { ligar: true } },
+        {
+          nome: "preparar_servicos_iniciais",
+          entrada: {
+            servicos: [
+              { nome: "Escova", duracao_min: 20, tipo: "fixo", valor_escrito_pelo_dono: "25" },
+            ],
+            profissionais: [(await w?.cod("profissional", c.profissional)) ?? ""],
+          },
+        },
+      ]);
+    w = await montarLacoDono(a, [duasCoisas], {
+      cena: c,
+      entrevista: entrevistaDe(),
+      linkDeComecar: LINK,
+      esperaDoResumoDaFilaMs: 0,
+    });
+    await entrevistaDe().iniciar(c.empresa, c.conta, RAMO);
+    await entrevistaDe().marcarOferta(c.empresa, c.conta, 0);
+    expect(await falar(w, "liga a secretária")).toEqual([
+      expect.stringContaining("ligar"),
+      TEXTO_HA_MAIS_PEDIDOS,
+    ]);
+    expect(await acoesAbertas(w)).toBe(1);
+
+    expect(await falar(w, "não")).toEqual([TEXTO_FILA_DESCARTADA, Q("contato")]);
+    expect(await acoesAbertas(w)).toBe(0);
   });
 });

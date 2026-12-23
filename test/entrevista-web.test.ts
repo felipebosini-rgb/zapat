@@ -536,6 +536,8 @@ describe("EW o início do painel e o link Começar", () => {
     const r = await obter(dono, "/painel");
     expect(r.statusCode).toBe(200);
     expect(r.body).toContain(`<a href="${URL_COMECAR}">Começar</a>`);
+    // Os dois links separados por espaço: o HTML não sai colado ("Ver a secretáriaComeçar").
+    expect(r.body).toContain(`Ver a secretária</a> <a href="${URL_COMECAR}">Começar</a>`);
   });
 
   it("EW24 com tudo pronto e a secretária desligada: o aviso aparece, sem o link Começar", async () => {

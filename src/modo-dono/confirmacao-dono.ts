@@ -33,10 +33,13 @@ export function ehFraseDoSimDaMudanca(texto: string): boolean {
   return FRASES_DO_SIM_DA_MUDANCA.some((frase) => n === frase || n === `sim ${frase}`);
 }
 
-/** As frases de "sim" de cada direção de `ligar_secretaria` (já normalizadas, sem "sim " antes). */
+/**
+ * As frases de "sim" de cada direção de `ligar_secretaria` (já normalizadas, sem "sim " antes). "liga"
+ * e "ligar" soltos não entram: são o próprio pedido, e um toque duplo confirmaria sem ler o resumo.
+ */
 const FRASES_DE_LIGAR: Readonly<Record<"ligar" | "desligar", readonly string[]>> = {
-  ligar: ["pode ligar", "liga", "ligar"],
-  desligar: ["pode desligar", "desliga", "desligar"],
+  ligar: ["pode ligar"],
+  desligar: ["pode desligar"],
 };
 
 /**
