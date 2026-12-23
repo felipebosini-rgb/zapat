@@ -3,7 +3,7 @@
 Secretária virtual no WhatsApp da Axiordos. TypeScript (Node), PostgreSQL com row-level security por empresa, em português (nomes, comentários e textos). Aprovação, contrato de tarefa e formato de entrega seguem a FABLE (skill `fable-coding`); os papéis, o fluxo e o que mais vale neste projeto ficam aqui e prevalecem sobre a skill.
 
 ## Leitura obrigatória
-- [`docs/premissas.md`](docs/premissas.md): escopo, regras invioláveis R1 a R19, roteamento M1 a M12, negativas, segurança. O que não estiver lá é decidido pelo Felipe.
+- [`docs/premissas.md`](docs/premissas.md): escopo, regras invioláveis R1 a R23, roteamento M1 a M12, negativas, segurança. O que não estiver lá é decidido pelo Felipe.
 - [`docs/decisoes.md`](docs/decisoes.md): decisões de cada fatia, com motivo. Decisão nova vai para lá (decisão, alternativas descartadas, quem decidiu, data).
 - [`docs/fatos-da-base.md`](docs/fatos-da-base.md): armadilhas já medidas. [`docs/banco.md`](docs/banco.md): papéis, RLS, migrações e armadilhas do banco.
 

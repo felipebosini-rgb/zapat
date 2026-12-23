@@ -19,6 +19,7 @@ import {
   type OpcoesMundoDoLaco,
   resultadosDoPedido,
 } from "./ajudantes/laco.ts";
+import { ligarSecretaria } from "./ajudantes/ligar.ts";
 import { agendamentosDe, type MundoLink } from "./ajudantes/link-marcacao.ts";
 import {
   cortadaPorTamanho,
@@ -60,7 +61,10 @@ async function montar(
   o: OpcoesMundoDoLaco = {},
 ): Promise<MundoDoLaco> {
   const m = o.mundo ?? (await mundoSecretaria(a));
-  return montarMundoDoLaco(a, s, roteiro(m), { ...o, mundo: m });
+  const w = await montarMundoDoLaco(a, s, roteiro(m), { ...o, mundo: m });
+  // R20: no WhatsApp a secretária só responde ligada e com o mínimo; a empresa de teste já nasce assim.
+  await ligarSecretaria(a, m.empresa);
+  return w;
 }
 
 const FIXA_INFORMAL =

@@ -939,6 +939,20 @@ Arquivos novos: `test/mudancas-banco.test.ts` (MP-B: catálogo, privilégios, ga
 
 Só acrescenta. Os três CHECKs de `acoes_dono` ficam mais largos (voltar exige apagar as ações novas). Em desenvolvimento, recriar o banco.
 
+## Ligar e desligar a secretária (fatia 2.1c-2, PR A, R20)
+
+Migração `db/migracoes/20270105000001_ligar_secretaria.sql`. Só acrescenta.
+
+- **`secretaria_config.ligada`** (`NOT NULL`, padrão `false`, `UPDATE` para o app) e **`primeira_ligacao_em`** (sem `UPDATE` para o app; quem grava é o gatilho, e o valor que vier num `INSERT` é ignorado).
+- **As linhas existentes foram preenchidas com `ALTER COLUMN ... TYPE ... USING`**, não com `UPDATE`: na migração, com `FORCE ROW LEVEL SECURITY` e sem empresa no contexto, o `UPDATE` muda 0 linhas sem dar erro.
+- **`app.minimo_da_secretaria()`** (`SECURITY INVOKER`): uma linha com `tem_nome`, `tem_servico`, `tem_horario`, `tem_profissional` da empresa do contexto. É a única definição do mínimo: gatilho, laço e telas usam esta.
+- **Gatilho `secretaria_config_1b_ligar`**: ao passar para ligada sem o mínimo, `23514` com a restrição `secretaria_config_minimo`. Só confere na passagem: desativar o único serviço depois não desliga, e por isso a R20 confere `ligada` e o mínimo a cada mensagem (`lerSituacao`).
+- **`avisos_email`** ganhou `tipo` (`mudanca` ou `ligada`) e `conteudo` (até 90.000 bytes). `mudanca` exige `mudanca_id` e proíbe `conteudo`; `ligada`, o contrário. Índice único: um aviso `ligada` por dono, uma vez na vida da empresa.
+- **Travas:** `ligar` e `desligar` (`src/db/secretaria-ligar.ts`) começam pela trava consultiva 7306, a mesma das mudanças por mensagem, e só depois travam a linha de `secretaria_config`. O comando está repetido nos dois arquivos; a PR B junta.
+- **Para a 1.4:** com a secretária desligada, `receber` recusa com `nao_ligada` **antes** de gravar. A mensagem não fica no banco da conversa; quem a guarda é a fila do webhook (R6), que não deve tentar de novo nesse caso. Erro ao ler a situação sobe como exceção, e esse sim é para tentar de novo. Dois cuidados: a reentrega com o mesmo `idExterno` de uma mensagem que ficou pendente volta `duplicada` sem tratá-la (já era assim antes desta fatia), e aprovar orçamento no painel grava mensagem da secretária ao cliente mesmo com ela desligada (é ação do dono).
+- **Pendentes ao ligar:** `ligar` marca como processadas as mensagens de cliente que sobraram pendentes em conversas `whatsapp` ativas.
+- **Reversão:** o código antigo ignora `ligada` e volta a responder só pelo nome. Aviso `ligada` ainda na fila termina como `mudanca_invalida` no código antigo: esvazie a fila antes.
+
 ## Cobrança na reserva (fatia B1, PR A)
 
 Migração `20270110000001_cobranca_na_reserva.sql`. Código: `src/dominio/pagamento.ts` (regras puras), `src/db/cobrancas.ts` (dentro da transação de quem marca), `src/db/pagamentos.ts` (resolver, liberar, checkout) e `src/pagamento/checkout.ts` (abre o pagamento, com a chamada ao Mercado Pago injetada). Decisões: `decisoes.md`, seção 26.
