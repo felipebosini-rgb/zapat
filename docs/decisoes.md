@@ -1,6 +1,6 @@
 # Decisões — Atendente 2 em 1
 
-Histórico das decisões tomadas no briefing e em cada fatia, com o motivo. As regras em vigor (escopo, R1 a R19, M1 a M12, negativas, segurança) ficam em [premissas.md](premissas.md); este arquivo guarda como e por que cada fatia decidiu o que decidiu.
+Histórico das decisões tomadas no briefing e em cada fatia, com o motivo. As regras em vigor (escopo, R1 a R20, M1 a M12, negativas, segurança) ficam em [premissas.md](premissas.md); este arquivo guarda como e por que cada fatia decidiu o que decidiu.
 
 As seções mantêm a numeração que tinham dentro do `premissas.md` até 21/12/2026 (9 a 16 e 18 a 22), para que as referências antigas ("premissas, seção 20") continuem achando o lugar certo. A seção 17 (roteamento de modelos) continua no `premissas.md`, porque M1 a M12 são regras em vigor.
 
@@ -517,3 +517,30 @@ Decisões da PR C (conversa), rulings do diretor em 22/12/2026, a informar ao Fe
 | D88 · `profissional` obrigatório em `preparar_bloqueio` | Obrigatório no esquema enviado à API; o Zod continua aceitando sem, e o ramo "Sem profissional" fica como rede | No modo estrito o modelo escreve os campos na ordem declarada, e campo opcional pulado não volta. Medido: 7 de 7 falhas no Haiku sem o campo; 11 de 11 com ele. Custo: bloqueio sem profissional, com mais de um ativo, é recusado |
 | D89 · Prompt para vários pedidos | Com mais de um pedido, consulta tudo antes e só depois prepara, numa resposta única; se falta dado de um, não prepara nenhum e pede tudo de novo | Um pedido sem dado não pode gravar os outros. Custo: uma mensagem a mais quando falta dado |
 | D90 · Aviso falso de recusa | Quando a `preparar_` recusada e a aceita, na mesma resposta, têm o mesmo nome e a aceita tem todos os campos da recusada com os mesmos valores (mais um dado), não é outro pedido: não há aviso de pedido de fora | É o modelo se corrigindo. Custo: um pedido verdadeiro igual ao recusado, com um dado a mais, fica sem aviso |
+
+## 27. Decisões da fatia 2.1c-2 (entrevista guiada e ligar a secretária, 22/12/2026)
+
+O plano com as 7 recomendações foi aprovado pelo Felipe por cartão em 22/12/2026 ("Aprovar tudo e começar a A já"). Abaixo, o que vale para a PR A (ligar e desligar).
+
+| Tema | Decisão | Motivo |
+| --- | --- | --- |
+| Quem já usava | Empresa que já tinha nome de atendente nasce ligada; as outras, desligadas | Não calar quem já atendia |
+| Mínimo (R20) | Nome da atendente, um serviço ativo, um horário e um profissional ativo que faça um serviço ativo. A definição mora só em `app.minimo_da_secretaria()` | Sem um dos quatro ela não tem o que marcar |
+| Ligada e parada | Faltando um item depois de ligada, ela para de responder e o painel diz o que falta. A trava do banco vale só ao ligar; por isso a conferência é feita a cada mensagem | Desativar o único serviço não muda `ligada` |
+| Simulador | Continua funcionando com a secretária desligada, com uma faixa de aviso | É ali que o dono testa antes de ligar |
+| Mensagem com ela desligada | Não é gravada nem respondida depois. Descartado: guardar e responder ao ligar | O cliente receberia resposta horas depois; o dono vê a conversa no próprio WhatsApp |
+| Desligada no meio da resposta | Para na hora: não chama o modelo, não grava, não entrega. Exceção: se naquele turno um horário já foi marcado, remarcado ou cancelado, ou um orçamento foi aceito, a resposta sai | Sem a exceção, o cliente teria um compromisso sem saber |
+| Falha ao ler a situação | É erro, não é "desligada": a mensagem segue pendente | Uma queda passageira do banco não pode descartar mensagem (R6) |
+| E-mail ao ligar | Um por dono, só na primeira ligação, com os preços daquele instante. Usa a mesma trava das mudanças por mensagem | Sem a trava, um preço confirmado no mesmo segundo ficaria fora dos dois e-mails |
+
+Rulings do diretor na PR A, a informar ao Felipe:
+
+| Decisão | Motivo e custo se eu estiver errado |
+| --- | --- |
+| O e-mail mostra também o desconto próprio de cada serviço, além do geral | Só o geral (0 %) esconderia um serviço com 20 %. Custo: uma linha mais longa |
+| Sem o mínimo, a tela não mostra o botão "Ligar", só o que falta | Botão que sempre dá erro não ajuda. Custo: nenhum conhecido |
+| Orçamento aceito no turno entra na exceção da resposta que ainda sai (o plano só citava horário) | É um compromisso de preço, igual ao horário. Custo: uma mensagem depois de desligar |
+| Ao ligar, mensagem de cliente que sobrou pendente por erro é dada como tratada, sem resposta; conversa que espera o dono fica como está | A tela promete que o que ficou para trás não é respondido depois. Limite conhecido: secretária parada por falta de um item volta sem passar por "ligar", e uma pendente que sobrou de erro ainda pode ser respondida |
+| Mensagem que saiu da fila sem resposta ganha no histórico do modelo um texto neutro logo depois dela | Sem ele, o modelo veria a antiga e a nova como duas perguntas em aberto e responderia as duas. Limites: não foi medido se o modelo real obedece; e o texto não entra se a mensagem nova chegar no meio de um turno que atravessou o desligar e ligar e depois caiu |
+| Desligar e ligar enquanto o modelo pensa: a resposta em curso sai, e a mensagem que chegou nesse intervalo é dada como tratada | Mesma regra do que fica para trás. Custo: o cliente precisa escrever de novo |
+| A tela e o e-mail dizem que ela responde "assim que o WhatsApp estiver conectado" | Até a 1.4 não há WhatsApp ligado ao sistema. Custo: trocar o texto na 1.4 |

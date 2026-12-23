@@ -319,6 +319,13 @@ export interface SecretariaConversas {
    * seguinte.
    */
   seqsDasMensagens(empresaId: EmpresaId, conversaId: string): Promise<EstruturaDaMensagem[]>;
+  /**
+   * O que o histórico do modelo tem por último ficou sem resposta e já saiu da fila: a primeira
+   * pendente (`primeiraSeq`) chegou depois da última linha dele, e a secretária não disse nada depois
+   * dessa linha. Compara a HORA do banco, não a ordem das mensagens (o cliente pode escrever de novo
+   * enquanto a secretária responde). Sem histórico, sem a mensagem ou de outra empresa: `false`.
+   */
+  ficouSemResposta(empresaId: EmpresaId, conversaId: string, primeiraSeq: number): Promise<boolean>;
   /** O histórico do modelo, decifrado fora da transação, em ordem. */
   lerHistorico(empresaId: EmpresaId, conversaId: string): Promise<BlocoHistorico[]>;
   /** Acrescenta ao histórico (só cresce), com a vez. Devolve o `seq`. */
@@ -1029,6 +1036,32 @@ export function criarSecretariaConversas({
       );
     },
 
+    async ficouSemResposta(empresaId, conversaIdBruto, primeiraSeq) {
+      const conversaId = lerUuid(conversaIdBruto);
+      if (conversaId === null || !Number.isInteger(primeiraSeq)) {
+        return false;
+      }
+      const resultado = await naSecretaria(
+        empresaId,
+        async (tx) => {
+          const { rows } = await tx.query<{ sim: boolean }>(
+            `SELECT p.criado_em > h.criado_em AND NOT EXISTS (
+                      SELECT 1 FROM public.mensagens r
+                       WHERE r.empresa_id = $1 AND r.conversa_id = $2
+                         AND r.autor = 'secretaria' AND r.criado_em > h.criado_em) AS sim
+               FROM public.mensagens p,
+                    (SELECT criado_em FROM public.historico_modelo
+                      WHERE empresa_id = $1 AND conversa_id = $2 ORDER BY seq DESC LIMIT 1) h
+              WHERE p.empresa_id = $1 AND p.conversa_id = $2 AND p.seq = $3`,
+            [empresaId, conversaId, primeiraSeq],
+          );
+          return rows[0]?.sim === true;
+        },
+        null,
+      );
+      return resultado;
+    },
+
     async lerHistorico(empresaId, conversaIdBruto) {
       const conversaId = lerUuid(conversaIdBruto);
       if (conversaId === null) {
@@ -1504,3 +1537,8 @@ export const registrarChamadaTardia: SecretariaConversas["registrarChamadaTardia
 ) => padrao().registrarChamadaTardia(vez, chamada);
 export const seqsDasMensagens: SecretariaConversas["seqsDasMensagens"] = (empresaId, conversaId) =>
   padrao().seqsDasMensagens(empresaId, conversaId);
+export const ficouSemResposta: SecretariaConversas["ficouSemResposta"] = (
+  empresaId,
+  conversaId,
+  primeiraSeq,
+) => padrao().ficouSemResposta(empresaId, conversaId, primeiraSeq);

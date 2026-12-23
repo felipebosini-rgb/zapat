@@ -1,3 +1,4 @@
+import { type ConteudoLigada, linhaDoServico } from "../dominio/ligar-secretaria.ts";
 import type { LinhaDaMudanca } from "../dominio/mudancas.ts";
 import { html } from "../web/html.ts";
 import type { MensagemEmail } from "./enviador.ts";
@@ -127,6 +128,76 @@ ${linhas.map((l) => html`<li>${l.rotulo}: de ${l.antes} para ${l.depois}</li>`)}
   return {
     para: d.para,
     assunto: ASSUNTO_MUDANCA_DE_DINHEIRO,
+    texto,
+    html: corpo.valor,
+  };
+}
+
+/** Assunto do e-mail da primeira ligação: nada de dado nele. */
+export const ASSUNTO_SECRETARIA_LIGADA = "Sua secretária foi ligada: confira os preços";
+
+export interface DadosSecretariaLigada {
+  readonly para: string;
+  readonly nome: string;
+  /** Quando a secretária foi ligada, já formatado no fuso da empresa ("05/01/2027 às 09:30"). */
+  readonly quando: string;
+  readonly conteudo: ConteudoLigada;
+  readonly painelUrlBase: string;
+}
+
+/**
+ * E-mail da primeira ligação (fatia 2.1c-2, R20): diz quem ligou e lista os preços que a secretária
+ * usa, como estavam quando ela foi ligada. Todo texto passa por `sanear` e pelo `html` (escapado).
+ */
+export function modeloSecretariaLigada(d: DadosSecretariaLigada): MensagemEmail {
+  const nome = sanear(d.nome);
+  const { conteudo } = d;
+  const autorNome = sanear(conteudo.autorNome);
+  const linhas = conteudo.servicos.map((s) => sanear(linhaDoServico(s)));
+  const mostrados = conteudo.servicos.length;
+  const aviso =
+    conteudo.totalServicos > mostrados
+      ? `Mostramos ${mostrados} de ${conteudo.totalServicos} serviços. A lista completa está no painel.`
+      : null;
+  const descontoGeral = conteudo.descontoMaximoPct;
+  const comDescontoProprio = conteudo.servicos.some((s) => s.descontoMaximoPct !== null);
+  const linhaDesconto = comDescontoProprio
+    ? descontoGeral === 0
+      ? "Nos outros serviços, a secretária não dá desconto sozinha."
+      : `Desconto máximo nos outros serviços: ${descontoGeral}%.`
+    : descontoGeral === 0
+      ? "Desconto: a secretária não dá desconto sozinha."
+      : `Desconto máximo: ${descontoGeral}%.`;
+  const link = new URL("/painel/secretaria", d.painelUrlBase).toString();
+  const texto = [
+    `Olá, ${nome}.`,
+    "",
+    `${autorNome} ligou a sua secretária em ${d.quando}. Ela responde os clientes no WhatsApp da empresa assim que ele estiver conectado.`,
+    "",
+    "Estes são os preços cadastrados:",
+    ...linhas,
+    ...(aviso === null ? [] : [aviso]),
+    linhaDesconto,
+    "",
+    "Para conferir ou mudar, entre no painel:",
+    link,
+    "",
+    "Não foi você? Entre no painel e toque em Desligar.",
+  ].join("\n");
+  const corpo = html`<p>Olá, ${nome}.</p>
+<p>${autorNome} ligou a sua secretária em ${d.quando}. Ela responde os clientes no WhatsApp da empresa assim que ele estiver conectado.</p>
+<p>Estes são os preços cadastrados:</p>
+<ul>
+${linhas.map((l) => html`<li>${l}</li>`)}
+</ul>
+${aviso === null ? "" : html`<p>${aviso}</p>`}
+<p>${linhaDesconto}</p>
+<p>Para conferir ou mudar, entre no painel:</p>
+<p><a href="${link}">Abrir a secretária no painel</a></p>
+<p>Não foi você? Entre no painel e toque em Desligar.</p>`;
+  return {
+    para: d.para,
+    assunto: ASSUNTO_SECRETARIA_LIGADA,
     texto,
     html: corpo.valor,
   };

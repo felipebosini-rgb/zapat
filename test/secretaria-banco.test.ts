@@ -64,7 +64,7 @@ const TABELAS = [
 
 /** Colunas que o app pode alterar (UPDATE por coluna) em cada tabela; as demais não têm UPDATE. */
 const COLUNAS_ALTERAVEIS: Record<(typeof TABELAS)[number], readonly string[]> = {
-  secretaria_config: ["informacoes_negocio", "informar_precos", "nome_atendente", "tom"],
+  secretaria_config: ["informacoes_negocio", "informar_precos", "ligada", "nome_atendente", "tom"],
   conversas: [
     "alerta_custo_em",
     "cliente_id",
@@ -97,6 +97,7 @@ const FUNCOES_DE_TRIGGER = [
   "mensagens_valida",
   "propostas_transicao",
   "secretaria_config_ator",
+  "secretaria_config_ligar",
   "secretaria_config_versao",
 ] as const;
 
@@ -104,6 +105,7 @@ const TRIGGERS_ESPERADOS: Record<(typeof TABELAS)[number], readonly string[]> = 
   secretaria_config: [
     "secretaria_config_0_exigir_ator",
     "secretaria_config_1_ator",
+    "secretaria_config_1b_ligar",
     "secretaria_config_2_versao",
     "secretaria_config_3_atualizado_em",
     "secretaria_config_auditoria",
