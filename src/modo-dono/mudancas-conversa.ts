@@ -1131,15 +1131,15 @@ const RE_MEIA_HORA = /(?<!\p{L})meia\s+hora(?!\p{L})/giu;
  *  - com "e" ("1h e 30", "1 hora e 30"): vale; "reais", "às" ou "as" depois do número exclui (é preço
  *    ou horário);
  *  - colada ("1h30", "1h30 às vezes"): vale; só "reais" depois do número exclui;
- *  - com espaço ("1h 30"): só vale se depois dos minutos vier "min" ou "minutos" (sem isso, o 30 pode
- *    ser o preço: "corte 1h 45" é 60). "1h 50,00" e "1h 2h" também são 60 e 120.
+ *  - com espaço ("1h 30"): só vale se depois dos minutos vier "min", "minutos" ou "m" (sem isso, o 30 pode
+ *    ser o preço: "corte 1h 45" é 60). "m" sozinho vale minuto, mas "m²" é área e não conta. "1h 50,00" e "1h 2h" também são 60 e 120.
  * Os minutos ficam no grupo 2 (com "e"), 3 (colada) ou 4 (com espaço).
  */
 const RE_HORA_COMPOSTA =
-  /(?<![\p{L}\d])(\d{1,2}|uma|um)\s*(?:horas?|h)(?:\s*e\s*([0-5]?\d)(?!\d)(?!\s*(?:reais|real|às|as)(?!\p{L}))|(?=\d)([0-5]?\d)(?!\d)(?!\s*(?:reais|real)(?!\p{L}))|\s+([0-5]?\d)(?!\d)(?=\s*(?:minutinhos|minutinho|minutos|minuto|mins|min)(?!\p{L})))(?:\s*(?:minutinhos|minutinho|minutos|minuto|mins|min)(?!\p{L}))?/giu;
+  /(?<![\p{L}\d])(\d{1,2}|uma|um)\s*(?:horas?|h)(?:\s*e\s*([0-5]?\d)(?!\d)(?!\s*(?:reais|real|às|as)(?!\p{L}))|(?=\d)([0-5]?\d)(?!\d)(?!\s*(?:reais|real)(?!\p{L}))|\s+([0-5]?\d)(?!\d)(?=\s*(?:minutinhos|minutinho|minutos|minuto|mins|min|m(?![\p{L}\d²³]))(?!\p{L})))(?:\s*(?:minutinhos|minutinho|minutos|minuto|mins|min|m(?![\p{L}\d²³]))(?!\p{L}))?/giu;
 const RE_HORA_SIMPLES = /(?<![\p{L}\d])(\d{1,2}|uma|um)\s*(?:horas?|h)(?!\p{L})/giu;
 const RE_MINUTO_SIMPLES =
-  /(?<![\p{L}\d])(\d{1,3})\s*(?:minutinhos|minutinho|minutos|minuto|mins|min)(?!\p{L})/giu;
+  /(?<![\p{L}\d])(\d{1,3})\s*(?:minutinhos|minutinho|minutos|minuto|mins|min|m(?![\p{L}\d²³]))(?!\p{L})/giu;
 
 /** "uma" e "um" valem 1 hora; o resto é o número escrito. */
 const valorDeHora = (texto: string): number =>
@@ -1164,7 +1164,8 @@ function colherMinutos(
 /**
  * As durações que o dono escreveu COM unidade, em minutos (cada mensagem lida separada). "30" sem
  * unidade, preço e dia não contam. "1 hora e 30" e "1h30" são 90; "1h 30" só é 90 com "min" ou "minutos"
- * depois (senão o 30 pode ser o preço: "corte 1h 45" é 60). O trecho dessa hora composta não conta de
+ * depois (senão o 30 pode ser o preço: "corte 1h 45" é 60). "1h 30m" e "45m" também contam (o "m" sem letra
+ * depois); "3 m²" é área e não conta. O trecho dessa hora composta não conta de
  * novo. Um número logo depois da hora que vem antes de "reais" é preço, não minuto: "barba 1h 30 reais"
  * é 60.
  */

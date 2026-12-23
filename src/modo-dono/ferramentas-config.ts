@@ -1144,9 +1144,10 @@ function prepararLigacao(cfg: ConfiguracaoDoDono, e: Record<string, unknown>): R
     return recusa("minimo_incompleto", orientacaoDoMinimo(minimo));
   }
   // Ligada, mas parada (um serviço desativado depois de ligar): não há o que ligar; diz o que falta.
+  // Código próprio (correção 4 da PR C): `nada_muda` faria a fila calar, e o dono perderia a falta.
   if (ligar && ligada && !minimoCompleto(minimo)) {
     return recusa(
-      "nada_muda",
+      "ligada_parada",
       `Diga ao dono, com estas palavras: Eu estou ligada, mas parada: ${textoDasFaltas(minimo)}.`,
     );
   }

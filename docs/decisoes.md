@@ -610,7 +610,32 @@ Rulings do diretor, a informar ao Felipe:
 | Coluna `aviso_na_ligacao`, que não estava no plano | O histórico precisa dizer que o e-mail daquela mudança sai ao ligar. Custo: uma coluna |
 | O e-mail da primeira ligação ganhou o valor acima do qual o dono decide e a marca "pago na reserva" | O e-mail da mudança é adiado para ele; sem isso, essas duas nunca chegariam. Custo: uma linha a mais |
 | Quem já ligou a secretária uma vez não recebe oferta de ligar na entrevista | Se está desligada, foi escolha do dono. Custo: ele liga no painel ou pedindo |
-| `ligar_secretaria` não aceita "pode ligar" como "sim" | O mesmo tipo serve para desligar, e "pode ligar" num resumo de desligar seria um "sim" errado. Custo: o dono responde "sim" |
+| `ligar_secretaria` não aceita "pode ligar" como "sim" (**mudou na PR C**) | O mesmo tipo serve para desligar, e "pode ligar" num resumo de desligar seria um "sim" errado. Custo: o dono responde "sim" |
 | Por mensagem, ninguém fica sem nenhum serviço | Profissional sem serviço some da agenda sem aviso. Custo: tirar o último serviço só no painel |
 | Mudança gravada por versão mais nova aparece como "Mudança de uma versão mais nova do sistema.", sem desfazer | Desfazer sem entender poderia gravar errado. Custo: esperar a atualização |
 | Na pergunta 7, a sugestão "Costumam ser: ..." continua como no texto aprovado | Vem depois da pergunta do desconto e pode soar estranha. O Felipe pode corrigir o texto na PR C |
+
+### PR C (conversa, 23/12/2026)
+
+| Tema | Decisão | Motivo |
+| --- | --- | --- |
+| Quem conduz | O sistema, não o modelo: a próxima pergunta sai do cadastro real. O modelo só interpreta a resposta | Queda, painel aberto ao lado ou outro dono não tiram a conversa do lugar |
+| Quando vale | "Conduzindo": entrevista em andamento e sem teto. "Preparação": conduzindo e a secretária nunca foi ligada; só nela existem `preparar_servicos_iniciais` e `preparar_semana` | Com a empresa funcionando, "sábado fecho às 14h" pode ser só este sábado |
+| Janela do preço (R18) | Só em `preparar_servicos_iniciais`: mensagens do dono desde a última ação confirmada, no máximo 10 | "Corte 50" e, depois, "40 minutos" é uma resposta só. O resumo mostra o preço e nada grava sem o "sim" |
+| Teto | R$ 3,00 por empresa (`SECRETARIA_ENTREVISTA_TETO_CENTAVOS`), fora do teto e do alerta comuns da conversa | A entrevista não pode gastar o teto do uso normal, nem o contrário |
+
+Rulings do diretor, a informar ao Felipe:
+
+| Decisão | Motivo e custo se eu estiver errado |
+| --- | --- |
+| O diretor foi o Opus 5.6, não o Fable | Era o modelo da sessão. Programador (Haiku) e revisor (Opus) seguiram a regra |
+| "pode ligar" vale como "sim" num resumo de ligar, e "pode desligar" num de desligar. "liga" solto não vale | Agora o sistema lê a direção do resumo. "liga" é o próprio pedido: um toque duplo confirmaria sem ler. Custo: o dono responde "sim" |
+| "não" ou "pular" até 3 s depois da oferta de ligar não recusa: o resumo sai de novo | Um toque duplo em "pular" encerrava a entrevista com a secretária desligada, sem o dono ver a oferta. Custo: quem recusa muito rápido responde de novo |
+| Resolve o assunto **perguntado**, não o próximo da lista; mudança que falha também segue para a próxima pergunta | Assunto que o dono não viu não pode ser pulado |
+| Na página, o assunto opcional aparece como "visto", não "pulado" | O banco não separa respondido de pulado |
+| "Não" a um ligar pedido pelo dono conta como a primeira oferta | Sem isso a mesma oferta voltava na hora |
+| Pedido igual na mesma resposta do modelo é feito uma vez só; pedido da fila que já está gravado gera "O outro pedido já estava como você queria." | O modelo real repete pedidos, e o dono lia que algo tinha ficado sem fazer |
+| Tempo separado por espaço ("1h 45") só vale junto com "min" ou "m" depois | "corte 1h 45" pode ser 45 reais. Só afeta a marca "(sugestão)" |
+| Os resumos novos têm uma linha por item, terminada em ponto | O histórico e o e-mail juntam as linhas |
+| No WhatsApp, a abertura diz "Esta conversa aparece também no celular da empresa." | O plano pedia o aviso, sem o texto |
+| A pergunta 7 continua com "Costumam ser: ..." depois do desconto | É o texto aprovado; pode soar estranho. O Felipe pode corrigir |

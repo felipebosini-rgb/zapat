@@ -9,6 +9,7 @@ import {
   FECHO_DO_RESUMO,
   FILA_VAZIA,
   PROXIMO_PASSO_NA_FILA,
+  PROXIMO_PASSO_REPETIDO,
   type ResultadoDeFalha,
   TEXTO_ACAO_INTERROMPIDA,
   TEXTO_ACAO_VENCIDA,
@@ -17,6 +18,7 @@ import {
   TEXTO_GUARDA_DONO,
   TEXTO_HA_MAIS_PEDIDOS,
   TEXTO_LIMITE_DO_TURNO_DONO,
+  TEXTO_PEDIDO_JA_FEITO,
   TEXTO_PEDIDO_SEM_RESUMO,
   TEXTO_SIM_CEDO,
   TITULO_BLOQUEIO_PADRAO,
@@ -44,6 +46,7 @@ import {
   sp,
 } from "./ajudantes/agenda.ts";
 import { resultadosDoPedido } from "./ajudantes/laco.ts";
+import { forcarLigadaComoDono } from "./ajudantes/ligar.ts";
 import {
   cortadaPorTamanho,
   erroDoModelo,
@@ -56,6 +59,7 @@ import {
 } from "./ajudantes/modelo-falso.ts";
 import {
   auditoriaComCanal,
+  cenaDono,
   ctxDono,
   envelhecerAcao,
   lerComoConta,
@@ -2551,5 +2555,112 @@ describe("D90 aviso falso: a recusada que a aceita corrige não avisa", () => {
     expect(resposta).toHaveLength(2);
     expect(resposta[0]?.endsWith(FECHO_DO_RESUMO)).toBe(true);
     expect(resposta[1]).toBe(T_SEM);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// Correção 4 da PR C (revisão 3): pedido repetido da frente, histórico com um resultado por uso,
+// "ligada, mas parada" avisada na fila, e fila que termina só em nada_muda.
+// ---------------------------------------------------------------------------------------------
+
+describe("D74 correção 4 da PR C (revisão 3)", () => {
+  // O texto de informações da empresa de teste, por inteiro: acrescentar isso já está como o dono quer.
+  const INFO_IGUAL: Uso = () => ({
+    nome: "preparar_informacao",
+    entrada: { modo: "acrescentar", texto_novo: "Atendemos de segunda a sábado. Aceitamos Pix." },
+  });
+  const FORMAL: Uso = () => ({
+    nome: "preparar_atendente",
+    entrada: { nome: "Ana", tom: "formal" },
+  });
+  const LIGAR: Uso = () => ({ nome: "preparar_ligacao", entrada: { ligar: true } });
+  const OK_ATENDENTE = "Pronto, mudança gravada: Atendimento atualizado.";
+
+  it("C2 [P55, P55]: o igual ao da frente é repetido, não entra na fila: um resumo, sem 'há mais pedidos', e o sim grava e para", async () => {
+    const w = await montarLacoDono(a, (m) => [turno(m, P55, P55), texto("Certo.")], {
+      esperaDoResumoDaFilaMs: 0,
+    });
+    expect(respostasDe(await w.enviar("corte 55 e corte 55 de novo"))).toEqual([
+      RESUMO_DO_CORTE_55,
+    ]);
+    expect((await acaoAberta(w))?.fila).toEqual(FILA_VAZIA);
+    expect(respostasDe(await w.enviar("sim"))).toEqual([OK55]);
+    expect(await contar(a, w.c.empresa, "mudancas_config", "tipo = 'mudar_preco'")).toBe(1);
+  });
+
+  it("C4 e C5 cada uso da resposta tem o seu tool_result, na ordem, e o repetido não traz is_error", async () => {
+    const w = await montarLacoDono(a, (m) => [turno(m, P55, P55), texto("Certo.")], {
+      esperaDoResumoDaFilaMs: 0,
+    });
+    await w.enviar("corte 55 e corte 55 de novo");
+    await w.enviar("e agora?");
+    const blocos = blocosDoPedido(w.modelo.pedidos[1]);
+    const usos = blocos.filter((b) => b.type === "tool_use");
+    const resultados = blocos.filter((b) => b.type === "tool_result");
+    expect(usos).toHaveLength(2);
+    expect(resultados.map((r) => r.tool_use_id)).toEqual(usos.map((u) => u.id));
+    expect(resultados[0]).not.toHaveProperty("is_error");
+    expect(resultados[1]).toEqual({
+      type: "tool_result",
+      tool_use_id: usos[1]?.id,
+      content: JSON.stringify({ repetido: true, proximo_passo: PROXIMO_PASSO_REPETIDO }),
+    });
+    expect(resultados[1]).not.toHaveProperty("is_error");
+  });
+
+  it("P1 secretária ligada e parada: o pedido de ligar não vale e avisa 'pedido sem resumo', depois do sim do resumo anterior", async () => {
+    const c = await cenaDono(a);
+    const w = await montarLacoDono(a, (m) => [turno(m, FORMAL, LIGAR), texto("Certo.")], {
+      cena: c,
+      esperaDoResumoDaFilaMs: 0,
+    });
+    // Depois de montar o mundo (a linha de configuração já existe): ligada, e o único serviço desativado.
+    await forcarLigadaComoDono(a, c.empresa);
+    await comoDonoAtor(a.dono, c.empresa, a.ator, (cx) =>
+      cx.query("UPDATE public.servicos SET ativo = false WHERE empresa_id = $1", [c.empresa]),
+    );
+    expect(await contar(a, c.empresa, "secretaria_config", "ligada = true")).toBe(1);
+    expect(await contar(a, c.empresa, "servicos", "ativo = true")).toBe(0);
+    const resumo = respostasDe(await w.enviar("fala mais formal e liga a secretária"));
+    expect(resumo).toEqual([expect.any(String), T_MAIS]);
+    expect(respostasDe(await w.enviar("sim"))).toEqual([OK_ATENDENTE, T_SEM]);
+    expect(await acoesEm(w, "aberta")).toBe(0);
+  });
+
+  it("fila que termina só em nada_muda, fora da entrevista: depois do resultado sai 'O outro pedido já estava como você queria.'", async () => {
+    const w = await montarLacoDono(a, (m) => [turno(m, P55, INFO_IGUAL), texto("Certo.")], {
+      esperaDoResumoDaFilaMs: 0,
+    });
+    expect(respostasDe(await w.enviar("corte 55 e o texto que já está"))).toEqual([
+      RESUMO_DO_CORTE_55,
+      T_MAIS,
+    ]);
+    expect(respostasDe(await w.enviar("sim"))).toEqual([OK55, TEXTO_PEDIDO_JA_FEITO]);
+    expect(await acoesEm(w, "aberta")).toBe(0);
+  });
+});
+
+describe("D74 correção 4: a fila que tem recusa e depois nada_muda não diz 'já estava'", () => {
+  it("o pedido recusado da fila ganha o aviso de pedido sem resumo; o nada_muda depois dele não ganha 'já estava'", async () => {
+    const trechoQueNaoExiste: Uso = () => ({
+      nome: "preparar_informacao",
+      entrada: { modo: "trocar", trecho_atual: "trecho que não existe", texto_novo: "Outro." },
+    });
+    const infoIgual: Uso = () => ({
+      nome: "preparar_informacao",
+      entrada: { modo: "acrescentar", texto_novo: "Atendemos de segunda a sábado. Aceitamos Pix." },
+    });
+    const w = await montarLacoDono(
+      a,
+      (m) => [turno(m, P55, trechoQueNaoExiste, infoIgual), texto("Certo.")],
+      {
+        esperaDoResumoDaFilaMs: 0,
+      },
+    );
+    expect(respostasDe(await w.enviar("corte 55, o trecho e o texto de sempre"))).toEqual([
+      RESUMO_DO_CORTE_55,
+      T_MAIS,
+    ]);
+    expect(respostasDe(await w.enviar("sim"))).toEqual([OK55, T_SEM]);
   });
 });

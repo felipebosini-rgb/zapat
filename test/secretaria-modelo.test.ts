@@ -164,6 +164,7 @@ describe("configuração da secretária (lerConfigSecretaria e lerChaveAnthropic
       alertaMicrocentavos: 40_000_000n,
       estrategia: "haiku_com_subida",
       simuladorPorDia: 100,
+      tetoEntrevistaMicrocentavos: 300_000_000n,
     });
   });
 

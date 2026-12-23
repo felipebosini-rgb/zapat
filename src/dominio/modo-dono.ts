@@ -369,6 +369,12 @@ export const TEXTO_HA_MAIS_PEDIDOS =
 export const TEXTO_PEDIDO_SEM_RESUMO =
   "Parte do que você pediu ficou sem resumo, porque não consegui preparar. Mande essa parte de novo, em outra mensagem.";
 
+/**
+ * A fila acabou sem resumo novo e sem pedido sem resumo: todos os pedidos já estavam como o dono quer
+ * (`nada_muda`). Sem esta frase, o dono fica sem saber se o pedido foi feito (correção 4 da PR C, achado 3).
+ */
+export const TEXTO_PEDIDO_JA_FEITO = "O outro pedido já estava como você queria.";
+
 /** O "não", outra mensagem, resumo vencido ou falha derrubou a fila: o resto não foi feito (D76). */
 export const TEXTO_FILA_DESCARTADA =
   "O resto do que você pediu naquela mensagem também ficou sem fazer. Se ainda quiser, mande de novo.";

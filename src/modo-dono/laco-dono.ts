@@ -73,6 +73,7 @@ import {
   TEXTO_GUARDA_DONO,
   TEXTO_HA_MAIS_PEDIDOS,
   TEXTO_LIMITE_DO_TURNO_DONO,
+  TEXTO_PEDIDO_JA_FEITO,
   TEXTO_PEDIDO_SEM_RESUMO,
   TEXTO_RESPOSTA_DONO_NAO_ENVIADA,
   TEXTO_SIM_CEDO,
@@ -660,6 +661,11 @@ export function criarLacoDono(o: OpcoesLacoDono): LacoDono {
       if (resumoDoProximo?.ainda) {
         await entregar(TEXTO_HA_MAIS_PEDIDOS);
         entregues.push(TEXTO_HA_MAIS_PEDIDOS);
+      }
+      // Correção 4 (achado 3): a fila acabou só em `nada_muda`: nenhum resumo novo e nenhum pedido sem resumo.
+      if (resumoDoProximo === null && !semResumo) {
+        await entregar(TEXTO_PEDIDO_JA_FEITO);
+        entregues.push(TEXTO_PEDIDO_JA_FEITO);
       }
       if (seguir && resumoDoProximo === null) {
         entregues.push(...(await seguirEntrevista()));

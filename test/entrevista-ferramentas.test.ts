@@ -813,7 +813,8 @@ describe("EF configuração guiada: ferramentas com banco", () => {
       await ajustar("UPDATE public.servicos SET ativo = false WHERE empresa_id = $1", [c.empresa]);
 
       const parada = await rodar("preparar_ligacao", { ligar: true }, turno("liga"));
-      expect(parada.json.erro).toBe("nada_muda");
+      // Correção 4 (achado 1): código próprio, para a fila avisar o pedido sem resumo.
+      expect(parada.json.erro).toBe("ligada_parada");
       expect(parada.json.orientacao).toBe(
         "Diga ao dono, com estas palavras: Eu estou ligada, mas parada: falta um serviço ativo e um profissional que faça um serviço ativo.",
       );

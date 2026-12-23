@@ -1280,3 +1280,30 @@ describe("ES9 códigos da correção 3 da PR C (sim por turno, roteiros 27, 29 e
     ).toEqual(["informacoes_erradas"]);
   });
 });
+
+describe("ES10 textosDoDonoPorMensagem é a lista exata do que o dono mandou (correção 4, G1)", () => {
+  it("G1 um roteiro pelo executor: a lista de textos do dono é a das mensagens, na ordem, e não um valor fixo", async () => {
+    let recebidos: readonly string[] | null = null;
+    const roteiro: RoteiroEntrevista = {
+      nome: "dono-99-textos-exatos",
+      titulo: "Textos do dono: a lista exata das mensagens",
+      mundo: "vazio",
+      ramo: RAMO,
+      passos: () => [{ dono: "Quero configurar" }, { dono: "Ana, informal" }, { dono: "sim" }],
+      verificar: (f) => {
+        recebidos = f.textosDoDonoPorMensagem;
+        return [];
+      },
+    };
+    const e = await executarRoteiroDono(roteiro, VARIANTE, {
+      a,
+      s: secretariaDe(a),
+      modelo: criarModeloFalso([
+        ferramentas([{ nome: "preparar_atendente", entrada: { nome: "Ana", tom: "informal" } }]),
+      ]),
+      repeticao: 1,
+    });
+    expect(e.mensagensDoDono).toBe(3);
+    expect(recebidos).toEqual(["Quero configurar", "Ana, informal", "sim"]);
+  }, 300_000);
+});

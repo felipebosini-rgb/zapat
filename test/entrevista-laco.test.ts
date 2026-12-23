@@ -22,9 +22,11 @@ import {
   textoDoTetoDaEntrevista,
 } from "../src/dominio/entrevista.ts";
 import {
+  FILA_VAZIA,
   TEXTO_ACAO_VENCIDA,
   TEXTO_FILA_DESCARTADA,
   TEXTO_HA_MAIS_PEDIDOS,
+  TEXTO_PEDIDO_JA_FEITO,
   TEXTO_PEDIDO_SEM_RESUMO,
   TEXTO_SIM_CEDO,
   textoDoTeto,
@@ -149,6 +151,9 @@ async function falar(
   return [...r.respostas];
 }
 
+const acaoAberta = async (w: MundoLacoDono) =>
+  w.c.m.acoes.acaoDaConversa(ctxDono(await w.conversa()));
+
 const lerEntrevista = (w: MundoLacoDono): Promise<Entrevista | null> =>
   entrevistaDe().ler(w.c.empresa);
 
@@ -170,6 +175,7 @@ function linhaDoPedido(pedido: PedidoModelo | undefined): string | undefined {
 
 // Usos do modelo falso: cada chamada cria a sua ferramenta (a fila consome um por vez).
 const preparaAtendente = () => ferramenta("preparar_atendente", { nome: "Ana", tom: "informal" });
+const preparaAtendenteBia = () => ferramenta("preparar_atendente", { nome: "Bia", tom: "formal" });
 const preparaServicos = () =>
   ferramenta("preparar_servicos_iniciais", {
     servicos: [
@@ -1502,7 +1508,36 @@ describe("EL pedido repetido na mesma resposta (correção 2 da PR C)", () => {
     ]);
     const depois = await falar(w, "sim");
     expect(depois).not.toContain(TEXTO_PEDIDO_SEM_RESUMO);
-    expect(depois).toEqual([expect.any(String), Q("politicas")]);
+    // Correção 4 (achado 3): a fila que acabou só em nada_muda avisa antes da próxima pergunta.
+    expect(depois).toEqual([expect.any(String), TEXTO_PEDIDO_JA_FEITO, Q("politicas")]);
+  });
+
+  it("EL-R6 o pagamento na frente e o mesmo pagamento logo depois: um resumo só, sem 'há mais' (o igual é repetido, não fila)", async () => {
+    const w = await mundo([() => ferramentas([pagamento(), pagamento()])], {
+      ofertas: 1,
+      esperaDoResumoDaFilaMs: 0,
+    });
+    expect(await falar(w, "Quero configurar")).toEqual([ABERTURA, Q("contato")]);
+    expect(await falar(w, "aceito Pix e cartão")).toEqual([expect.stringContaining(PAGAMENTO)]);
+    expect(await acoesAbertas(w)).toBe(1);
+    expect((await acaoAberta(w))?.fila).toEqual(FILA_VAZIA);
+    expect(await falar(w, "sim")).toEqual([expect.any(String), Q("politicas")]);
+  });
+
+  it("EL-R7 (B1) sem entrevista iniciada, 'Quero configurar' com um resumo aberto: o aviso do descarte sai antes do convite", async () => {
+    const c = await cenaDono(a);
+    const semIniciar = await montarLacoDono(a, [preparaAtendenteBia], {
+      cena: c,
+      entrevista: entrevistaDe(),
+      linkDeComecar: LINK,
+    });
+    expect(await falar(semIniciar, "muda a atendente para Bia, formal")).toHaveLength(1);
+    expect(await acoesAbertas(semIniciar)).toBe(1);
+    expect(await falar(semIniciar, "Quero configurar")).toEqual([
+      TEXTO_RESUMO_ANTERIOR_DESCARTADO,
+      textoDoConvite(LINK),
+    ]);
+    expect(await acoesAbertas(semIniciar)).toBe(0);
   });
 
   it("EL-R5 a fila com outra recusa (trecho que não existe) avisa de pedido sem resumo", async () => {

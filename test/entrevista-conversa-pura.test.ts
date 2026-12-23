@@ -86,6 +86,12 @@ describe("EP1 minutosEscritos (3.1)", () => {
     ["", []],
     ["todo dia 30", []],
     ["30 mil", []],
+    // Correção 4 (achado 4): "m" sozinho, sem letra depois, é minuto; "m²" é área.
+    ["1h 30m", [90]],
+    ["1h30m", [90]],
+    ["45m", [45]],
+    ["10m de atraso", [10]],
+    ["3 m²", []],
     ["corte 50, 40 min; barba 35, 1h", [40, 60]],
     ["CORTE 30 MIN", [30]],
     ["Já é uma hora e meia de corte", [90]],
