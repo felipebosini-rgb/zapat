@@ -314,6 +314,7 @@ const precoCorte: ServicoDaConfiguracao = {
   tipoPreco: "fixo",
   ativo: true,
   descontoMaximoPct: null,
+  perguntasDoOrcamento: [],
 };
 
 describe("4.3 textoTemValor", () => {

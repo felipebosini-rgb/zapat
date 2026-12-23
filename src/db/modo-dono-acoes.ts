@@ -12,6 +12,7 @@ import {
 import { formatarReais } from "../dominio/dinheiro.ts";
 import type { EmpresaId } from "../dominio/empresa-id.ts";
 import type { DiaSemana, Intervalo } from "../dominio/horarios.ts";
+import type { Minimo } from "../dominio/ligar-secretaria.ts";
 import {
   AGENDA_ITENS_MAX,
   CODIGO_NUMERO_MAX,
@@ -81,6 +82,7 @@ import { criarMudancasConfig } from "./mudancas-config.ts";
 import { criarOrcamentosPainel, type OrcamentosPainel } from "./orcamentos-painel.ts";
 import { criarSecretariaConfig } from "./secretaria-config.ts";
 import { criarSecretariaConversas } from "./secretaria-conversas.ts";
+import { criarSecretariaLigar } from "./secretaria-ligar.ts";
 
 /**
  * As consultas, os códigos curtos e as ações do Modo Dono (fatia 2.1b, PR A). É o ÚNICO módulo do
@@ -381,6 +383,8 @@ export interface ServicoDaConfiguracao {
   readonly ativo: boolean;
   /** `null` = usa o desconto máximo da empresa. */
   readonly descontoMaximoPct: number | null;
+  /** As perguntas que a secretária faz antes de um orçamento deste serviço (até 5). */
+  readonly perguntasDoOrcamento: readonly string[];
 }
 
 export interface ProfissionalDaConfiguracao {
@@ -388,6 +392,8 @@ export interface ProfissionalDaConfiguracao {
   /** Código P desta conversa. */
   readonly codigo: string;
   readonly nome: string;
+  /** Todos os vínculos com serviço, também os de serviço desativado (ids). */
+  readonly servicoIds: readonly string[];
 }
 
 /** A configuração que as ferramentas de mudança leem (só leitura). */
@@ -396,6 +402,8 @@ export interface ConfiguracaoDoDono {
   readonly servicos: readonly ServicoDaConfiguracao[];
   /** Só os profissionais ATIVOS. */
   readonly profissionais: readonly ProfissionalDaConfiguracao[];
+  /** Nomes dos profissionais desativados (para recusar o nome repetido na equipe). */
+  readonly nomesDeProfissionaisInativos: readonly string[];
   /** Os 7 dias, sempre presentes; dia fechado = lista vazia; intervalos em ordem de início. */
   readonly semana: Readonly<Record<DiaSemana, readonly Intervalo[]>>;
   readonly regras: {
@@ -409,6 +417,8 @@ export interface ConfiguracaoDoDono {
     readonly informacoesNegocio: string | null;
   };
   readonly endereco: string | null;
+  /** A secretária ligada e o mínimo para ligar (o mesmo que a tela mostra). */
+  readonly ligacao: { readonly ligada: boolean; readonly minimo: Minimo };
 }
 
 export type ResultadoConfiguracao =
@@ -493,6 +503,8 @@ export interface ModoDonoAcoes {
     ctx: ContextoDono,
     dias: readonly DiaSemana[],
   ): Promise<ResultadoAtendimentosNaSemana>;
+  /** O maior `seq_resumo` das ações `confirmada` desta conversa, desta conta e desta empresa; sem nenhuma, 0. */
+  seqDaUltimaConfirmada(ctx: ContextoDono): Promise<number>;
   // A ação da conversa (o laço do dono, PR B, decide o "sim" com isto)
   /** A ação `aberta` ou `executando` da conversa, ou `null`. */
   acaoDaConversa(ctx: ContextoDono): Promise<AcaoDaConversa | null>;
@@ -803,6 +815,7 @@ export function criarModoDonoAcoes({ comEmpresa, cofre }: OpcoesModoDonoAcoes): 
     armazenamento: null,
   });
   const configSecretaria = criarSecretariaConfig({ comEmpresa });
+  const secretariaLigar = criarSecretariaLigar({ comEmpresa });
   const conversasDaSecretaria = criarSecretariaConversas({ comEmpresa, cofre });
 
   /** O cifrador da empresa, pelo cofre. Chame ANTES de `comEmpresa`. `null` = empresa inexistente. */
@@ -2353,8 +2366,10 @@ export function criarModoDonoAcoes({ comEmpresa, cofre }: OpcoesModoDonoAcoes): 
           tipo_preco: TipoPreco;
           ativo: boolean;
           desconto_maximo_pct: number | null;
+          perguntas_orcamento: string[];
         }>(
-          `SELECT id, nome, duracao_min, preco_centavos, tipo_preco, ativo, desconto_maximo_pct
+          `SELECT id, nome, duracao_min, preco_centavos, tipo_preco, ativo, desconto_maximo_pct,
+                  perguntas_orcamento
              FROM public.servicos WHERE empresa_id = $1 ORDER BY lower(nome), id`,
           [ctx.empresaId],
         );
@@ -2362,7 +2377,8 @@ export function criarModoDonoAcoes({ comEmpresa, cofre }: OpcoesModoDonoAcoes): 
       },
       false,
     );
-    const profissionais = (await listarProfissionais(ctx.empresaId)).filter((p) => p.ativo);
+    const todosOsProfissionais = await listarProfissionais(ctx.empresaId);
+    const profissionais = todosOsProfissionais.filter((p) => p.ativo);
     const cs = await registrarCodigos(
       ctx,
       "servico",
@@ -2383,6 +2399,7 @@ export function criarModoDonoAcoes({ comEmpresa, cofre }: OpcoesModoDonoAcoes): 
     const empresa = await lerEmpresa(ctx.empresaId);
     const regras = await orcamentos.lerRegras(ctx.empresaId);
     const atendimento = await configSecretaria.lerConfigSecretaria(ctx.empresaId);
+    const situacaoDaSecretaria = await secretariaLigar.lerSituacao(ctx.empresaId);
     const porDia = (dia: DiaSemana): readonly Intervalo[] =>
       [...(semana[dia] ?? [])].sort((a, b) =>
         a.inicio < b.inicio ? -1 : a.inicio > b.inicio ? 1 : 0,
@@ -2399,12 +2416,17 @@ export function criarModoDonoAcoes({ comEmpresa, cofre }: OpcoesModoDonoAcoes): 
           tipoPreco: s.tipo_preco,
           ativo: s.ativo,
           descontoMaximoPct: s.desconto_maximo_pct,
+          perguntasDoOrcamento: [...s.perguntas_orcamento],
         })),
         profissionais: profissionais.map((p) => ({
           id: p.id,
           codigo: cp.codigos.get(p.id) ?? "",
           nome: p.nome,
+          servicoIds: [...p.servicoIds],
         })),
+        nomesDeProfissionaisInativos: todosOsProfissionais
+          .filter((p) => !p.ativo)
+          .map((p) => p.nome),
         semana: {
           0: porDia(0),
           1: porDia(1),
@@ -2425,8 +2447,31 @@ export function criarModoDonoAcoes({ comEmpresa, cofre }: OpcoesModoDonoAcoes): 
           informacoesNegocio: atendimento.informacoesNegocio,
         },
         endereco: empresa?.endereco ?? null,
+        ligacao: { ligada: situacaoDaSecretaria.ligada, minimo: situacaoDaSecretaria.minimo },
       },
     };
+  }
+
+  /** O maior `seq_resumo` das ações confirmadas desta conversa, desta conta e desta empresa (0 se não há). */
+  async function seqDaUltimaConfirmada(ctx: ContextoDono): Promise<number> {
+    if (lerUuid(ctx.conversaDonoId) === null) {
+      return 0;
+    }
+    const seq = await naEmpresa(
+      ctx,
+      async (tx) => {
+        const { rows } = await tx.query<{ seq: number }>(
+          `SELECT COALESCE(MAX(a.seq_resumo), 0)::int AS seq
+             FROM public.acoes_dono a
+            WHERE a.empresa_id = $1 AND a.conversa_dono_id = $2 AND a.conta_id = $3
+              AND a.estado = 'confirmada'`,
+          [ctx.empresaId, ctx.conversaDonoId, ctx.contaId],
+        );
+        return rows[0]?.seq ?? 0;
+      },
+      false,
+    );
+    return seq;
   }
 
   /** Os atendimentos confirmados e futuros nesses dias da semana, no dia local do início. */
@@ -2770,6 +2815,7 @@ export function criarModoDonoAcoes({ comEmpresa, cofre }: OpcoesModoDonoAcoes): 
     prepararLiberacao,
     prepararMudanca,
     lerConfiguracao,
+    seqDaUltimaConfirmada,
     atendimentosFuturosNosDias,
     acaoDaConversa,
     descartarAcao,
@@ -2825,6 +2871,8 @@ export const prepararMudanca: ModoDonoAcoes["prepararMudanca"] = (ctx, e, fila) 
   padrao().prepararMudanca(ctx, e, fila);
 export const lerConfiguracao: ModoDonoAcoes["lerConfiguracao"] = (ctx) =>
   padrao().lerConfiguracao(ctx);
+export const seqDaUltimaConfirmada: ModoDonoAcoes["seqDaUltimaConfirmada"] = (ctx) =>
+  padrao().seqDaUltimaConfirmada(ctx);
 export const atendimentosFuturosNosDias: ModoDonoAcoes["atendimentosFuturosNosDias"] = (
   ctx,
   dias,

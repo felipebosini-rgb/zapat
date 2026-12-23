@@ -111,7 +111,7 @@ function juntar(...partes: readonly (string | null)[]): string {
 }
 
 /** "Corte, Barba e Corte com barba": vírgulas e "e" antes da última. */
-function listaComE(nomes: readonly string[]): string {
+export function listaComE(nomes: readonly string[]): string {
   if (nomes.length <= 1) {
     return nomes.join("");
   }

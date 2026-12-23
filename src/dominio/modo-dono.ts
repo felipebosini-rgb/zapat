@@ -232,6 +232,9 @@ export const FILA_MAX_CARACTERES = 9000;
 /** Um "sim" que chega antes disto, depois da criação de uma ação da fila, não vale (D75). */
 export const ESPERA_DO_RESUMO_DA_FILA_MS = 3000;
 
+/** Quantas mensagens do dono a janela do preço de `preparar_servicos_iniciais` pode levar (1 a 10). */
+export const JANELA_DO_PRECO_MAX = 10;
+
 /** Um pedido guardado na fila: a ferramenta e a entrada, como o modelo mandou. */
 export interface PedidoNaFila {
   readonly nome: string;
@@ -245,6 +248,11 @@ export interface FilaDaAcao {
   readonly seqsDoPedido: readonly number[];
   /** Esta ação foi preparada pelo sistema depois de um "sim" (vale a espera de D75). */
   readonly daFila: boolean;
+  /**
+   * As mensagens do dono que valem para o preço do pedido de `preparar_servicos_iniciais` (a janela,
+   * de 1 a `JANELA_DO_PRECO_MAX`). Ausente nas ações antigas.
+   */
+  readonly seqsDaJanela?: readonly number[];
 }
 
 export const FILA_VAZIA: FilaDaAcao = { pedidos: [], seqsDoPedido: [], daFila: false };
@@ -307,7 +315,22 @@ export function lerFila(valor: unknown): FilaDaAcao | null {
   if (typeof daFila !== "boolean") {
     return null;
   }
-  return { pedidos: lidos, seqsDoPedido: seqsLidos, daFila };
+  // Chave ausente: a fila é a de antes (sem janela). Presente: 1 a `JANELA_DO_PRECO_MAX` seqs válidos.
+  if (valor.seqsDaJanela === undefined) {
+    return { pedidos: lidos, seqsDoPedido: seqsLidos, daFila };
+  }
+  const janela = valor.seqsDaJanela;
+  if (!Array.isArray(janela) || janela.length < 1 || janela.length > JANELA_DO_PRECO_MAX) {
+    return null;
+  }
+  const seqsJanela: number[] = [];
+  for (const s of janela) {
+    if (typeof s !== "number" || !Number.isInteger(s) || s < 1) {
+      return null;
+    }
+    seqsJanela.push(s);
+  }
+  return { pedidos: lidos, seqsDoPedido: seqsLidos, daFila, seqsDaJanela: seqsJanela };
 }
 
 /**
@@ -587,6 +610,8 @@ export const TERMOS_VERBO_PRIMEIRA_PESSOA: readonly string[] = [
   "troquei",
   "criei",
   "cadastrei",
+  "liguei",
+  "desliguei",
   "atualizei",
   "desativei",
   "reativei",

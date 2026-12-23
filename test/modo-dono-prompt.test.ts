@@ -39,7 +39,7 @@ describe("DB-P1 as frases fixas do prompt (9.3)", () => {
     "Desconto máximo e valor acima do qual o dono decide: copie o número exatamente como o dono escreveu nesta mensagem. Se ele pediu aumento ou redução (mais 5%, tira 50 reais, aumenta em 5%), não calcule: pergunte o valor final. Escreva, por exemplo: desconto máximo para 15%",
     "Horário de funcionamento vale para toda semana. Se o dono falar de um dia sem dizer que é sempre, pergunte: Só neste sábado ou em todos? Fechar um dia só é bloqueio (preparar_bloqueio). Abrir um dia fora do horário não dá por aqui: diga isso ao dono.",
     "Toda mudança vale na hora, depois do sim. Se o dono pedir para uma data futura (a partir de janeiro, mês que vem), não prepare: diga que não dá para agendar a mudança e que ele pode pedir de novo no dia.",
-    "Preço zero, profissionais, antecedência e fuso ficam só no painel.",
+    "Preço zero, desativar ou reativar profissional, antecedência e fuso ficam só no painel.",
   ])("contém, palavra por palavra: %s", (frase) => {
     expect(PARTE_FIXA_DONO).toContain(frase);
   });
@@ -73,7 +73,7 @@ describe("DB-P1 as frases fixas do prompt (9.3)", () => {
     const linhas = bloco.split("\n").slice(1);
     expect(linhas).toEqual([
       "- Financeiro, lista de clientes e telefones autorizados ficam só no painel. Diga isso e não tente fazer.",
-      "- Preço zero, profissionais, antecedência e fuso ficam só no painel.",
+      "- Preço zero, desativar ou reativar profissional, antecedência e fuso ficam só no painel.",
       "- Não existe ferramenta para isso: não procure um jeito de contornar.",
     ]);
   });
