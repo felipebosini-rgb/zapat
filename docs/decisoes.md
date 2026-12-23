@@ -6,6 +6,12 @@ As seções mantêm a numeração que tinham dentro do `premissas.md` até 21/12
 
 Daqui em diante, cada decisão nova registra: a decisão, as alternativas descartadas, quem decidiu e a data.
 
+## Equipe de programação (22/12/2026)
+
+| Tema | Decisão | Motivo |
+| --- | --- | --- |
+| Equipe igual em todos os projetos | O Opus alto revisa também o plano, antes de ele ir ao Felipe; testes e documentação são do Haiku alto. O resto do fluxo de 21/12 continua. Descartados: Fable revisando dinheiro, Sonnet testando e documentando. Quem decidiu: Felipe | Uma regra só para todos os projetos |
+
 ## 9. Decisões do briefing
 
 Todas as perguntas do briefing foram respondidas pelo Felipe.
@@ -540,6 +546,31 @@ Aprovadas pelo Felipe em 22/12/2026, com o plano: o cliente paga o valor todo (s
 | Preço que deixa de ser fixo | Mudar o preço para zero ou a forma para "a partir de" ou "sob orçamento" desliga a cobrança junto e avisa; por mensagem, entra na versão e no e-mail, e o desfazer religa | Descartado: recusar a mudança (o dono ficaria preso) ou deixar falhar no banco (erro interno) |
 | Modo Dono | Mostra a reserva com `aguardando_pagamento`, mas não a cancela nem remarca | A reserva se resolve sozinha em cerca de 15 minutos; o painel cancela |
 | Adiado para a PR B | `assinaturaValida` (PG40 a PG42), funções TypeScript da fila, chaves cifradas e lista de endereços aceitos do checkout | São da conversa com o Mercado Pago; aqui não teriam quem as usasse |
+
+### PR B (Mercado Pago simulado)
+
+| Tema | Decisão | Motivo e custo |
+| --- | --- | --- |
+| Qual API | *Preferences* (Checkout Pro), atrás da porta `ProvedorPagamento` | A documentação de cobrar em nome de outra conta só descreve essa. Na B2, com conta de teste, tenta-se *Orders*; troca-se só o adaptador |
+| Simulado | `MERCADO_PAGO_MODO=falso`, em memória, recusado em produção. Configuração real incompleta impede a partida; sem nenhuma, o pagamento fica desligado | Descartado: subir com aviso no log, porque a empresa descobriria na hora de cobrar |
+| Aviso não é prova | O aviso assinado só manda consultar. Quem confirma é a resposta do Mercado Pago à consulta | R22. Uma assinatura vazada não marca de graça |
+| Limite de avisos | 60 por minuto por referência, contados depois da assinatura | Antes dela, quem não tem o segredo gastaria o limite e barraria os avisos verdadeiros |
+| Página com link, sem redirecionar | "Ligar a conta" e "Pagar" são links comuns | A política `form-action 'self'` barra formulário que termina em outro site; afrouxá-la valeria para o painel todo |
+| Só o dono liga a conta | O administrador da Axiordos atuando numa empresa recebe 403 | R23: poderia pôr dinheiro da empresa na conta errada |
+| Falha ao abrir o pagamento | O horário é liberado na hora e a página diz que nada foi cobrado | Descartado: deixar a reserva presa 15 minutos sem ter como pagar |
+| Teste e produção não se misturam | Conta de teste só cobra num sistema configurado para teste: conferido ao marcar, ao abrir, conferir e devolver um pagamento, e na partida (painel em produção com Mercado Pago em teste não sobe) | R22: sem isso, um cartão de teste confirmaria um horário de verdade. Achado da revisão do Opus. Custo: na B2, o teste com conta de teste roda num ambiente que não é o de produção |
+| Taxa e líquido ilegíveis | Viram vazio, e o pagamento segue | São informativos; derrubar a leitura deixaria um pagamento certo sem destino |
+| Pagamento contestado | Visto na consulta, não manda pedido de devolução | O dinheiro já está sendo tratado pelo Mercado Pago |
+| Endereço do pagamento | Só hosts do Mercado Pago, em https, conferidos no adaptador e de novo ao gravar | PG55 |
+
+Rulings do diretor na PR B, a informar ao Felipe:
+
+| Decisão | Motivo e custo se eu estiver errado |
+| --- | --- |
+| Devolução de conta já desligada espera e tenta uma vez por dia, em vez de falhar logo | Religar a conta resolve sozinho. Custo: o cliente vê "devolução em andamento" por mais tempo |
+| A 1ª tentativa de devolver não consulta o pagamento antes | Poupa uma chamada no caso comum. Se o dono devolveu à mão, o Mercado Pago recusa, e a 2ª tentativa consulta e dá por feita |
+| A página de ligar a conta é mínima e fica fora do menu | A tela de verdade, com a senha de novo e o e-mail ao dono, é da B2 |
+| A volta do pagamento aponta para `/pagamento/<referência>`, que ainda não existe (404) | A página é da B2; o cliente já tem a de gestão. Custo: nenhum enquanto for simulado |
 
 ## 27. Decisões da fatia 2.1c-2 (entrevista guiada e ligar a secretária, 22/12/2026)
 

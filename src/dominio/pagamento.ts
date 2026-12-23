@@ -19,6 +19,37 @@ export const CONFERENCIAS_MIN = [1, 3, 6, 10, 14, 15, 25, 35, 47, 165, 1485] as 
 /** Folga, em segundos, antes de a tarefa de liberar uma reserva ser executada. */
 export const FOLGA_LIBERAR_S = 60;
 
+/**
+ * Espera, em minutos, depois da n-ésima falha seguida da conferência (a 1ª espera é a da 1ª falha).
+ * Depois da última, a espera fica em 60 minutos. O próximo ponto de CONFERENCIAS_MIN sempre vence a
+ * espera se vier antes.
+ */
+export const ESPERAS_CONFERENCIA_MIN = [1, 2, 5, 15, 60] as const;
+
+/**
+ * Espera, em minutos, depois de cada tentativa de devolução que falhou. São 11 esperas, logo 12
+ * tentativas: a última acontece 9.156 minutos (6,36 dias) depois da primeira. Acabadas as esperas,
+ * a devolução vira `falhou`.
+ */
+export const ESPERAS_DEVOLUCAO_MIN = [
+  1, 5, 30, 120, 360, 1440, 1440, 1440, 1440, 1440, 1440,
+] as const;
+
+/** Dias em que um pagamento ainda em análise continua sendo conferido, depois do último ponto. */
+export const DIAS_EM_ANALISE = 5;
+
+/** Segundos que uma conferência ou devolução fica reservada por um processo (se ele cair, outro toma). */
+export const RESERVA_TAREFA_S = 60;
+
+/** Horas que uma tarefa de conta parada (sem acesso ou desligada) espera antes de tentar de novo. */
+export const ADIAR_PARADA_H = 24;
+
+/** Dias que a chave de uma conta trocada fica guardada, para um pagamento ou aviso tardio ainda ser devolvido. */
+export const DIAS_GUARDA_CHAVE = 30;
+
+/** Minutos de validade da tentativa de ligar a conta (uso único). */
+export const VALIDADE_AUTORIZACAO_MIN = 10;
+
 /** Situações de pagamento que o Mercado Pago pode devolver (lista fechada). */
 export type SituacaoMp =
   | "pending"

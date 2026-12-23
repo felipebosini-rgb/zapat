@@ -1,15 +1,26 @@
 import type { FastifyBaseLogger } from "fastify";
 import { criarArmazenamentoDeDisco } from "./armazenamento/fotos.ts";
-import { lerConfigPainel, lerConfigSecretaria, lerFotosDir } from "./config.ts";
-import { plataforma } from "./db/index.ts";
+import {
+  lerConfigMercadoPago,
+  lerConfigPainel,
+  lerConfigSecretaria,
+  lerFotosDir,
+} from "./config.ts";
+import { comEmpresa, executorPadrao, obterCofre, plataforma } from "./db/index.ts";
 import { criarEnviador } from "./email/index.ts";
 import { criarModoDonoDoAmbiente } from "./modo-dono/ambiente-dono.ts";
+import type { LogPagamento } from "./pagamento/acesso.ts";
+import { criarMercadoPagoFalso } from "./pagamento/falso.ts";
+import { criarMercadoPago } from "./pagamento/mercado-pago.ts";
+import { criarPagamentoOnline, type PagamentoOnline } from "./pagamento/online.ts";
 import { criarSecretariaDoAmbiente } from "./secretaria/canal.ts";
 import type { LogSecretaria } from "./secretaria/laco.ts";
 import { lerProvedorChaveMestra } from "./seguranca/chave-mestra.ts";
 import { criarServidor } from "./web/servidor.ts";
 
 const config = lerConfigPainel();
+// O Mercado Pago é tudo ou nada: uma configuração incompleta impede a partida, dizendo o nome que falta.
+const configMercadoPago = lerConfigMercadoPago(process.env, config);
 // Sem CHAVE_MESTRA válida o processo não sobe (falha fechada, em qualquer ambiente): sem ela não
 // há como cifrar nem decifrar os dados dos clientes. A chave nunca entra em `config`.
 lerProvedorChaveMestra(process.env);
@@ -37,6 +48,34 @@ const modoDono = criarModoDonoDoAmbiente({
 // `FOTOS_DIR`), para o dono ver no painel a foto que o cliente mandou. Em produção, sem `FOTOS_DIR`,
 // não há armazenamento (o Object Storage entra na 1.6): a foto é recusada e o painel responde 404.
 const pastaDasFotos = lerFotosDir(process.env);
+// O pagamento online (cobrança na reserva). Sem configuração do Mercado Pago, fica desligado neste
+// ambiente. Com `MERCADO_PAGO_MODO=falso` (só fora de produção), o falso em memória. O log segue o do
+// servidor, como o da secretária: só ids, códigos e números.
+const logPagamento: LogPagamento = {
+  info: (campos, msg) => logDoServidor?.info(campos, msg),
+  warn: (campos, msg) => logDoServidor?.warn(campos, msg),
+  error: (campos, msg) => logDoServidor?.error(campos, msg),
+};
+const pagamento: PagamentoOnline | null =
+  configMercadoPago === null
+    ? null
+    : criarPagamentoOnline({
+        config: configMercadoPago,
+        urlBase: config.painelUrlBase,
+        comEmpresa,
+        cofre: obterCofre(),
+        executor: executorPadrao,
+        provedor:
+          configMercadoPago.modo === "falso"
+            ? criarMercadoPagoFalso()
+            : criarMercadoPago({
+                clientId: configMercadoPago.clientId,
+                clientSecret: configMercadoPago.clientSecret,
+                ambiente: configMercadoPago.ambiente,
+              }),
+        relogio: () => new Date(),
+        log: logPagamento,
+      });
 const app = await criarServidor({
   config,
   enviador: criarEnviador(config),
@@ -45,6 +84,7 @@ const app = await criarServidor({
   modoDono,
   armazenamentoFotos: pastaDasFotos === null ? null : criarArmazenamentoDeDisco(pastaDasFotos),
   configSecretaria: lerConfigSecretaria(process.env),
+  pagamento,
 });
 
 logDoServidor = app.log;
@@ -53,8 +93,11 @@ async function encerrar(): Promise<void> {
   // O laço dos avisos para já (nenhuma reserva nova), o servidor deixa de aceitar pedidos
   // e só então se espera o envio em curso (um envio termina ou expira no prazo de 60 s).
   const parada = app.painel.avisos.parar();
+  // O laço do pagamento também para antes de fechar, e a espera vem depois (como os avisos).
+  const paradaPagamento = app.painel.pagamento?.laco.parar();
   await app.close();
   await parada;
+  await paradaPagamento;
   process.exit(0);
 }
 process.on("SIGINT", () => void encerrar());
@@ -63,3 +106,5 @@ process.on("SIGTERM", () => void encerrar());
 await app.listen({ host: config.host, port: config.porta });
 // O laço dos avisos de e-mail só sobe aqui: o servidor de teste (criarServidor) não inicia (D28).
 app.painel.avisos.iniciar();
+// O laço do pagamento só sobe aqui, depois de escutar (o servidor de teste não inicia nenhum laço).
+app.painel.pagamento?.laco.iniciar();

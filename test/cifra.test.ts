@@ -18,6 +18,9 @@ const TODOS_OS_CAMPOS: readonly CampoCifrado[] = [
   "agendamentos.motivo_cancelamento",
   "clientes.nome",
   "clientes.telefone",
+  "mp_chaves.acesso",
+  "mp_chaves.renovacao",
+  "mp_autorizacoes.verificador",
 ];
 
 function cifradorDe(empresa: EmpresaId, dek = randomBytes(32), versao = 1): CifradorEmpresa {

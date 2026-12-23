@@ -709,7 +709,7 @@ describe("L2. a conta não sai de ligada enquanto a marcação grava a cobrança
     const marcacao = a.comEmpresa(
       m.empresa,
       async (tx) => {
-        expect(await conexaoLigadaNaTransacao(tx, m.empresa)).toBe(m.conexao);
+        expect(await conexaoLigadaNaTransacao(tx, m.empresa, "producao")).toBe(m.conexao);
         travou();
         await porta;
       },
