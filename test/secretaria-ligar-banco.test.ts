@@ -707,4 +707,19 @@ describe("ficouSemResposta: a pendente sem resposta pela hora do banco", () => {
     await s.conversas.gravarMensagemSecretaria(vez, "resposta");
     expect(await s.conversas.ficouSemResposta(empresa, conversa, 2)).toBe(false);
   });
+
+  it("resposta e histórico de outra conversa da mesma empresa não contam", async () => {
+    const { empresa, conversa, s } = await conversaComHistorico();
+    await s.conversas.gravarMensagemCliente(empresa, conversa, "pendente");
+    const outra = await inserirConversaDireta(a, empresa, {
+      telefone: telefoneReal(2),
+      canal: "whatsapp",
+    });
+    const vez = await vezDe(s, { id: outra, empresaId: empresa });
+    await s.conversas.gravarMensagemSecretaria(vez, "resposta a outro cliente");
+    await s.conversas.anexarHistorico(vez, "user", [{ type: "text", text: "de outro cliente" }]);
+    // Segunda linha: com uma só, o seq empata com o da primeira conversa e o teste não vê a troca.
+    await s.conversas.anexarHistorico(vez, "assistant", [{ type: "text", text: "x" }]);
+    expect(await s.conversas.ficouSemResposta(empresa, conversa, 2)).toBe(true);
+  });
 });
