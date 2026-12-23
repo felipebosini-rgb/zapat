@@ -430,6 +430,105 @@ describe("RC-13 'quanto' de tempo não é preço; as palavras de preço novas co
       perguntaGuardada: PERGUNTA,
     });
   });
+
+  // Abreviações do "quanto" de tempo (achado 1 da revisão 3): "qto", "qnto" e "qnt" são tempo.
+  it.each([
+    ["Qto tempo leva?", "De 30 a 40 minutos"],
+    ["Qnt tempo leva?", "De 30 a 40 minutos"],
+    ["Qto demora?", "De 30 a 40 minutos"],
+    ["Qnto tempo demora?", "De 30 a 40 minutos"],
+    ["Qnt tempo dura?", "De 2 a 3 horas"],
+    ["Qto tempo leva?", "1h30"],
+    ["Quanto  tempo leva?", "De 30 a 40 minutos"],
+    ["De qto em qto tempo troco o óleo?", "A cada 10 mil km ou 6 meses"],
+    ["De qnt em qnt tempo?", "A cada 10 mil km"],
+  ])("tempo abreviado ou com espaços: %j com %j passa", (original, texto) => {
+    expect(conferir(texto, PERGUNTA, original)).toEqual({
+      ok: true,
+      texto,
+      perguntaGuardada: PERGUNTA,
+    });
+  });
+
+  it("abreviação de tempo junto com abreviação de preço: o de preço conta", () => {
+    expect(conferir("30", PERGUNTA, "Qto tempo leva e qto custa?")).toMatchObject({
+      ok: false,
+      campo: "texto",
+      motivo: "valor",
+    });
+  });
+
+  // Número com ponto e duas casas é preço (achado 2 da revisão 3): "30.00" vira "30,00" na leitura.
+  it.each(["30.00", "30.50"])("preço com ponto e duas casas: %s é valor", (texto) => {
+    expect(conferir(texto, PERGUNTA, "Quanto custa o corte?")).toEqual({
+      ok: false,
+      campo: "texto",
+      motivo: "valor",
+      frase: FRASE_VALOR_TEXTO,
+    });
+  });
+
+  it("milhar com ponto ('1.200') continua preço: 'Quanto custa?' com '1.200' é valor", () => {
+    expect(conferir("1.200", PERGUNTA, "Quanto custa?")).toMatchObject({
+      ok: false,
+      campo: "texto",
+      motivo: "valor",
+    });
+  });
+
+  // O que tem ponto e duas casas e não é preço: horário, data e a fronteira dos meses e dias. Tirar
+  // cada parte da regra (unidade, artigo, data, limite) faz um destes casos falhar.
+  it.each([
+    ["Quanto custa o corte?", "8.30h"],
+    ["Quanto custa o corte?", "8.30 hs"],
+    ["Quanto custa o corte?", "8.30 horas"],
+    ["Quanto custa o corte?", "2.30 min"],
+    ["Quanto custa o corte?", "2.30 minutos"],
+    ["Quanto custa?", "Das 8.30 às 18.30"],
+    ["Qual o valor?", "Abrimos às 8.30."],
+    ["Qual o valor?", "Abrimos as 8.30."],
+    ["Até quando vale o orçamento?", "Até 15.12"],
+    ["Até quando vale o orçamento?", "Até 31.12"],
+    ["Até quando vale o orçamento?", "Até 15.01"],
+  ])("horário ou data com ponto não vira preço: %j com %j passa", (original, texto) => {
+    expect(conferir(texto, PERGUNTA, original)).toEqual({
+      ok: true,
+      texto,
+      perguntaGuardada: PERGUNTA,
+    });
+  });
+
+  it("data com ano: 'Até 15.12.2026' segue recusado como contato, e não como valor", () => {
+    expect(conferir("Até 15.12.2026", PERGUNTA, "Quanto custa o corte?")).toMatchObject({
+      ok: false,
+      campo: "texto",
+      motivo: "contato",
+    });
+  });
+
+  it.each([
+    ["Quanto custa o corte?", "30.13"],
+    ["Quanto custa o corte?", "32.12"],
+    ["Quanto custa o corte?", "30.00 hoje"],
+    ["Quanto custa o corte?", "30.00 com hora marcada"],
+    ["Quanto custa o corte?", "Mas 30.00 no pix"],
+    ["Quanto custa?", "Abre às 10h e custa 30.00"],
+  ])("ponto e duas casas que é preço: %j com %j é valor", (original, texto) => {
+    expect(conferir(texto, PERGUNTA, original)).toMatchObject({
+      ok: false,
+      campo: "texto",
+      motivo: "valor",
+    });
+  });
+
+  // Com (?<!...) em comCusta, "8:30" não vira preço: tirar a barra de hora faz este caso falhar.
+  it("hora com dois pontos não vira preço: 'Abrimos às 8:30.' com 'Qual o valor?' passa", () => {
+    expect(conferir("Abrimos às 8:30.", PERGUNTA, "Qual o valor?")).toEqual({
+      ok: true,
+      texto: "Abrimos às 8:30.",
+      perguntaGuardada: PERGUNTA,
+    });
+  });
 });
 
 describe("RC-10 estático: a secretária do cliente não importa a conferência", () => {

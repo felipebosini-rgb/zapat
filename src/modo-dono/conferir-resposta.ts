@@ -84,7 +84,7 @@ const recusa = (motivo: MotivoDaResposta): { ok: false; motivo: MotivoDaResposta
 /**
  * Palavras que dizem que a pergunta é sobre preço. Sem acento, minúsculas, palavra inteira. "Quanto"
  * conta, exceto quando é de tempo (`QUANTO_DE_TEMPO`): "Quanto tempo leva?" com "De 30 a 40
- * minutos" passa. As abreviações ("qto", "qnto") e as formas de cobrar, custar e taxar contam.
+ * minutos" passa. As abreviações ("qto", "qnto", "qnt") e as formas de cobrar, custar e taxar contam.
  */
 const PALAVRAS_DE_PRECO: ReadonlySet<string> = new Set([
   "quanto",
@@ -117,12 +117,13 @@ const PALAVRAS_DE_PRECO: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * O "quanto" de tempo, sem acento e minúsculo: "quanto tempo", "quanto dura(m)", "quanto
- * demora(m)" e "de quanto em quanto tempo". Sai da pergunta antes de procurar as palavras de preço;
- * o resto da pergunta continua contando ("Quanto tempo leva e quanto custa?" tem "custa").
+ * O "quanto" de tempo, sem acento e minúsculo, com as abreviações ("qto", "qnto", "qnt"): "quanto
+ * tempo", "quanto dura(m)", "quanto demora(m)" e "de quanto em quanto tempo". Sai da pergunta antes
+ * de procurar as palavras de preço; o resto da pergunta continua contando ("Quanto tempo leva e
+ * quanto custa?" tem "custa").
  */
 const QUANTO_DE_TEMPO =
-  /(?<!\p{L})(?:de quanto em quanto tempo|quanto (?:tempo|dura|duram|demora|demoram))(?!\p{L})/gu;
+  /(?<!\p{L})(?:de (?:quanto|qto|qnto|qnt)\s+em\s+(?:quanto|qto|qnto|qnt)\s+tempo|(?:quanto|qto|qnto|qnt)\s+(?:tempo|dura|duram|demora|demoram))(?!\p{L})/gu;
 
 /** A pergunta fala de preço? Acento e maiúscula não contam; a palavra tem de ser inteira. */
 function falaDePreco(pergunta: string): boolean {
@@ -139,6 +140,34 @@ function falaDePreco(pergunta: string): boolean {
 const NUMERO_POR_EXTENSO =
   /(?<!\p{L})(dez|onze|doze|treze|catorze|quatorze|quinze|dezesseis|dezessete|dezoito|dezenove|vinte|trinta|quarenta|cinquenta|sessenta|setenta|oitenta|noventa|cem|cento|duzentos|duzentas|trezentos|trezentas|quatrocentos|quatrocentas|quinhentos|quinhentas|seiscentos|seiscentas|setecentos|setecentas|oitocentos|oitocentas|novecentos|novecentas|mil)(?!\p{L})/giu;
 
+/** Número com ponto e exatamente duas casas ("30.00"), sem algarismo logo depois (não é milhar). */
+const DECIMAL_COM_PONTO = /(?<![\p{Nd}/:.,])(\p{Nd}+)\.(\p{Nd}{2})(?!\p{Nd})/gu;
+
+/** Unidade de horário ou de duração logo depois do número ("8.30h", "2.30 minutos"). */
+const UNIDADE_DE_HORARIO = /^\s*(?:h|hs|horas?|min|minutos?)(?!\p{L})/iu;
+
+/** Artigo de horário logo antes do número ("Abrimos às 8.30"). */
+const ARTIGO_DE_HORARIO = /(?<!\p{L})(?:às|as|das)\s+$/iu;
+
+/**
+ * Número com ponto e duas casas vira preço com vírgula ("30.00" vira "30,00") antes de a guarda lê-lo,
+ * exceto o que parece data ("15.12": dia até 31 e mês de 01 a 12) ou horário ("8.30h", "das 8.30",
+ * "2.30 minutos"). O que não é um desses continua sendo lido como antes.
+ */
+function decimalComoPreco(
+  m: string,
+  inteiro: string,
+  centavos: string,
+  pos: number,
+  todo: string,
+): string {
+  const antes = todo.slice(0, pos);
+  const depois = todo.slice(pos + m.length);
+  const data = Number(inteiro) <= 31 && /^(?:0[1-9]|1[0-2])$/u.test(centavos);
+  const horario = ARTIGO_DE_HORARIO.test(antes) || UNIDADE_DE_HORARIO.test(depois);
+  return data || horario ? m : `${inteiro},${centavos}`;
+}
+
 /**
  * O texto com "custa " antes de cada número: algarismos (que não vêm logo depois de algarismo, `/`,
  * `:`, `.` ou `,`) e a primeira palavra de cada número por extenso. Só serve para a guarda ler o
@@ -146,6 +175,7 @@ const NUMERO_POR_EXTENSO =
  */
 function comCusta(texto: string): string {
   return texto
+    .replace(DECIMAL_COM_PONTO, decimalComoPreco)
     .replace(/(?<![\p{Nd}/:.,])\p{Nd}+/gu, (n) => `custa ${n}`)
     .replace(NUMERO_POR_EXTENSO, (n) => `custa ${n}`);
 }
