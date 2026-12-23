@@ -36,6 +36,7 @@ import {
   semearConta,
 } from "./ajudantes/modo-dono.ts";
 import { avisosDe } from "./ajudantes/mudancas.ts";
+import { cobrarOnline, ligarConexao, semearReserva } from "./ajudantes/pagamento.ts";
 import { inserirConversaDireta, secretariaDe, telefoneReal } from "./ajudantes/secretaria.ts";
 
 /**
@@ -799,25 +800,34 @@ describe("EM-A ida e volta e vínculos", () => {
     expect(dani).toEqual([{ ativo: false }]);
   });
 
-  it("EM-A8b (fato do banco): agendamento com status proposto é recusado pelo CHECK; por isso a desativação só enxerga confirmado", async () => {
+  it("EM-A8b: reserva proposta pelo link (serviço que cobra) segura a desativação: tem_agendamento e a profissional segue ativa", async () => {
     const w = await mundoPronto();
-    await expect(
-      comoDonoAtor(a.dono, w.empresa, w.conta, async (c) => {
-        await c.query(
-          `INSERT INTO public.agendamentos
-             (empresa_id, profissional_id, servico_id, periodo, cliente_nome, observacao, preco_centavos, status)
-           VALUES ($1, $2, $3, tstzrange($4::timestamptz, $5::timestamptz, '[)'), $6, NULL, 5000, 'proposto')`,
-          [
-            w.empresa,
-            w.profissional,
-            w.servico,
-            sp(diaDeHoje(4), "11:00"),
-            sp(diaDeHoje(4), "11:30"),
-            cifradoDeTeste(w.empresa, "agendamentos.cliente_nome", "Cliente Teste"),
-          ],
-        );
-      }),
-    ).rejects.toMatchObject({ code: "23514", constraint: "agendamentos_status_valido" });
+    await cobrarOnline(a, w.empresa, w.servico);
+    const conexao = await ligarConexao(a, w.empresa);
+    const bia = profissionalCriado("Bia", [{ id: w.servico, nome: "Corte" }]);
+    const mBia = ok(await aplicar(w, "mudar_equipe", [bia]));
+    await semearReserva(
+      a,
+      {
+        empresa: w.empresa,
+        servicoPago: w.servico,
+        servicoLivre: w.servico,
+        profissional: bia.id,
+        conexao,
+      },
+      {
+        inicio: sp(diaDeHoje(4), "11:00"),
+        fim: sp(diaDeHoje(4), "11:30"),
+        telefone: "11999990001",
+      },
+    );
+
+    expect(await desfazer(w, mBia)).toEqual({ ok: false, motivo: "tem_agendamento" });
+    const biaAtiva = await consulta<{ ativo: boolean }>(
+      w,
+      "SELECT ativo FROM public.profissionais WHERE nome = 'Bia'",
+    );
+    expect(biaAtiva).toEqual([{ ativo: true }]);
   });
 });
 
@@ -1134,6 +1144,164 @@ describe("EM-M um e-mail só", () => {
     expect(rB).toEqual({ ok: true, mudancaId: expect.any(String), avisos: 0 });
     expect(mudancasComAvisoDaMudanca(await avisosDe(a, wA.empresa))).toHaveLength(2);
     expect(await contar(wB, "avisos_email")).toBe(0);
+  });
+});
+
+// -----------------------------------------------------------------------------------------------
+// EM-B: cobrança na reserva (etapa 3 da B1)
+// -----------------------------------------------------------------------------------------------
+
+/** Serviço fixo de 5000 com a cobrança na reserva ligada, e a conexão de pagamento da empresa. */
+async function servicoQueCobra(w: Mundo): Promise<void> {
+  await painel(
+    w,
+    "UPDATE public.servicos SET tipo_preco = 'fixo', preco_centavos = 5000 WHERE id = $1",
+    [w.servico],
+  );
+  await cobrarOnline(a, w.empresa, w.servico);
+  await ligarConexao(a, w.empresa);
+}
+
+/** Tira o Corte do preço fixo (só a forma muda), como `mudar_preco` faz pelo Modo Dono. */
+function passarParaSobOrcamento(id: string): ItemMudanca[] {
+  return [
+    {
+      alvo: "servico",
+      id,
+      nome: "Corte",
+      antes: { tipoPreco: "fixo" },
+      depois: { tipoPreco: "sob_orcamento" },
+    },
+  ];
+}
+
+/** Os itens gravados da mudança, como o histórico os guarda (jsonb). */
+async function itensGravados(
+  w: Mundo,
+  mudancaId: string,
+): Promise<{ antes: Linha | null; depois: Linha }[]> {
+  const r = await consulta<{ itens: { antes: Linha | null; depois: Linha }[] }>(
+    w,
+    "SELECT itens FROM public.mudancas_config WHERE id = $1",
+    [mudancaId],
+  );
+  return r[0]?.itens ?? [];
+}
+
+async function servicoNoBanco(w: Mundo) {
+  const r = await consulta<{ tipo_preco: string; preco_centavos: number; cobrar_online: boolean }>(
+    w,
+    "SELECT tipo_preco, preco_centavos, cobrar_online FROM public.servicos WHERE id = $1",
+    [w.servico],
+  );
+  return r[0];
+}
+
+async function flagsDaMudanca(w: Mundo, mudancaId: string) {
+  const r = await consulta<{ dinheiro: boolean; aviso_na_ligacao: boolean }>(
+    w,
+    "SELECT dinheiro, aviso_na_ligacao FROM public.mudancas_config WHERE id = $1",
+    [mudancaId],
+  );
+  return r[0];
+}
+
+describe("EM-B cobrança na reserva (etapa 3)", () => {
+  it("EM-B1: entrevista em andamento e nunca ligada: tirar o preço fixo desliga a cobrança na mesma mudança e não manda aviso agora", async () => {
+    const w = await mundoPronto();
+    await semearConta(a, w.empresa);
+    await servicoQueCobra(w);
+    await entrevista.iniciar(w.empresa, w.conta, "barbearia");
+
+    const r = await aplicar(w, "mudar_preco", passarParaSobOrcamento(w.servico));
+    expect(r).toEqual({ ok: true, mudancaId: expect.any(String), avisos: 0 });
+    const id = ok(r);
+    const itens = await itensGravados(w, id);
+    expect(itens).toHaveLength(1);
+    expect(itens[0]?.antes).toEqual({ tipoPreco: "fixo", cobrarOnline: true });
+    expect(itens[0]?.depois).toEqual({ tipoPreco: "sob_orcamento", cobrarOnline: false });
+    expect(await flagsDaMudanca(w, id)).toEqual({ dinheiro: true, aviso_na_ligacao: true });
+    expect(await servicoNoBanco(w)).toEqual({
+      tipo_preco: "sob_orcamento",
+      preco_centavos: 5000,
+      cobrar_online: false,
+    });
+    expect(await contar(w, "avisos_email")).toBe(0);
+  });
+
+  it("EM-B2: desfazer a EM-B1 (com a conexão de pagamento ligada) volta a preço fixo de 5000 e religa a cobrança", async () => {
+    const w = await mundoPronto();
+    await servicoQueCobra(w);
+    await entrevista.iniciar(w.empresa, w.conta, "barbearia");
+    const id = ok(await aplicar(w, "mudar_preco", passarParaSobOrcamento(w.servico)));
+
+    expect(await desfazer(w, id)).toEqual({ ok: true, mudancaId: expect.any(String) });
+    expect(await servicoNoBanco(w)).toEqual({
+      tipo_preco: "fixo",
+      preco_centavos: 5000,
+      cobrar_online: true,
+    });
+  });
+
+  it("EM-B3: criar_servicos com 2 serviços de preço fixo acima de zero: os dois nascem com a cobrança desligada, e nenhum item leva cobrarOnline", async () => {
+    const w = await mundoPronto();
+    const id = ok(
+      await aplicar(w, "criar_servicos", [
+        servicoCriado("Pacote A", 5000),
+        servicoCriado("Pacote B", 7000),
+      ]),
+    );
+    expect(
+      await consulta(
+        w,
+        "SELECT nome, tipo_preco, cobrar_online FROM public.servicos WHERE nome IN ('Pacote A', 'Pacote B') ORDER BY nome",
+      ),
+    ).toEqual([
+      { nome: "Pacote A", tipo_preco: "fixo", cobrar_online: false },
+      { nome: "Pacote B", tipo_preco: "fixo", cobrar_online: false },
+    ]);
+    expect(JSON.stringify(await itensGravados(w, id))).not.toContain("cobrarOnline");
+  });
+
+  it("EM-B4: mudar_perguntas em serviço que cobra: perguntas gravadas, cobrança segue ligada, itens sem cobrarOnline e dinheiro false", async () => {
+    const w = await mundoPronto();
+    await servicoQueCobra(w);
+    const id = ok(
+      await aplicar(w, "mudar_perguntas", [
+        {
+          alvo: "servico_perguntas",
+          id: w.servico,
+          nome: "Corte",
+          antes: [],
+          depois: ["Qual o tamanho?"],
+        },
+      ]),
+    );
+    expect(
+      await consulta(w, "SELECT perguntas_orcamento FROM public.servicos WHERE id = $1", [
+        w.servico,
+      ]),
+    ).toEqual([{ perguntas_orcamento: ["Qual o tamanho?"] }]);
+    expect(await servicoNoBanco(w)).toEqual({
+      tipo_preco: "fixo",
+      preco_centavos: 5000,
+      cobrar_online: true,
+    });
+    expect(JSON.stringify(await itensGravados(w, id))).not.toContain("cobrarOnline");
+    expect(await flagsDaMudanca(w, id)).toEqual({ dinheiro: false, aviso_na_ligacao: false });
+  });
+
+  it("EM-B5: a mesma mudança de EM-B1 sem entrevista: aviso_na_ligacao false e um aviso por dono ativo (2 aqui)", async () => {
+    const w = await mundoPronto();
+    await semearConta(a, w.empresa);
+    await servicoQueCobra(w);
+
+    const r = await aplicar(w, "mudar_preco", passarParaSobOrcamento(w.servico));
+    expect(r).toEqual({ ok: true, mudancaId: expect.any(String), avisos: 2 });
+    const id = ok(r);
+    expect(await flagsDaMudanca(w, id)).toEqual({ dinheiro: true, aviso_na_ligacao: false });
+    expect(mudancasComAvisoDaMudanca(await avisosDe(a, w.empresa))).toHaveLength(2);
+    expect(await servicoNoBanco(w)).toMatchObject({ cobrar_online: false });
   });
 });
 
