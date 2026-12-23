@@ -176,6 +176,16 @@ describe("modelo puro: valor que o dono decide e pago na reserva (revisão 1, R1
     expect(antigo.html).not.toContain("Valor acima do qual o dono decide");
   });
 
+  it("valor que exige o dono de R$ 0,00 (zero é valor válido): a linha diz R$ 0,00, logo depois da de desconto", () => {
+    const m = modeloSecretariaLigada(dadosDoModelo({ limiteDonoCentavos: 0 }));
+    expect(m.texto).toContain(
+      "Desconto: a secretária não dá desconto sozinha.\nValor acima do qual o dono decide: R$ 0,00.",
+    );
+    expect(m.html).toContain(
+      "<p>Desconto: a secretária não dá desconto sozinha.</p>\n<p>Valor acima do qual o dono decide: R$ 0,00.</p>",
+    );
+  });
+
   it("o serviço que cobra na reserva ganha ', pago na reserva' no texto e no HTML", () => {
     const m = modeloSecretariaLigada(
       dadosDoModelo({
@@ -643,5 +653,20 @@ describe("valor que o dono decide e pago na reserva no banco e no envio (revisã
     expect(ligadas(e)[0]?.texto).toContain("Barba: ");
     expect(ligadas(e)[0]?.texto).not.toContain("Barba: R$ 50,00, pago na reserva");
     expect(ligadas(e)[0]?.html).toContain("Corte: R$ 50,00, pago na reserva");
+  });
+
+  it("C1f (revisão 2, achado 2): serviço desativado fica fora da lista do aviso, do e-mail e do total", async () => {
+    const w = await mundoDono(a);
+    await darNome(w.empresa);
+    await semearServico(a, w.empresa, { nome: "Barba", ativo: false });
+    await ligarSecretaria(a, w.empresa);
+    const conteudo = await conteudoDoAviso(w.empresa);
+    expect(conteudo.servicos.map((s) => s.nome)).toEqual(["Corte"]);
+    expect(conteudo.totalServicos).toBe(1);
+    const e = new EnviadorDeTeste();
+    await montarEnvio(e).enviarDaEmpresa(w.empresa);
+    expect(ligadas(e)[0]?.texto).not.toContain("Barba");
+    expect(ligadas(e)[0]?.html).not.toContain("Barba");
+    expect(ligadas(e)[0]?.texto).not.toContain("Mostramos");
   });
 });

@@ -1729,6 +1729,8 @@ describe("MP-K: concorrência", () => {
     }
   }, 90_000);
 
+  // Carga, não prova da trava de profissionais: tirar essa trava (src/db/mudancas-config.ts) não faz
+  // este teste falhar. Quem protege a trava é o EM-L1 (test/entrevista-mudancas.test.ts), que falha.
   it("MP-K10b (revisão 1, C11) mudar_equipe nas 3 pessoas que o painel edita: sem 40P01 e sem erro; a mudança e o painel têm sucesso", async () => {
     const b = await abrirAmbiente(16);
     try {

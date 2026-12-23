@@ -79,8 +79,21 @@ function tabelaDeMudanca(
 /**
  * A nota de um aviso que ficou para a primeira ligação (fatia 2.1c-2): antes da primeira ligação,
  * diz que sai quando ligar; depois, o estado do aviso `ligada` (sem aviso, sem nota).
+ * Mudança desfeita antes da primeira ligação (ou sem nunca ter ligado) não vai no e-mail: sem nota.
+ * Desfeita depois da ligação já saiu no e-mail com o valor que não vale mais: a nota fica (a linha
+ * "Desfeita em" vem logo abaixo). Desfeita no mesmo instante da ligação conta como depois.
  */
-function notaDaLigacao(primeiraLigacaoEm: Date | null, textoLigada: string | null): string | null {
+function notaDaLigacao(
+  primeiraLigacaoEm: Date | null,
+  textoLigada: string | null,
+  desfeitaEm: Date | null,
+): string | null {
+  const desfeitaAntesDaLigacao =
+    desfeitaEm !== null &&
+    (primeiraLigacaoEm === null || desfeitaEm.getTime() < primeiraLigacaoEm.getTime());
+  if (desfeitaAntesDaLigacao) {
+    return null;
+  }
   if (primeiraLigacaoEm === null) {
     return NOTA_DO_AVISO_NA_LIGACAO;
   }
@@ -180,9 +193,8 @@ ${
           m,
           fuso,
           estados.get(m.id) ?? [],
-          // Mudança desfeita não vai no e-mail da ligação: a nota só vale para as que ficam.
-          m.avisoNaLigacao && m.desfeita === null
-            ? notaDaLigacao(primeiraLigacaoEm, textoLigada)
+          m.avisoNaLigacao
+            ? notaDaLigacao(primeiraLigacaoEm, textoLigada, m.desfeita?.em ?? null)
             : null,
         ),
       )}</ul>`

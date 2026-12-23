@@ -157,6 +157,21 @@ async function mudancaDePreco(): Promise<string> {
 
 const linkDesfazer = (id: string): string => `${URL_HISTORICO}/${id}/desfazer`;
 
+/**
+ * O item do histórico que traz essa variação de preço ("de … para …"). Lança se não achar, para o
+ * teste não passar por ausência do item.
+ */
+function itemDeMudanca(corpo: string, de: string, para: string): string {
+  const item = corpo
+    .split("<p><strong>")
+    .slice(1)
+    .find((i) => i.includes(`de ${de} para ${para}`));
+  if (item === undefined) {
+    throw new Error(`nenhum item do histórico com "de ${de} para ${para}"`);
+  }
+  return item;
+}
+
 /** Instante de criação de uma mudança (lido do banco). */
 async function criadoEm(id: string): Promise<Date> {
   const rows = await consulta<{ criado_em: Date }>(
@@ -966,6 +981,87 @@ describe("EH-W: a leitura tolerante, a entrevista e os textos novos na web (etap
     const depois = await obter(dono, URL_HISTORICO);
     expect(depois.body.split("Desfeita em ").length - 1).toBe(1);
     expect(depois.body.split(NOTA_DO_AVISO_NA_LIGACAO).length - 1).toBe(1);
+  });
+
+  // Entrevista em andamento, com duas mudanças de dinheiro: a de 50 para 55 fica; a de 55 para 60
+  // é a que o teste desfaz (ou não). Devolve o id da de 55 para 60.
+  async function entrevistaComDuasMudancas(): Promise<string> {
+    await configurar(mundo.empA);
+    await criarEntrevistaConfig({ comEmpresa: w.db.comEmpresa }).iniciar(
+      mundo.empA,
+      mundo.contaDonoA,
+      "barbearia",
+    );
+    await mudancaDePreco();
+    return semearMudanca(w.db, {
+      empresa: mundo.empA,
+      conta: mundo.contaDonoA,
+      tipo: "mudar_preco",
+      itens: [precoItem(mundo.m.servico, 5500, 6000)],
+    });
+  }
+
+  it("EH-W9a (revisão 2, achado 3) desfeita e nunca ligada: sem nota; a que segue feita mantém 'Vai no e-mail…'", async () => {
+    const id = await entrevistaComDuasMudancas();
+    const dono = await entrarComo(w, EMAIL_DONO_A);
+    const p = await postarLogado(dono, linkDesfazer(id), {});
+    expect(p.statusCode).toBe(303);
+    const lista = await obter(dono, URL_HISTORICO);
+    const desfeita = itemDeMudanca(lista.body, "R$ 55,00", "R$ 60,00");
+    expect(desfeita).toContain("Desfeita em");
+    expect(desfeita).not.toContain(NOTA_DO_AVISO_NA_LIGACAO);
+    expect(desfeita).not.toContain("Primeira ligação:");
+    expect(itemDeMudanca(lista.body, "R$ 50,00", "R$ 55,00")).toContain(NOTA_DO_AVISO_NA_LIGACAO);
+  });
+
+  it("EH-W9b (revisão 2, achado 3) desfeita antes de ligar e depois ligada: a desfeita não tem nota; a que segue mostra 'Primeira ligação:'", async () => {
+    const id = await entrevistaComDuasMudancas();
+    const dono = await entrarComo(w, EMAIL_DONO_A);
+    const p = await postarLogado(dono, linkDesfazer(id), {});
+    expect(p.statusCode).toBe(303);
+    await ligarSecretaria(w.db, mundo.empA);
+    const lista = await obter(dono, URL_HISTORICO);
+    const desfeita = itemDeMudanca(lista.body, "R$ 55,00", "R$ 60,00");
+    expect(desfeita).toContain("Desfeita em");
+    expect(desfeita).not.toContain("Primeira ligação:");
+    expect(desfeita).not.toContain(NOTA_DO_AVISO_NA_LIGACAO);
+    expect(itemDeMudanca(lista.body, "R$ 50,00", "R$ 55,00")).toMatch(
+      /Primeira ligação: E-mail de aviso ainda não enviado para 1 de 1 dono\. O sistema continua tentando\./,
+    );
+  });
+
+  it("EH-W9c (revisão 2, achado 3) ligada e depois desfeita: a desfeita mantém a nota com o estado do aviso (na fila, depois enviado)", async () => {
+    const id = await entrevistaComDuasMudancas();
+    await ligarSecretaria(w.db, mundo.empA);
+    const dono = await entrarComo(w, EMAIL_DONO_A);
+    const p = await postarLogado(dono, linkDesfazer(id), {});
+    expect(p.statusCode).toBe(303);
+    const naFila = await obter(dono, URL_HISTORICO);
+    const desfeitaNaFila = itemDeMudanca(naFila.body, "R$ 55,00", "R$ 60,00");
+    expect(desfeitaNaFila).toContain("Desfeita em");
+    expect(desfeitaNaFila).toMatch(
+      /Primeira ligação: E-mail de aviso ainda não enviado para 1 de 1 dono\. O sistema continua tentando\./,
+    );
+    expect(desfeitaNaFila).not.toContain(NOTA_DO_AVISO_NA_LIGACAO);
+
+    await w.servidor.app.painel.avisos.enviarDaEmpresa(mundo.empA);
+    const enviado = await obter(dono, URL_HISTORICO);
+    expect(itemDeMudanca(enviado.body, "R$ 55,00", "R$ 60,00")).toContain(
+      "Primeira ligação: E-mail de aviso enviado.",
+    );
+  });
+
+  it("EH-W9d (revisão 2, achado 3) não desfeita: a nota fica antes e depois de ligar", async () => {
+    await entrevistaComDuasMudancas();
+    const dono = await entrarComo(w, EMAIL_DONO_A);
+    const antes = await obter(dono, URL_HISTORICO);
+    expect(antes.body.split(NOTA_DO_AVISO_NA_LIGACAO).length - 1).toBe(2);
+
+    await ligarSecretaria(w.db, mundo.empA);
+    const depois = await obter(dono, URL_HISTORICO);
+    expect(depois.body.split(NOTA_DO_AVISO_NA_LIGACAO).length - 1).toBe(0);
+    expect(itemDeMudanca(depois.body, "R$ 50,00", "R$ 55,00")).toMatch(/Primeira ligação: /);
+    expect(itemDeMudanca(depois.body, "R$ 55,00", "R$ 60,00")).toMatch(/Primeira ligação: /);
   });
 
   it("EH-W6 nome de profissional com marcação: escapado na lista", async () => {
