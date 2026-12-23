@@ -128,6 +128,8 @@ export const TIPOS_REFERENCIA = [
   "bloqueio",
   "orcamento",
   "conversa",
+  "pergunta",
+  "resposta",
 ] as const;
 export type TipoReferencia = (typeof TIPOS_REFERENCIA)[number];
 
@@ -139,10 +141,12 @@ export const LETRA_DA_REFERENCIA: Readonly<Record<TipoReferencia, string>> = {
   bloqueio: "B",
   orcamento: "O",
   conversa: "C",
+  pergunta: "Q",
+  resposta: "R",
 };
 
 /** Igual ao `CHECK referencias_dono_codigo_valido`: uma letra e 1 a 3 dígitos, sem zero à esquerda. */
-const FORMATO_CODIGO = /^[PSABOC][1-9][0-9]{0,2}$/;
+const FORMATO_CODIGO = /^[PSABOCQR][1-9][0-9]{0,2}$/;
 
 /** O código curto bem formado ("A3"), ou `null`. Aceita minúsculas e espaços nas pontas. */
 export function lerCodigo(valor: unknown): string | null {
@@ -197,6 +201,8 @@ export const RESULTADOS_DE_FALHA = [
   "recusado",
   "nome_repetido",
   "minimo_incompleto",
+  "lista_cheia",
+  "janela_fechada",
 ] as const;
 export type ResultadoDeFalha = (typeof RESULTADOS_DE_FALHA)[number];
 export type ResultadoDaAcao = "ok" | ResultadoDeFalha;
@@ -422,6 +428,8 @@ const TEXTO_DA_FALHA: Readonly<Record<ResultadoDeFalha, string>> = {
   nome_repetido: "já existe um serviço com esse nome",
   minimo_incompleto:
     "ainda falta completar o básico para eu poder atender. Veja o que falta em Secretária, no painel",
+  lista_cheia: "a lista de respostas está cheia (4.000 letras)",
+  janela_fechada: "já passaram 24 horas da última mensagem do cliente",
 };
 
 /**
@@ -463,6 +471,8 @@ const TEXTO_DO_SUCESSO: Readonly<Record<TipoAcao, string>> = {
   mudar_equipe: "Pronto, mudança gravada",
   mudar_perguntas: "Pronto, mudança gravada",
   ligar_secretaria: "Pronto, mudança gravada",
+  guardar_resposta: "Pronto, mudança gravada",
+  mudar_resposta: "Pronto, mudança gravada",
 };
 
 /**
@@ -521,6 +531,8 @@ export const PALAVRAS_EXTRAS_DO_SIM: Readonly<Record<TipoAcao, readonly string[]
   mudar_perguntas: [],
   // Vazio de propósito: o mesmo tipo serve para desligar, e "pode ligar" num resumo de desligar seria um "sim" errado.
   ligar_secretaria: [],
+  guardar_resposta: [],
+  mudar_resposta: [],
 };
 
 /** Frases que, nas mudanças de configuração, valem como "sim" (D38). Já normalizadas. */

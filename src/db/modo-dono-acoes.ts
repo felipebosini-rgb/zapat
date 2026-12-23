@@ -2247,6 +2247,8 @@ export function criarModoDonoAcoes({ comEmpresa, cofre }: OpcoesModoDonoAcoes): 
       case "mudar_equipe":
       case "mudar_perguntas":
       case "ligar_secretaria":
+      case "guardar_resposta":
+      case "mudar_resposta":
         throw new ErroModoDono("erro_interno");
       case "bloquear": {
         const r = await criarBloqueio(empresa, conta, {

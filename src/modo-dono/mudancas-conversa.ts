@@ -378,13 +378,11 @@ export function conferirPrecoDoDono(
 // 3.4.5 e 3.4.6 Texto com valor e texto com fecho
 // ---------------------------------------------------------------------------------------------
 
-/** Valor escrito no texto (R$, reais, porcentagem)? Número de endereço e de telefone passa (D49). */
-export function textoTemValor(texto: string): boolean {
-  // M2 (rodada 2): número com vírgula e duas casas ("50,00") também é valor; "Rua X, 123" não.
-  return /R\$\s*\d|\d\s*(?:reais|real)(?!\p{L})|\d\s*%|\d\s*por\s*cento|\d\s*porcento|\d,\d{2}(?!\d)/iu.test(
-    texto,
-  );
-}
+/**
+ * `textoTemValor` foi para `dominio/respostas.ts` (PR A de respostas guardadas): a secretária do
+ * cliente não pode importar daqui (EN-F1). Esta reexportação mantém os imports de sempre.
+ */
+export { textoTemValor } from "../dominio/respostas.ts";
 
 const VALOR_NO_TEXTO =
   /R\$\s*\d+(?:[.,]\d+)*|\d+(?:[.,]\d+)*\s*(?:reais|real)(?!\p{L})|\d+(?:[.,]\d+)*\s*(?:%|por\s*cento|porcento)|\d+(?:\.\d+)*,\d{2}(?!\d)/giu;

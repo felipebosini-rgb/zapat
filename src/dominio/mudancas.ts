@@ -37,6 +37,7 @@ import {
   TIPOS_PRECO,
   type TipoPreco,
 } from "./orcamentos.ts";
+import { lerPerguntaDaResposta, lerTextoDaResposta, type TextoDaResposta } from "./respostas.ts";
 import { INFORMACOES_NEGOCIO_MAX, lerNomeAtendente, TONS, type Tom } from "./secretaria.ts";
 import { lerUuid } from "./uuid.ts";
 
@@ -52,6 +53,8 @@ export const TIPOS_MUDANCA = [
   "mudar_equipe",
   "mudar_perguntas",
   "ligar_secretaria",
+  "guardar_resposta",
+  "mudar_resposta",
 ] as const;
 export type TipoMudanca = (typeof TIPOS_MUDANCA)[number];
 export const ITENS_MUDANCA_MAX = 20;
@@ -173,6 +176,30 @@ export type ItemMudanca =
       readonly nome: string;
       readonly antes: readonly string[];
       readonly depois: readonly string[];
+    }
+  /** Criar uma resposta guardada (antes nulo; `nome` é a pergunta, só para o rótulo). */
+  | {
+      readonly alvo: "resposta";
+      readonly id: string;
+      readonly nome: string;
+      readonly antes: null;
+      readonly depois: TextoDaResposta;
+    }
+  /** Trocar a pergunta e/ou o texto de uma resposta. */
+  | {
+      readonly alvo: "resposta";
+      readonly id: string;
+      readonly nome: string;
+      readonly antes: TextoDaResposta;
+      readonly depois: TextoDaResposta;
+    }
+  /** Desativar ou reativar uma resposta. */
+  | {
+      readonly alvo: "resposta";
+      readonly id: string;
+      readonly nome: string;
+      readonly antes: { readonly ativa: boolean };
+      readonly depois: { readonly ativa: boolean };
     };
 
 export interface LinhaDaMudanca {
@@ -220,6 +247,8 @@ const camposSecretariaSchema = z.strictObject({
 const servicoDoProfissionalSchema = z.strictObject({ id: z.string(), nome: z.string() });
 
 const camposEmpresaSchema = z.strictObject({ endereco: z.string().nullable() });
+
+const textoDaRespostaSchema = z.strictObject({ pergunta: z.string(), texto: z.string() });
 
 const itemSchema = z.union([
   z.strictObject({
@@ -293,6 +322,27 @@ const itemSchema = z.union([
     antes: z.array(z.string()),
     depois: z.array(z.string()),
   }),
+  z.strictObject({
+    alvo: z.literal("resposta"),
+    id: z.string(),
+    nome: z.string(),
+    antes: z.null(),
+    depois: textoDaRespostaSchema,
+  }),
+  z.strictObject({
+    alvo: z.literal("resposta"),
+    id: z.string(),
+    nome: z.string(),
+    antes: textoDaRespostaSchema,
+    depois: textoDaRespostaSchema,
+  }),
+  z.strictObject({
+    alvo: z.literal("resposta"),
+    id: z.string(),
+    nome: z.string(),
+    antes: z.strictObject({ ativa: z.boolean() }),
+    depois: z.strictObject({ ativa: z.boolean() }),
+  }),
 ]);
 
 // ---------------------------------------------------------------------------------------------
@@ -311,7 +361,8 @@ function chaveDoItem(item: ItemMudanca): string {
     item.alvo === "servico" ||
     item.alvo === "servico_equipe" ||
     item.alvo === "profissional" ||
-    item.alvo === "servico_perguntas"
+    item.alvo === "servico_perguntas" ||
+    item.alvo === "resposta"
   ) {
     return `${item.alvo}:${item.id}`;
   }
@@ -501,6 +552,9 @@ function itemValido(item: ItemMudanca): boolean {
   if (item.alvo === "servico_perguntas") {
     return perguntasValidas(item);
   }
+  if (item.alvo === "resposta") {
+    return respostaValida(item);
+  }
   if (item.alvo === "regras") {
     return camposDaRegraValidos(item.antes, item.depois);
   }
@@ -587,6 +641,35 @@ function perguntasValidas(item: Extract<ItemMudanca, { alvo: "servico_perguntas"
     ladoDePerguntasValido(item.depois) &&
     !listaIgual(item.antes, item.depois)
   );
+}
+
+/** A pergunta e o texto de uma resposta, na forma canônica (`lerPerguntaDaResposta` e `lerTextoDaResposta`). */
+function textoDaRespostaValido(t: TextoDaResposta): boolean {
+  return (
+    lerPerguntaDaResposta(t.pergunta) === t.pergunta && lerTextoDaResposta(t.texto) === t.texto
+  );
+}
+
+/**
+ * Resposta guardada: criar (o nome é a pergunta nova, e a resposta confere); trocar (o nome é a
+ * pergunta antes ou depois, e pelo menos um dos dois campos muda); ativa (os lados diferem).
+ */
+function respostaValida(item: Extract<ItemMudanca, { alvo: "resposta" }>): boolean {
+  if (lerUuid(item.id) !== item.id || lerPerguntaDaResposta(item.nome) !== item.nome) {
+    return false;
+  }
+  const { antes, depois } = item;
+  if (antes === null) {
+    return item.nome === depois.pergunta && textoDaRespostaValido(depois);
+  }
+  if ("ativa" in antes) {
+    return "ativa" in depois && typeof depois.ativa === "boolean" && antes.ativa !== depois.ativa;
+  }
+  if (!("pergunta" in depois) || !textoDaRespostaValido(antes) || !textoDaRespostaValido(depois)) {
+    return false;
+  }
+  const nomeDaPergunta = item.nome === antes.pergunta || item.nome === depois.pergunta;
+  return nomeDaPergunta && (antes.pergunta !== depois.pergunta || antes.texto !== depois.texto);
 }
 
 /** Regras, secretaria e empresa: mesmas chaves que mudam, cada valor na sua regra. */
@@ -711,6 +794,20 @@ export function tipoAceitaItens(tipo: TipoMudanca, itens: readonly ItemMudanca[]
         itens.length <= ITENS_POR_TIPO_MAX &&
         itens.every((i) => i.alvo === "servico_perguntas")
       );
+    case "guardar_resposta": {
+      // Uma resposta, criada ou trocada (a desativação e a reativação são de `mudar_resposta`).
+      const [unico] = itens;
+      return (
+        itens.length === 1 &&
+        unico?.alvo === "resposta" &&
+        (unico.antes === null || "pergunta" in unico.antes)
+      );
+    }
+    case "mudar_resposta": {
+      // Uma resposta trocada ou desativada/reativada; nunca criada.
+      const [unico] = itens;
+      return itens.length === 1 && unico?.alvo === "resposta" && unico.antes !== null;
+    }
     case "ligar_secretaria": {
       const [unico] = itens;
       return (
@@ -909,6 +1006,8 @@ export function descreverItens(itens: readonly ItemMudanca[]): LinhaDaMudanca[] 
         antes: textoDasPerguntas(item.antes),
         depois: textoDasPerguntas(item.depois),
       });
+    } else if (item.alvo === "resposta") {
+      linhas.push(...linhasDaResposta(item));
     } else {
       linhas.push({
         rotulo: "Endereço",
@@ -916,6 +1015,37 @@ export function descreverItens(itens: readonly ItemMudanca[]): LinhaDaMudanca[] 
         depois: item.depois.endereco ?? "sem endereço",
       });
     }
+  }
+  return linhas;
+}
+
+/** Uma resposta: criar (o texto), trocar (a pergunta se mudou; o texto se mudou) ou ativar/desativar. */
+function linhasDaResposta(item: Extract<ItemMudanca, { alvo: "resposta" }>): LinhaDaMudanca[] {
+  const { antes, depois } = item;
+  if (antes === null) {
+    return [{ rotulo: `Resposta nova: ${item.nome}`, antes: "não existia", depois: depois.texto }];
+  }
+  if ("ativa" in antes) {
+    const d = depois as { readonly ativa: boolean };
+    return [
+      {
+        rotulo: `Resposta para "${item.nome}": situação`,
+        antes: antes.ativa ? "ativa" : "desativada",
+        depois: d.ativa ? "ativa" : "desativada",
+      },
+    ];
+  }
+  const d = depois as TextoDaResposta;
+  const linhas: LinhaDaMudanca[] = [];
+  if (antes.pergunta !== d.pergunta) {
+    linhas.push({ rotulo: "Pergunta guardada", antes: antes.pergunta, depois: d.pergunta });
+  }
+  if (antes.texto !== d.texto) {
+    linhas.push({
+      rotulo: `Resposta para "${d.pergunta}"`,
+      antes: antes.texto,
+      depois: d.texto,
+    });
   }
   return linhas;
 }
@@ -1013,6 +1143,17 @@ export function inverterItens(itens: readonly ItemMudanca[]): ItemMudanca[] {
         nome: item.nome,
         antes: { ativo: true },
         depois: { ativo: false },
+      });
+      continue;
+    }
+    // A resposta criada volta desativada (nunca apagada, como o serviço).
+    if (item.alvo === "resposta" && item.antes === null) {
+      invertidos.push({
+        alvo: "resposta",
+        id: item.id,
+        nome: item.nome,
+        antes: { ativa: true },
+        depois: { ativa: false },
       });
       continue;
     }

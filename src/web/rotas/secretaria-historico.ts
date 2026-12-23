@@ -32,6 +32,9 @@ export const TEXTO_NOME_REPETIDO =
   "Não dá para desfazer: já existe outro serviço com o nome que voltaria. Nada foi alterado. Mude o nome em Serviços, no painel.";
 export const TEXTO_TEM_AGENDAMENTO =
   "Não dá para desfazer: esse profissional tem atendimento marcado. Nada foi alterado. Remarque ou cancele os atendimentos dele na Agenda e tente de novo.";
+/** Desfazer uma desativação de resposta com a lista de respostas já cheia (4.000 letras). */
+export const TEXTO_LISTA_CHEIA =
+  "A lista de respostas está cheia (4.000 letras). Desative uma antes de desfazer esta mudança.";
 export const TEXTO_MINIMO_INCOMPLETO =
   "Não dá para ligar de novo: ainda falta completar o básico. Nada foi alterado. Veja o que falta em Secretária, no painel.";
 /** Mudança de uma versão mais nova do sistema: a linha mostra só autor e data, sem desfazer. */
@@ -333,6 +336,12 @@ ${formulario({ acao: `${URL_HISTORICO}/${m.id}/desfazer`, csrf, filhos: botao("D
           return paginaDaConfirmacao(req, reply, empresaId, req.params.id, {
             status: 409,
             mensagem: TEXTO_MINIMO_INCOMPLETO,
+            comFormulario: false,
+          });
+        case "lista_cheia":
+          return paginaDaConfirmacao(req, reply, empresaId, req.params.id, {
+            status: 409,
+            mensagem: TEXTO_LISTA_CHEIA,
             comFormulario: false,
           });
         case "versao_nova":
