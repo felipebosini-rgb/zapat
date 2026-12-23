@@ -16,7 +16,7 @@ jobs:
   # Os testes compartilham um banco e rodam um arquivo por vez. Para caber no tempo, a suíte é
   # dividida em partes, cada uma numa máquina com o próprio PostgreSQL.
   testes:
-    name: testes (parte ${{ matrix.parte }} de 3)
+    name: testes (parte ${{ matrix.parte }} de ${{ strategy.job-total }})
     runs-on: ubuntu-latest
     timeout-minutes: 25
     strategy:
@@ -70,7 +70,7 @@ jobs:
         run: pnpm typecheck
       - if: matrix.parte == 1
         run: pnpm lint
-      - run: pnpm test --shard=${{ matrix.parte }}/3
+      - run: pnpm test --shard=${{ matrix.parte }}/${{ strategy.job-total }}
 
       - name: Logs do PostgreSQL (em caso de falha)
         if: failure()
