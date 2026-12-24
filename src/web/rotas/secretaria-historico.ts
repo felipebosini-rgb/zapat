@@ -39,6 +39,8 @@ export const TEXTO_MINIMO_INCOMPLETO =
   "Não dá para ligar de novo: ainda falta completar o básico. Nada foi alterado. Veja o que falta em Secretária, no painel.";
 /** Mudança de uma versão mais nova do sistema: a linha mostra só autor e data, sem desfazer. */
 export const TEXTO_VERSAO_NOVA = "Mudança de uma versão mais nova do sistema.";
+/** Desfazer uma resposta guardada não apaga a mensagem que o cliente já recebeu (PR C, etapa 1). */
+export const TEXTO_RESPOSTA_NAO_APAGADA = "Se o cliente recebeu a mensagem, ela não é apagada.";
 /** Sem primeira ligação ainda: o e-mail de dinheiro desta mudança sai quando a secretária for ligada. */
 export const NOTA_DO_AVISO_NA_LIGACAO = "Vai no e-mail de quando você ligar a secretária.";
 
@@ -269,6 +271,7 @@ ${
       ? html`<p class="ax-nota">${TEXTO_NAO_E_MUDANCA}</p>`
       : e.comFormulario
         ? html`<p class="ax-nota">${NOTA_DO_DESFAZER}</p>
+${m.tipo === "guardar_resposta" ? html`<p class="ax-nota">${TEXTO_RESPOSTA_NAO_APAGADA}</p>` : ""}
 ${formulario({ acao: `${URL_HISTORICO}/${m.id}/desfazer`, csrf, filhos: botao("Desfazer esta mudança") })}`
         : ""
 }

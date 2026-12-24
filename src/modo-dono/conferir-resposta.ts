@@ -36,7 +36,7 @@ import {
   type MotivoBarrado,
   tirarGratuidades,
 } from "../secretaria/guardas-saida.ts";
-import { textoTemFecho } from "./mudancas-conversa.ts";
+import { textoTemFechoDaResposta } from "./mudancas-conversa.ts";
 
 export type MotivoDaResposta = "vazia" | "longa" | "valor" | "contato" | "texto_recusado";
 
@@ -234,7 +234,7 @@ function conferirConteudo(canonico: string, guardar: boolean): Conferido {
   if (guardar && temContato(canonico)) {
     return recusa("contato");
   }
-  if (textoTemFecho(canonico) || motivos.length > 0) {
+  if (textoTemFechoDaResposta(canonico) || motivos.length > 0) {
     return recusa("texto_recusado");
   }
   return { ok: true, valor: canonico };

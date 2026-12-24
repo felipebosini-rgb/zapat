@@ -214,6 +214,22 @@ export type ResultadoDaAcao = "ok" | ResultadoDeFalha;
 /** O fecho de todo resumo: o que o "sim" faz e quanto tempo vale. */
 export const FECHO_DO_RESUMO = "Responda sim para confirmar. Vale por 15 minutos.";
 
+/**
+ * O fecho do resumo de uma resposta guardada COM envio (PR C, etapa 1): "sim" envia e guarda, "só
+ * desta vez" só envia. Fora disso, o fecho é `FECHO_DO_RESUMO`.
+ */
+export const FECHO_DA_RESPOSTA =
+  'Quer que eu responda assim sempre? Responda "sim" para enviar e guardar, "só desta vez" para enviar sem guardar, ou "não" para não fazer nada. Vale por 15 minutos.';
+
+/** O fecho que o resumo de uma ação leva. Única fonte do fecho (guardar, executar e conferir). */
+export function fechoDaAcao(tipo: TipoAcao, enviar: boolean): string {
+  return tipo === "guardar_resposta" && enviar ? FECHO_DA_RESPOSTA : FECHO_DO_RESUMO;
+}
+
+/** O "só desta vez" chegou antes de o dono ver o resumo (antes dos 3 s da fila): não vale, a ação segue aberta. */
+export const TEXTO_SO_DESTA_VEZ_CEDO =
+  'Essa resposta chegou antes de você ver o resumo acima e não valeu. Se o resumo estiver certo, responda "só desta vez" de novo.';
+
 /** A ação ficou `executando` e o processo caiu: ninguém sabe se gravou. */
 export const TEXTO_ACAO_INTERROMPIDA =
   "Não consegui confirmar se a última ação foi gravada. Confira no painel antes de pedir de novo.";
@@ -614,7 +630,7 @@ export const TEXTO_LIMITE_DO_TURNO_DONO =
 
 /** O aviso que volta ao modelo (mensagem `system`) quando a resposta dele afirma que gravou. */
 export const AVISO_AFIRMA_QUE_GRAVOU =
-  "Sua resposta foi barrada: ela diz que algo já foi gravado. Quem grava é o sistema, só depois do sim do dono. Reescreva sem dizer que bloqueou, marcou, remarcou, cancelou, aprovou, recusou, liberou, mudou, cadastrou ou desativou: use uma ferramenta preparar_ ou responda só o que as consultas mostraram.";
+  "Sua resposta foi barrada: ela diz que algo já foi gravado. Quem grava é o sistema, só depois do sim do dono. Reescreva sem dizer que bloqueou, marcou, remarcou, cancelou, aprovou, recusou, liberou, mudou, cadastrou, desativou, respondeu ao cliente, enviou ou guardou uma resposta: use uma ferramenta preparar_ ou responda só o que as consultas mostraram.";
 
 /**
  * "DD/MM às HH:MM" de um instante no fuso da empresa (o fim da janela de 24 horas do dono). Fuso
@@ -675,6 +691,12 @@ export const TERMOS_VERBO_PRIMEIRA_PESSOA: readonly string[] = [
   "atualizei",
   "desativei",
   "reativei",
+  // Respostas guardadas (PR C, correção 1): o modelo não pode dizer que respondeu ao cliente.
+  "respondi",
+  "guardei",
+  "enviei a resposta",
+  "enviei sua resposta",
+  "mandei a resposta",
 ];
 
 export const TERMOS_AFIRMA_GRAVOU: readonly string[] = [
@@ -706,13 +728,38 @@ export const TERMOS_AFIRMA_GRAVOU: readonly string[] = [
   "pronto orcamento aprovado",
   "pronto conversa liberada",
   "pronto mudanca gravada",
+  // Respostas guardadas (PR C, correção 1). "ja esta guardada", "ja esta respondida" e "ja esta
+  // desativada" NÃO entram: são verdadeiras sobre respostas antigas (a própria orientação de
+  // `nada_muda` manda dizer "já está desativada"). Limite aceito: o modelo pode dizer isso sobre
+  // uma resposta que já existia; não sobre uma que ele acabou de mandar.
+  "ja ficou guardada",
+  "ja ficou respondida",
+  "ja ficou respondido",
+  "ja foi enviada",
+  "ja ficou enviada",
+  "ja ficou trocada",
+  "ja ficou desativada",
+  "o cliente recebeu a resposta",
+  "o cliente ja recebeu",
+  "resposta enviada",
+  "pronto resposta guardada",
+  "pronto respondido",
+  "pronto guardado",
+  "pronto guardada",
+  // Envio ao cliente (PR C, correção 2): "pronto, enviei ao cliente" e "a resposta foi enviada".
+  // "resposta foi enviada" barra também frases verdadeiras, como "Nenhuma resposta foi enviada ainda.";
+  // o efeito é uma reescrita (limite aceito), não um bloqueio.
+  "pronto enviei",
+  "pronto enviado",
+  "pronto enviada",
+  "resposta foi enviada",
 ];
 
 /**
  * O que, logo antes de um termo de `TERMOS_VERBO_PRIMEIRA_PESSOA` (normalizado, com espaço em volta),
- * o NEGA: "não marquei", "ainda não bloqueei". Uma ocorrência negada não afirma nada; outra ocorrência
+ * o NEGA: "não marquei", "ainda não bloqueei", "nem guardei". Uma ocorrência negada não afirma nada; outra ocorrência
  * do mesmo termo, ou de outro, sem negação, continua barrando. Os demais termos nunca são negados.
  */
 // "ainda nao" é redundante: todo "ainda nao X" termina em "nao X", e "nao" sozinho já é checado.
 // Fica aqui só como documentação do que a guarda aceita como negação.
-export const PREFIXOS_DE_NEGACAO: readonly string[] = ["nao", "ainda nao"];
+export const PREFIXOS_DE_NEGACAO: readonly string[] = ["nao", "ainda nao", "nem"];

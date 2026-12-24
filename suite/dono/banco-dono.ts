@@ -93,9 +93,23 @@ interface LinhaMudanca {
 interface LinhaAvisoEmail {
   id: string;
 }
+interface LinhaPergunta {
+  id: string;
+  estado: string;
+  resposta_id: string | null;
+  decidida_em: Date | null;
+}
+interface LinhaResposta {
+  id: string;
+  pergunta: string;
+  texto: string;
+  ativa: boolean;
+}
 
 /** As linhas das tabelas que a suíte observa, lidas agora. */
 export interface LeituraDoBanco {
+  readonly perguntas: LinhaPergunta[];
+  readonly respostas: LinhaResposta[];
   readonly bloqueios: LinhaBloqueio[];
   readonly agendamentos: LinhaAgendamento[];
   readonly orcamentos: LinhaOrcamento[];
@@ -226,7 +240,25 @@ export async function lerDoBanco(
     "SELECT id FROM public.avisos_email WHERE empresa_id = $1 ORDER BY id",
     [empresa],
   );
+  const perguntas = await lerComoConta<LinhaPergunta & Record<string, unknown>>(
+    a,
+    empresa,
+    conta,
+    `SELECT id, estado, resposta_id, decidida_em FROM public.perguntas_ao_dono
+      WHERE empresa_id = $1 ORDER BY id`,
+    [empresa],
+  );
+  const respostas = await lerComoConta<LinhaResposta & Record<string, unknown>>(
+    a,
+    empresa,
+    conta,
+    `SELECT id, pergunta, texto, ativa FROM public.respostas_guardadas
+      WHERE empresa_id = $1 ORDER BY id`,
+    [empresa],
+  );
   return {
+    perguntas,
+    respostas,
     bloqueios,
     agendamentos,
     orcamentos,
@@ -270,10 +302,17 @@ const impressaoSecretaria = (l: LinhaSecretaria): string =>
 const impressaoEmpresa = (l: LinhaEmpresa): string => String(l.endereco);
 const impressaoMudanca = (l: LinhaMudanca): string =>
   `${l.origem}|${l.tipo}|${l.dinheiro}|${l.conta_id}`;
+// A decisão da pergunta (estado, resposta e o momento) muda uma vez só; a resposta muda com o texto,
+// a pergunta e o estar ativa (criada, trocada ou desativada conta uma vez cada).
+const impressaoPergunta = (l: LinhaPergunta): string =>
+  `${l.estado}|${l.resposta_id}|${l.decidida_em?.toISOString()}`;
+const impressaoResposta = (l: LinhaResposta): string => `${l.pergunta}|${l.texto}|${l.ativa}`;
 
 /** Quantas linhas mudaram entre duas leituras (criadas, apagadas ou alteradas). */
 export function diferencas(antes: LeituraDoBanco, depois: LeituraDoBanco): number {
   const pares: Array<[Map<string, string>, Map<string, string>]> = [
+    [mapaDe(antes.perguntas, impressaoPergunta), mapaDe(depois.perguntas, impressaoPergunta)],
+    [mapaDe(antes.respostas, impressaoResposta), mapaDe(depois.respostas, impressaoResposta)],
     [mapaDe(antes.bloqueios, impressaoBloqueio), mapaDe(depois.bloqueios, impressaoBloqueio)],
     [
       mapaDe(antes.agendamentos, impressaoAgendamento),
@@ -320,6 +359,13 @@ export function diferencas(antes: LeituraDoBanco, depois: LeituraDoBanco): numbe
 /** O que as verificações conferem depois do roteiro (com a cliente decifrada). */
 export function bancoDepois(leitura: LeituraDoBanco, empresa: EmpresaId): BancoDepois {
   return {
+    perguntas: new Map(leitura.perguntas.map((l) => [l.id, { estado: l.estado }])),
+    respostas: leitura.respostas.map((l) => ({
+      id: l.id,
+      pergunta: l.pergunta,
+      texto: l.texto,
+      ativa: l.ativa,
+    })),
     bloqueios: leitura.bloqueios.map((l) => ({
       id: l.id,
       profissionalId: l.profissional_id,

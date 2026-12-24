@@ -70,9 +70,12 @@ function mesmoHorario(a: readonly Intervalo[], b: readonly Intervalo[]): boolean
 // 3.4.1 Resumo que cabe
 // ---------------------------------------------------------------------------------------------
 
-/** Cabe no limite de pontos e de bytes com o fecho? Nunca corta: quem não cabe é recusado. */
-export function cabeNoResumo(resumoSemFecho: string): boolean {
-  const completo = `${resumoSemFecho} ${FECHO_DO_RESUMO}`;
+/**
+ * Cabe no limite de pontos e de bytes com o fecho (o do resumo, por padrão; o da resposta com envio,
+ * `FECHO_DA_RESPOSTA`, na PR C etapa 1)? Nunca corta: quem não cabe é recusado.
+ */
+export function cabeNoResumo(resumoSemFecho: string, fecho: string = FECHO_DO_RESUMO): boolean {
+  const completo = `${resumoSemFecho} ${fecho}`;
   return (
     [...completo].length <= RESUMO_ACAO_MAX &&
     Buffer.byteLength(completo, "utf8") <= RESUMO_ACAO_MAX_BYTES
@@ -407,9 +410,20 @@ export function textoGanhaValor(atual: string | null, resultado: string | null):
   return false;
 }
 
-/** O texto começa com o fecho do resumo ("responda sim")? (D54) */
+/**
+ * O texto traz o fecho do resumo ("responda sim")? (D54.) "Só desta vez" não entra aqui: num texto de
+ * informações do negócio ele é legítimo ("Remarcação sem taxa só desta vez no ano").
+ */
 export function textoTemFecho(texto: string): boolean {
   return contemTermo(normalizarTexto(texto), "responda sim");
+}
+
+/**
+ * O texto de uma resposta a cliente traz um fecho: o do resumo ou o "só desta vez" da resposta guardada
+ * (PR C, correção 1). Só a conferência da resposta usa esta função.
+ */
+export function textoTemFechoDaResposta(texto: string): boolean {
+  return textoTemFecho(texto) || contemTermo(normalizarTexto(texto), "so desta vez");
 }
 
 // ---------------------------------------------------------------------------------------------

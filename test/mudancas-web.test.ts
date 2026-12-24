@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { criarEntrevistaConfig } from "../src/db/entrevista.ts";
 import type { EmpresaId } from "../src/dominio/empresa-id.ts";
+import type { ItemMudanca } from "../src/dominio/mudancas.ts";
 import { aguardarTarefasPosteriores } from "../src/web/contexto.ts";
 import { paginaErro } from "../src/web/layout.ts";
 import { formatarDiaHora } from "../src/web/rotas/agenda.ts";
@@ -15,6 +16,7 @@ import {
   TEXTO_MINIMO_INCOMPLETO,
   TEXTO_NOME_REPETIDO,
   TEXTO_PRECO_ZERADO,
+  TEXTO_RESPOSTA_NAO_APAGADA,
   TEXTO_TEM_AGENDAMENTO,
   TEXTO_VERSAO_NOVA,
 } from "../src/web/rotas/secretaria-historico.ts";
@@ -1120,5 +1122,137 @@ describe("RE-W: desfazer uma desativação com a lista cheia (etapa 2)", () => {
     expect(p.body).not.toContain(`action="${linkDesfazer(mudanca)}"`);
     expect(await lerResposta(w.db, mundo.empA, resposta)).toMatchObject({ ativa: false });
     expect(await contar(mundo.empA, "mudancas_config")).toBe(1);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// Rodada 2 da etapa 1 (PR C): a nota do desfazer de resposta guardada, e as linhas das respostas
+// ---------------------------------------------------------------------------------------------
+
+const PERGUNTA_HIST = "Tem estacionamento?";
+const TEXTO_HIST = "Temos, ao lado.";
+
+/** Item de criar resposta (antes nulo), como o "sim" de `guardar_resposta` grava. */
+const criarResposta = (id: string): ItemMudanca =>
+  ({
+    alvo: "resposta",
+    id,
+    nome: PERGUNTA_HIST,
+    antes: null,
+    depois: { pergunta: PERGUNTA_HIST, texto: TEXTO_HIST },
+  }) as ItemMudanca;
+
+describe("HR: a nota do desfazer de resposta guardada e as linhas do histórico (PR C, etapa 1)", () => {
+  it("HR-1 desfazer de guardar_resposta: a nota 'Se o cliente recebeu a mensagem, ela não é apagada.' aparece junto do formulário", async () => {
+    const mudanca = await semearMudanca(w.db, {
+      empresa: mundo.empA,
+      conta: mundo.contaDonoA,
+      tipo: "guardar_resposta",
+      itens: [criarResposta(randomUUID())],
+      resumo: "Resposta nova",
+    });
+    const dono = await entrarComo(w, EMAIL_DONO_A);
+    const g = await obter(dono, linkDesfazer(mudanca));
+    expect(g.statusCode).toBe(200);
+    expect(g.body).toContain(`action="${linkDesfazer(mudanca)}"`);
+    expect(g.body).toContain(`<p class="ax-nota">${TEXTO_RESPOSTA_NAO_APAGADA}</p>`);
+    // Texto fixo (PR C, correção 1, C6): com a janela fechada o cliente não recebeu, então a nota diz "se".
+    expect(TEXTO_RESPOSTA_NAO_APAGADA).toBe("Se o cliente recebeu a mensagem, ela não é apagada.");
+    expect(g.body).toContain("Se o cliente recebeu a mensagem, ela não é apagada.");
+    // A página mostra a linha da resposta: desfazer a criação é desativar (volta para desativada).
+    expect(linhasDaTabela(g.body).some((l) => (l[0] ?? "").includes("situação"))).toBe(true);
+  });
+
+  it("HR-2 desativar (mudar_resposta): o formulário sai e a nota não aparece", async () => {
+    const resposta = await semearResposta(w.db, mundo.empA, mundo.contaDonoA, {
+      pergunta: PERGUNTA_HIST,
+      texto: TEXTO_HIST,
+    });
+    const mudanca = await semearMudanca(w.db, {
+      empresa: mundo.empA,
+      conta: mundo.contaDonoA,
+      tipo: "mudar_resposta",
+      itens: [
+        {
+          alvo: "resposta",
+          id: resposta,
+          nome: PERGUNTA_HIST,
+          antes: { ativa: true },
+          depois: { ativa: false },
+        } as ItemMudanca,
+      ],
+      resumo: "Resposta desativada",
+    });
+    const dono = await entrarComo(w, EMAIL_DONO_A);
+    const g = await obter(dono, linkDesfazer(mudanca));
+    expect(g.statusCode).toBe(200);
+    expect(g.body).toContain(`action="${linkDesfazer(mudanca)}"`);
+    expect(g.body).not.toContain(TEXTO_RESPOSTA_NAO_APAGADA);
+    // A tabela da página traz a linha de situação da resposta.
+    expect(linhasDaTabela(g.body).some((l) => (l[0] ?? "").includes("situação"))).toBe(true);
+  });
+
+  it("HR-3 mudança de preço: a nota não aparece, mas o formulário segue", async () => {
+    const mudanca = await mudancaDePreco();
+    const dono = await entrarComo(w, EMAIL_DONO_A);
+    const g = await obter(dono, linkDesfazer(mudanca));
+    expect(g.body).toContain(`action="${linkDesfazer(mudanca)}"`);
+    expect(g.body).not.toContain(TEXTO_RESPOSTA_NAO_APAGADA);
+  });
+
+  it("HR-4 guardar_resposta já desfeita: a confirmação diz que foi desfeita, sem nota e sem formulário", async () => {
+    const mudanca = await semearMudanca(w.db, {
+      empresa: mundo.empA,
+      conta: mundo.contaDonoA,
+      tipo: "guardar_resposta",
+      itens: [criarResposta(randomUUID())],
+      resumo: "Resposta nova",
+    });
+    const dono = await entrarComo(w, EMAIL_DONO_A);
+    const p = await postarLogado(dono, linkDesfazer(mudanca), {});
+    expect(p.statusCode).toBe(303);
+    const g = await obter(dono, linkDesfazer(mudanca));
+    expect(g.body).toContain("Esta mudança já foi desfeita em");
+    expect(g.body).not.toContain(TEXTO_RESPOSTA_NAO_APAGADA);
+    expect(g.body).not.toContain(`action="${linkDesfazer(mudanca)}"`);
+  });
+
+  it("HR-5 a lista mostra as linhas dos três tipos, e a nota do desfazer não aparece na lista", async () => {
+    await semearMudanca(w.db, {
+      empresa: mundo.empA,
+      conta: mundo.contaDonoA,
+      tipo: "guardar_resposta",
+      itens: [criarResposta(randomUUID())],
+      resumo: "Resposta nova",
+    });
+    const resposta = await semearResposta(w.db, mundo.empA, mundo.contaDonoA, {
+      pergunta: "Aceita Pix?",
+      texto: "Aceitamos Pix.",
+    });
+    await semearMudanca(w.db, {
+      empresa: mundo.empA,
+      conta: mundo.contaDonoA,
+      tipo: "mudar_resposta",
+      itens: [
+        {
+          alvo: "resposta",
+          id: resposta,
+          nome: "Aceita Pix?",
+          antes: { ativa: true },
+          depois: { ativa: false },
+        } as ItemMudanca,
+      ],
+      resumo: "Resposta desativada",
+    });
+    await mudancaDePreco();
+    const dono = await entrarComo(w, EMAIL_DONO_A);
+    const lista = await obter(dono, URL_HISTORICO);
+    expect(lista.statusCode).toBe(200);
+    expect(lista.body).toContain(
+      `Resposta nova: ${PERGUNTA_HIST}: de não existia para ${TEXTO_HIST}`,
+    );
+    expect(lista.body).toContain("situação: de ativa para desativada");
+    expect(lista.body).toContain("Corte: preço: de R$ 50,00 para R$ 55,00");
+    expect(lista.body).not.toContain(TEXTO_RESPOSTA_NAO_APAGADA);
   });
 });

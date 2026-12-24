@@ -617,3 +617,25 @@ describe("GR-13 correção 7: lista logo depois da frase do 'grátis' barra (ach
     expect(passaNasDuas(texto)).toEqual([true, true]);
   });
 });
+
+// PR C, correção 4 (24/12/2026): "agora" entra no vocabulário da frase do "grátis". A frase natural do dono
+// ("agora temos estacionamento ao lado, gratuito para clientes") barrava só por causa dele. Os casos barrados
+// continuam barrados: "agora" não faz de um serviço de graça uma comodidade.
+describe("GR-14 correção 4: 'agora' na frase do 'grátis' (nas duas configurações)", () => {
+  it.each([
+    "Agora temos estacionamento ao lado, gratuito para clientes.",
+    "Temos estacionamento ao lado agora, gratuito.",
+    "O estacionamento agora é grátis.",
+  ])("%j passa nas duas configurações", (texto) => {
+    expect(passaNasDuas(texto)).toEqual([true, true]);
+  });
+
+  it.each([
+    "Agora a avaliação é gratuita.",
+    "Agora temos estacionamento e corte grátis.",
+    "Agora é grátis.",
+    "Agora temos estacionamento, e a barba é grátis.",
+  ])("%j barra nas duas configurações", (texto) => {
+    expect(passaNasDuas(texto)).toEqual([false, false]);
+  });
+});

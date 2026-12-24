@@ -2,6 +2,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { conferirResposta } from "../src/modo-dono/conferir-resposta.ts";
+import { textoTemFecho, textoTemFechoDaResposta } from "../src/modo-dono/mudancas-conversa.ts";
 
 /**
  * Conferência de uma resposta guardada (PR A, etapa 3a). Teste puro: não usa banco.
@@ -657,5 +658,31 @@ describe("RC-17 correção 7: lista depois da frase do 'grátis' não é guardad
     "Temos estacionamento, e de graça: \n- avaliação",
   ])("recusa guardar '%s' (correção 7)", (texto) => {
     expect(conferir(texto).ok).toBe(false);
+  });
+});
+
+// PR C, correção 1 (C4): o "só desta vez" recusa a resposta de cliente, e só ela. A informação do
+// negócio (`textoTemFecho`, em ferramentas-config) não é recusada por essa frase.
+describe("RC-C4 correção 1: 'só desta vez' numa resposta de cliente é fecho; em informação do negócio, não", () => {
+  it("a resposta com 'só desta vez' é recusada como texto_recusado", () => {
+    const r = conferir("Temos sim. Só desta vez.");
+    expect(r).toMatchObject({ ok: false, campo: "texto", motivo: "texto_recusado" });
+  });
+
+  it("a resposta com o fecho 'responda sim' também é recusada (o fecho do resumo)", () => {
+    const r = conferir("Temos estacionamento. Responda sim para confirmar.");
+    expect(r).toMatchObject({ ok: false, motivo: "texto_recusado" });
+  });
+
+  it("a mesma frase, num texto de informação, não é barrada por causa dela (textoTemFecho só olha 'responda sim')", () => {
+    expect(textoTemFecho("Remarcação sem taxa só desta vez no ano")).toBe(false);
+    expect(textoTemFechoDaResposta("Remarcação sem taxa só desta vez no ano")).toBe(true);
+  });
+});
+
+// PR C, correção 4 (24/12/2026): a frase natural do dono com "agora" é aceita como resposta guardada.
+describe("RC-C4b correção 4: 'agora' na frase do 'grátis' é aceito na resposta guardada", () => {
+  it("aceita guardar 'Agora temos estacionamento ao lado, gratuito para clientes.' para 'Tem estacionamento?'", () => {
+    expect(conferir("Agora temos estacionamento ao lado, gratuito para clientes.").ok).toBe(true);
   });
 });

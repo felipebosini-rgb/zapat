@@ -223,6 +223,8 @@ describe("ES1 o dono simulado (proximaDoDono, sem banco)", () => {
 /** Um banco vazio e completo (todas as listas e mapas), para montar cada caso. */
 function bancoVazio(): BancoDepois {
   return {
+    perguntas: new Map(),
+    respostas: [],
     bloqueios: [],
     agendamentos: [],
     orcamentos: new Map(),
@@ -757,6 +759,8 @@ function servicoNoCorte(): BancoDepois {
 /** Uma leitura vazia do banco (todas as listas), para as contagens de `diferencas`. */
 function leituraVazia(): LeituraDoBanco {
   return {
+    perguntas: [],
+    respostas: [],
     bloqueios: [],
     agendamentos: [],
     orcamentos: [],

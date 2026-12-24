@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import {
+  AVISO_AFIRMA_QUE_GRAVOU,
   AVISO_FILA_DESCARTADA,
   PROXIMO_PASSO_NA_FILA,
   TEXTO_FILA_DESCARTADA,
@@ -302,5 +303,74 @@ describe("4.4 pelo laço: pode mudar grava o preço e não confirma o bloqueio (
     expect(r.situacao).toBe("respondida");
     expect(await contar(a, w.c.empresa, "bloqueios")).toBe(0);
     expect(await contar(a, w.c.empresa, "acoes_dono", "estado = $1", ["descartada"])).toBe(1);
+  });
+});
+
+/**
+ * PR C, correção 1 (C1): o modelo não pode dizer que respondeu ao cliente nem que guardou a resposta.
+ * "Ainda não" e "não guardei" passam (a negação colada); "já está guardada" passa (limite aceito: é
+ * verdade sobre resposta antiga, e a própria orientação de `nada_muda` manda dizer "já está desativada").
+ */
+describe("correção 1 (C1): a guarda barra o 'respondi' e o 'guardei' de resposta a cliente", () => {
+  it.each([
+    "Pronto, respondi o cliente.",
+    "Guardei a resposta.",
+    "Enviei a resposta ao cliente.",
+    "Mandei a resposta.",
+    "A resposta já ficou guardada.",
+    "A resposta já ficou respondida.",
+    "A pergunta já ficou respondido.",
+    "A pergunta já foi enviada.",
+    "A resposta já ficou enviada.",
+    "A resposta já ficou trocada.",
+    "A resposta já ficou desativada.",
+    "O cliente recebeu a resposta.",
+    "O cliente já recebeu.",
+    "Resposta enviada.",
+    "Pronto, resposta guardada.",
+    "Pronto, respondido.",
+    "Pronto, guardado.",
+    "Pronto, guardada.",
+  ])("barrada: %s", (frase) => {
+    expect(termoQueAfirmaGravou(frase), frase).not.toBeNull();
+  });
+
+  it.each([
+    "Ainda não respondi o cliente.",
+    "Não guardei a resposta.",
+    "Não respondi o cliente, ainda.",
+    "Essa resposta já está desativada.",
+    "Essa resposta já está guardada.",
+    "A resposta já está respondida.",
+  ])("passa: %s", (frase) => {
+    expect(termoQueAfirmaGravou(frase), frase).toBeNull();
+  });
+});
+
+// PR C, correção 2: "enviei" ao cliente (e a resposta "foi enviada") é afirmação de gravação; a
+// negação com "nem" e o "não enviei sua resposta" passam. O aviso ao modelo também diz isso.
+describe("correção 2 (PR C): a guarda barra o envio ao cliente e aceita a negação com 'nem'", () => {
+  it.each([
+    "Pronto, enviei ao cliente.",
+    "Pronto, enviado.",
+    "Pronto, enviada.",
+    "A resposta foi enviada ao cliente.",
+    "Enviei sua resposta ao cliente.",
+  ])("barrada: %s", (frase) => {
+    expect(termoQueAfirmaGravou(frase), frase).not.toBeNull();
+  });
+
+  it.each([
+    "Essa resposta já está guardada. Quer que eu desative?",
+    "Não enviei a resposta nem guardei nada.",
+    "Não enviei sua resposta ainda.",
+  ])("passa: %s", (frase) => {
+    expect(termoQueAfirmaGravou(frase), frase).toBeNull();
+  });
+
+  it("o aviso ao modelo cita respondeu ao cliente, enviou ou guardou uma resposta", () => {
+    expect(AVISO_AFIRMA_QUE_GRAVOU).toContain(
+      "respondeu ao cliente, enviou ou guardou uma resposta",
+    );
   });
 });
