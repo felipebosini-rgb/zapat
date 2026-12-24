@@ -478,6 +478,21 @@ const MENSAGEM_EXIGE_PAGAMENTO =
 const MENSAGEM_PAGO_FALE_COM_A_EMPRESA =
   "Este atendimento já foi pago: não cancele. Use chamar_dono para o responsável combinar o cancelamento com o cliente.";
 
+const MENSAGEM_PAGAMENTO_INDISPONIVEL =
+  "O pagamento online não está disponível agora: use chamar_dono.";
+
+const MENSAGEM_LIMITE_RESERVAS =
+  "O cliente já tem 2 reservas aguardando pagamento: ele precisa pagar ou desistir de uma antes.";
+
+const MENSAGEM_PAGAMENTO_MUDOU =
+  "A forma de pagamento deste serviço mudou: refaça a proposta e peça um novo sim.";
+
+const MENSAGEM_ORCAMENTO_USADO =
+  "Este orçamento já foi usado em outro atendimento: refaça a proposta.";
+
+const MENSAGEM_AGUARDANDO_PAGAMENTO =
+  "Esta reserva ainda aguarda pagamento e não pode ser remarcada: desista dela e faça outra.";
+
 function lerInicio(texto: string): Date | null {
   const d = new Date(texto);
   return ehMinutoInteiro(d) ? d : null;
@@ -656,6 +671,10 @@ async function executar(
       }
       const r = await agenda.confirmarProposta(ctx, vez, propostaId);
       if (r.ok) {
+        // Com cobrança, a resposta da C1 nunca diz "confirmado": a C2 é que diz o texto do pagamento.
+        if (r.pagamento !== undefined) {
+          throw new Error("reserva_sem_conversa");
+        }
         amb.turno.resumoDaProposta = null;
         return ok({ ok: true, tipo: r.tipo, resumo: r.resumo, repetido: r.repetido });
       }
@@ -690,6 +709,14 @@ async function executar(
           return recusa("exige_pagamento", MENSAGEM_EXIGE_PAGAMENTO);
         case "pago_fale_com_a_empresa":
           return recusa("pago_fale_com_a_empresa", MENSAGEM_PAGO_FALE_COM_A_EMPRESA);
+        case "pagamento_indisponivel":
+          return recusa("pagamento_indisponivel", MENSAGEM_PAGAMENTO_INDISPONIVEL);
+        case "limite_reservas":
+          return recusa("limite_reservas", MENSAGEM_LIMITE_RESERVAS);
+        case "pagamento_mudou":
+          return recusa("pagamento_mudou", MENSAGEM_PAGAMENTO_MUDOU);
+        case "orcamento_usado":
+          return recusa("orcamento_usado", MENSAGEM_ORCAMENTO_USADO);
       }
       return recusa("erro_interno");
     }
@@ -1154,11 +1181,21 @@ async function exigeAceiteNaConfirmacao(
 
 async function recusaDaProposta(
   amb: AmbienteFerramentas,
-  motivo: "indisponivel" | "limite_agendamentos" | "dado_invalido" | "exige_pagamento",
+  motivo:
+    | "indisponivel"
+    | "limite_agendamentos"
+    | "dado_invalido"
+    | "exige_pagamento"
+    | "pagamento_indisponivel"
+    | "limite_reservas",
 ): Promise<ResultadoFerramenta> {
   switch (motivo) {
     case "exige_pagamento":
       return recusa("exige_pagamento", MENSAGEM_EXIGE_PAGAMENTO);
+    case "pagamento_indisponivel":
+      return recusa("pagamento_indisponivel", MENSAGEM_PAGAMENTO_INDISPONIVEL);
+    case "limite_reservas":
+      return recusa("limite_reservas", MENSAGEM_LIMITE_RESERVAS);
     case "indisponivel":
       return recusa(
         "horario_indisponivel",
@@ -1188,7 +1225,8 @@ async function respostaDeProposta(
           | "dado_invalido"
           | "nao_encontrado"
           | "fora_do_prazo"
-          | "pago_fale_com_a_empresa";
+          | "pago_fale_com_a_empresa"
+          | "aguardando_pagamento";
       },
 ): Promise<ResultadoFerramenta> {
   if (r.ok) {
@@ -1212,6 +1250,8 @@ async function respostaDeProposta(
       return recusa("fora_do_prazo", "Já passou do prazo para alterar: chame o responsável.");
     case "pago_fale_com_a_empresa":
       return recusa("pago_fale_com_a_empresa", MENSAGEM_PAGO_FALE_COM_A_EMPRESA);
+    case "aguardando_pagamento":
+      return recusa("aguardando_pagamento", MENSAGEM_AGUARDANDO_PAGAMENTO);
     case "dado_invalido":
       return recusa("dado_invalido");
   }

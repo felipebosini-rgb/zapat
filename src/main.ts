@@ -56,6 +56,9 @@ const logPagamento: LogPagamento = {
   warn: (campos, msg) => logDoServidor?.warn(campos, msg),
   error: (campos, msg) => logDoServidor?.error(campos, msg),
 };
+// O falso fica numa constante: só o usa a configuração `falso`, e a página de pagamento usa o controle
+// dele para o "Simular pagamento" (`criarPagamentoOnline` só expõe a simulação com `modo === "falso"`).
+const mercadoPagoFalso = criarMercadoPagoFalso();
 const pagamento: PagamentoOnline | null =
   configMercadoPago === null
     ? null
@@ -67,7 +70,7 @@ const pagamento: PagamentoOnline | null =
         executor: executorPadrao,
         provedor:
           configMercadoPago.modo === "falso"
-            ? criarMercadoPagoFalso()
+            ? mercadoPagoFalso
             : criarMercadoPago({
                 clientId: configMercadoPago.clientId,
                 clientSecret: configMercadoPago.clientSecret,
@@ -75,6 +78,7 @@ const pagamento: PagamentoOnline | null =
               }),
         relogio: () => new Date(),
         log: logPagamento,
+        simulador: mercadoPagoFalso.controle,
       });
 const app = await criarServidor({
   config,

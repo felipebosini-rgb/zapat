@@ -16,6 +16,7 @@ import { type AcessoMp, codigoDeErro, criarAcessoMp, type LogPagamento } from ".
 import { type AbrirPagamento, type CriarCheckout, criarAbrirPagamento } from "./checkout.ts";
 import { criarConferencia } from "./conferencia.ts";
 import { criarDevolucao } from "./devolucao.ts";
+import type { ControleMpFalso } from "./falso.ts";
 import { criarLacoPagamentos, type LacoPagamentos } from "./laco.ts";
 import { type CredencialMp, ErroMercadoPago, type ProvedorPagamento } from "./provedor.ts";
 
@@ -40,6 +41,16 @@ export interface PagamentoOnline {
   }): boolean;
   /** Acha a cobrança, grava o aviso e acorda o laço. `false` = referência desconhecida. */
   receberAviso(referencia: string, mpPagamento: string): Promise<boolean>;
+  /** O "já paguei" da página: adianta a conferência e acorda o laço se adiantou. */
+  adiantarConferencia(empresaId: EmpresaId, cobrancaId: string): Promise<boolean>;
+  /** Endereço público da página de pagamento de uma reserva (também é a volta do checkout). */
+  enderecoDaPagina(referencia: string): string;
+  /**
+   * Só com o falso (`MERCADO_PAGO_MODO=falso`) e o simulador dado: "paga" a referência no falso e
+   * manda o aviso pelo caminho normal (`receberAviso`). `false` = não há checkout dessa referência no
+   * falso (ou o aviso não foi gravado). Ausente = sem simulação neste ambiente.
+   */
+  readonly simularPagamento?: (referencia: string) => Promise<boolean>;
   situacao(empresaId: EmpresaId): Promise<SituacaoConexao | null>;
   /** Devolve a URL de autorização do MP (PKCE S256). */
   iniciarLigacao(
@@ -67,13 +78,15 @@ export interface OpcoesPagamentoOnline {
   readonly provedor: ProvedorPagamento;
   readonly relogio: () => Date;
   readonly log: LogPagamento;
+  /** O controle do falso, para o simulador da página de pagamento. Só existe no falso. */
+  readonly simulador?: Pick<ControleMpFalso, "pagar"> | undefined;
 }
 
 /** Volta do OAuth: a mesma URL no início da ligação e na troca do código. */
 const CAMINHO_VOLTA_OAUTH = "/painel/pagamento/volta";
 
 export function criarPagamentoOnline(o: OpcoesPagamentoOnline): PagamentoOnline {
-  const { config, urlBase, comEmpresa, cofre, executor, provedor, relogio, log } = o;
+  const { config, urlBase, comEmpresa, cofre, executor, provedor, relogio, log, simulador } = o;
 
   const conexoes: MpConexoes = criarMpConexoes({ comEmpresa, cofre });
   const pagamentos = criarPagamentos({ comEmpresa });
@@ -93,6 +106,7 @@ export function criarPagamentoOnline(o: OpcoesPagamentoOnline): PagamentoOnline 
     log,
   });
   const voltaOAuth = `${urlBase}${CAMINHO_VOLTA_OAUTH}`;
+  const enderecoDaPagina = (referencia: string): string => `${urlBase}/pagamento/${referencia}`;
 
   /**
    * O criador do checkout de uma empresa. A conta tem de ser a da cobrança (mpUsuario): se a chave
@@ -120,7 +134,7 @@ export function criarPagamentoOnline(o: OpcoesPagamentoOnline): PagamentoOnline 
               reservaAte: dados.reservaAte,
               chaveIdempotencia: dados.chaveIdempotencia,
               avisoUrl: `${urlBase}/avisos/mercado-pago/${dados.referencia}?source_news=webhooks`,
-              voltaUrl: `${urlBase}/pagamento/${dados.referencia}`,
+              voltaUrl: enderecoDaPagina(dados.referencia),
             },
             sinal,
           ),
@@ -129,7 +143,39 @@ export function criarPagamentoOnline(o: OpcoesPagamentoOnline): PagamentoOnline 
     };
   }
 
+  async function receberAviso(referencia: string, mpPagamento: string): Promise<boolean> {
+    const cobranca = await fila.empresaDaCobranca(referencia);
+    if (cobranca === null) {
+      return false;
+    }
+    const gravou = await conferencias.receberAviso(
+      cobranca.empresaId,
+      cobranca.cobrancaId,
+      mpPagamento,
+    );
+    if (gravou) {
+      laco.acordar();
+    }
+    return gravou;
+  }
+
+  // O simulador só existe no falso: em modo real, a página não tem o botão e a rota não é registrada.
+  const simularPagamento =
+    config.modo === "falso" && simulador !== undefined
+      ? async (referencia: string): Promise<boolean> => {
+          let mpPagamento: string;
+          try {
+            mpPagamento = simulador.pagar(referencia);
+          } catch {
+            // Sem checkout dessa referência na memória do falso (ou sem conta): nada a pagar.
+            return false;
+          }
+          return receberAviso(referencia, mpPagamento);
+        }
+      : undefined;
+
   return {
+    ...(simularPagamento === undefined ? {} : { simularPagamento }),
     marcarPeloLink: criarLinkMarcacao({
       comEmpresa,
       cofre,
@@ -156,21 +202,17 @@ export function criarPagamentoOnline(o: OpcoesPagamentoOnline): PagamentoOnline 
       });
     },
 
-    async receberAviso(referencia, mpPagamento) {
-      const cobranca = await fila.empresaDaCobranca(referencia);
-      if (cobranca === null) {
-        return false;
-      }
-      const gravou = await conferencias.receberAviso(
-        cobranca.empresaId,
-        cobranca.cobrancaId,
-        mpPagamento,
-      );
-      if (gravou) {
+    receberAviso,
+
+    async adiantarConferencia(empresaId, cobrancaId) {
+      const adiantou = await conferencias.adiantar(empresaId, cobrancaId);
+      if (adiantou) {
         laco.acordar();
       }
-      return gravou;
+      return adiantou;
     },
+
+    enderecoDaPagina,
 
     async situacao(empresaId) {
       const situacao = await conexoes.situacao(empresaId);

@@ -1,5 +1,12 @@
 import type { EmpresaId } from "../dominio/empresa-id.ts";
-import { type AmbienteMp, RESERVA_MIN } from "../dominio/pagamento.ts";
+import {
+  type AmbienteMp,
+  type EstadoDevolucao,
+  type FatosDaReserva,
+  type MotivoDevolucao,
+  RESERVA_MIN,
+  resumirDevolucao,
+} from "../dominio/pagamento.ts";
 import { gerarCodigoLink } from "../seguranca/token.ts";
 import type { Transacao } from "./com-empresa.ts";
 
@@ -114,4 +121,222 @@ export async function criarCobrancaNaTransacao(tx: Transacao, nova: NovaCobranca
     throw new Error("sem_id");
   }
   return id;
+}
+
+/**
+ * Quantas reservas de serviço pago o cliente tem aguardando pagamento (`proposto`, de qualquer origem).
+ * Sob a trava do cliente (7301): o link e a secretária contam ao mesmo tempo, sem uma passar a outra.
+ */
+export async function propostosDoClienteNaTransacao(
+  tx: Transacao,
+  empresaId: EmpresaId,
+  clienteId: string,
+): Promise<number> {
+  const { rows } = await tx.query<{ n: number }>(
+    `SELECT count(*)::int AS n
+       FROM public.agendamentos
+      WHERE empresa_id = $1 AND cliente_id = $2 AND status = 'proposto'`,
+    [empresaId, clienteId],
+  );
+  return rows[0]?.n ?? 0;
+}
+
+/**
+ * Há conta do MP ligada do ambiente? Leitura sem trava: serve para decidir o motivo da recusa
+ * antes do profissional. A gravação confere de novo com `conexaoLigadaNaTransacao` (FOR SHARE).
+ */
+export async function conexaoLigadaSemTrava(
+  tx: Transacao,
+  empresaId: EmpresaId,
+  ambiente: AmbienteMp,
+): Promise<boolean> {
+  const { rowCount } = await tx.query(
+    `SELECT 1 FROM public.mp_conexoes
+      WHERE empresa_id = $1 AND estado = 'ligada' AND ambiente = $2`,
+    [empresaId, ambiente],
+  );
+  return (rowCount ?? 0) > 0;
+}
+
+/**
+ * A reserva nasceu de proposta confirmada numa conversa de TESTE e a conta é de PRODUÇÃO: nunca
+ * pode cobrar de verdade. Aliases fixos: `a` = agendamento original da cobrança, `m` = conta do MP
+ * da cobrança. Usado aqui e em `dadosDoCheckout` (pagamentos.ts), que é a porta de toda abertura.
+ */
+export const NASCEU_EM_TESTE_COM_CONTA_REAL = `(m.ambiente = 'producao' AND EXISTS (
+  SELECT 1
+    FROM public.propostas_agendamento pr
+    JOIN public.conversas cv ON cv.empresa_id = pr.empresa_id AND cv.id = pr.conversa_id
+   WHERE pr.empresa_id = a.empresa_id AND pr.agendamento_id = a.id
+     AND pr.estado = 'confirmada' AND cv.teste))`;
+
+/** O que a leitura de reservas devolve (sem nada do que a secretária não pode mostrar). */
+export interface ReservaLida {
+  readonly fatos: FatosDaReserva;
+  readonly cobrancaId: string;
+  readonly referencia: string;
+  /** Agendamento original da cadeia (o que a cobrança cobre). */
+  readonly agendamentoId: string;
+  readonly valorCentavos: number;
+  /** Endereço do pagamento: NUNCA sai da conversa; só a situação decide o que se diz. */
+  readonly checkoutUrl: string | null;
+  /** Há pagamento em análise (in_process ou authorized) sem destino decidido. */
+  readonly emAnalise: boolean;
+  readonly reservaAte: Date;
+  /** Quando a cobrança foi criada (a janela de 24 h da secretária usa esta data). */
+  readonly criadoEm: Date;
+  /** "HH:MM" do fim da reserva, no fuso da empresa. */
+  readonly reservaRotulo: string;
+  readonly servicoNome: string;
+  /** Início do atual da cadeia. */
+  readonly inicio: Date;
+  /** Dia local "AAAA-MM-DD" e hora "HH:MM" do atual da cadeia. */
+  readonly dia: string;
+  readonly hora: string;
+  readonly devolucao: { readonly motivo: MotivoDevolucao; readonly estado: EstadoDevolucao } | null;
+}
+
+/** Filtro da leitura: exatamente um dos três. */
+export type FiltroReservas =
+  | { readonly cobrancaId: string }
+  | { readonly agendamentoId: string }
+  | { readonly clienteId: string };
+
+/** Quantas reservas uma leitura devolve no máximo (as mais novas primeiro). */
+const MAX_RESERVAS_LIDAS = 50;
+
+interface LinhaReserva {
+  cobranca_id: string;
+  referencia: string;
+  valor_centavos: number;
+  cobranca_estado: FatosDaReserva["estadoCobranca"];
+  checkout_url: string | null;
+  reserva_ate: Date;
+  criado_em: Date;
+  reserva_rotulo: string;
+  agendamento_id: string;
+  status_original: FatosDaReserva["statusOriginal"];
+  status_atual: FatosDaReserva["statusOriginal"];
+  inicio: Date;
+  dia: string;
+  hora: string;
+  servico_nome: string;
+  pago: boolean;
+  em_analise: boolean;
+  prazo_passou: boolean;
+  teste_sem_cobranca: boolean;
+}
+
+/**
+ * As reservas (cobranças) que casam com o filtro, sem trava, na mesma consulta. Com `clienteId`, só
+ * as `proposto` e as cobranças criadas nas últimas 24 h. O "atual" é o último da cadeia de
+ * remarcações (a cadeia anda para a frente, por `remarcado_de_id`). A devolução escolhida é a de
+ * `resumirDevolucao`, e, no estado escolhido, a mais recente.
+ */
+export async function lerReservasNaTransacao(
+  tx: Transacao,
+  empresaId: EmpresaId,
+  filtro: FiltroReservas,
+): Promise<ReservaLida[]> {
+  const cobrancaId = "cobrancaId" in filtro ? filtro.cobrancaId : null;
+  const agendamentoId = "agendamentoId" in filtro ? filtro.agendamentoId : null;
+  const clienteId = "clienteId" in filtro ? filtro.clienteId : null;
+  const { rows } = await tx.query<LinhaReserva>(
+    `SELECT co.id AS cobranca_id, co.referencia, co.valor_centavos,
+            co.estado AS cobranca_estado, co.checkout_url,
+            co.reserva_ate, co.criado_em,
+            to_char(co.reserva_ate AT TIME ZONE e.fuso_horario, 'HH24:MI') AS reserva_rotulo,
+            a.id AS agendamento_id, a.status AS status_original, at.status AS status_atual,
+            lower(at.periodo) AS inicio,
+            to_char(lower(at.periodo) AT TIME ZONE e.fuso_horario, 'YYYY-MM-DD') AS dia,
+            to_char(lower(at.periodo) AT TIME ZONE e.fuso_horario, 'HH24:MI') AS hora,
+            s.nome AS servico_nome,
+            EXISTS (
+              SELECT 1 FROM public.pagamentos p
+               WHERE p.empresa_id = co.empresa_id AND p.cobranca_id = co.id
+                 AND p.destino = 'confirmou'
+            ) AS pago,
+            EXISTS (
+              SELECT 1 FROM public.pagamentos p
+               WHERE p.empresa_id = co.empresa_id AND p.cobranca_id = co.id
+                 AND p.situacao IN ('in_process', 'authorized') AND p.destino = 'nenhum'
+            ) AS em_analise,
+            co.reserva_ate <= clock_timestamp() AS prazo_passou,
+            ${NASCEU_EM_TESTE_COM_CONTA_REAL} AS teste_sem_cobranca
+       FROM public.cobrancas co
+       JOIN public.agendamentos a ON a.empresa_id = co.empresa_id AND a.id = co.agendamento_id
+       JOIN public.mp_conexoes m ON m.empresa_id = co.empresa_id AND m.id = co.conexao_id
+       JOIN public.empresas e ON e.id = co.empresa_id
+       JOIN LATERAL (
+         WITH RECURSIVE cadeia AS (
+           SELECT x.id, x.status, x.periodo, x.servico_id, 0 AS nivel
+             FROM public.agendamentos x
+            WHERE x.empresa_id = co.empresa_id AND x.id = a.id
+           UNION ALL
+           SELECT f.id, f.status, f.periodo, f.servico_id, c.nivel + 1
+             FROM cadeia c
+             JOIN public.agendamentos f
+               ON f.empresa_id = co.empresa_id AND f.remarcado_de_id = c.id
+         )
+         SELECT id, status, periodo, servico_id FROM cadeia ORDER BY nivel DESC LIMIT 1
+       ) at ON true
+       JOIN public.servicos s ON s.empresa_id = co.empresa_id AND s.id = at.servico_id
+      WHERE co.empresa_id = $1
+        AND ($2::uuid IS NULL OR co.id = $2::uuid)
+        AND ($3::uuid IS NULL OR a.id = $3::uuid)
+        AND ($4::uuid IS NULL OR (
+              a.cliente_id = $4::uuid
+              AND (a.status = 'proposto'
+                   OR co.criado_em > clock_timestamp() - make_interval(hours => 24))))
+      ORDER BY co.criado_em DESC, co.id DESC
+      LIMIT ${MAX_RESERVAS_LIDAS}`,
+    [empresaId, cobrancaId, agendamentoId, clienteId],
+  );
+  if (rows.length === 0) {
+    return [];
+  }
+  const { rows: devolucoes } = await tx.query<{
+    cobranca_id: string;
+    estado: EstadoDevolucao;
+    motivo: MotivoDevolucao;
+  }>(
+    `SELECT p.cobranca_id, d.estado, d.motivo
+       FROM public.devolucoes d
+       JOIN public.pagamentos p ON p.empresa_id = d.empresa_id AND p.id = d.pagamento_id
+      WHERE p.empresa_id = $1 AND p.cobranca_id = ANY($2::uuid[])
+      ORDER BY d.criado_em DESC, d.id DESC`,
+    [empresaId, rows.map((l) => l.cobranca_id)],
+  );
+  return rows.map((l): ReservaLida => {
+    const dasCobranca = devolucoes.filter((d) => d.cobranca_id === l.cobranca_id);
+    const estado = resumirDevolucao(dasCobranca.map((d) => d.estado));
+    const escolhida = estado === null ? undefined : dasCobranca.find((d) => d.estado === estado);
+    const devolucao =
+      estado === null || escolhida === undefined ? null : { motivo: escolhida.motivo, estado };
+    return {
+      fatos: {
+        statusOriginal: l.status_original,
+        statusAtual: l.status_atual,
+        estadoCobranca: l.cobranca_estado,
+        pago: l.pago,
+        prazoPassou: l.prazo_passou,
+        devolucao,
+        testeSemCobranca: l.teste_sem_cobranca,
+      },
+      cobrancaId: l.cobranca_id,
+      referencia: l.referencia,
+      agendamentoId: l.agendamento_id,
+      valorCentavos: l.valor_centavos,
+      checkoutUrl: l.checkout_url,
+      emAnalise: l.em_analise,
+      reservaAte: l.reserva_ate,
+      criadoEm: l.criado_em,
+      reservaRotulo: l.reserva_rotulo,
+      servicoNome: l.servico_nome,
+      inicio: l.inicio,
+      dia: l.dia,
+      hora: l.hora,
+      devolucao,
+    };
+  });
 }

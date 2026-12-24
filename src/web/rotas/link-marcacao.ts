@@ -46,6 +46,7 @@ import {
   semanaDeDias,
   textoDaQuery,
 } from "../link-pagina.ts";
+import { TEXTO_DA_DEVOLUCAO } from "../textos-devolucao.ts";
 
 /**
  * Marcar, ver, cancelar e remarcar PELO LINK PÚBLICO (fatia 1.3d, PR B). Sem login e sem cookie.
@@ -311,36 +312,6 @@ export function registrarLinkMarcacao(
   // -------------------------------------------------------------------------------------------
   // Marcar
   // -------------------------------------------------------------------------------------------
-
-  /** Os textos da devolução por motivo e situação: o que o cliente lê sobre o dinheiro que pagou. */
-  const TEXTO_DA_DEVOLUCAO: Readonly<
-    Record<MotivoDevolucao, Readonly<Record<"pendente" | "feita" | "falhou", string>>>
-  > = {
-    horario_ocupado: {
-      pendente:
-        "Recebemos seu pagamento, mas o horário não pôde ser mantido. O valor será devolvido.",
-      feita: "O valor pago foi devolvido.",
-      falhou: "Não conseguimos devolver o valor ainda. Fale com o estabelecimento.",
-    },
-    reserva_cancelada: {
-      pendente:
-        "Recebemos seu pagamento, mas o horário não pôde ser mantido. O valor será devolvido.",
-      feita: "O valor pago foi devolvido.",
-      falhou: "Não conseguimos devolver o valor ainda. Fale com o estabelecimento.",
-    },
-    pagamento_repetido: {
-      pendente: "Recebemos um pagamento a mais. Ele será devolvido.",
-      feita: "O pagamento feito a mais foi devolvido.",
-      falhou:
-        "Não conseguimos devolver o pagamento feito a mais ainda. Fale com o estabelecimento.",
-    },
-    valor_diferente: {
-      pendente: "O valor pago é diferente do valor cobrado e será devolvido.",
-      feita: "O pagamento de valor diferente foi devolvido.",
-      falhou:
-        "Não conseguimos devolver o pagamento de valor diferente ainda. Fale com o estabelecimento.",
-    },
-  };
 
   /** O aviso da devolução na gestão: `pendente` e `falhou` em alerta, `feita` em confirmação. */
   function avisoDaDevolucao(
@@ -671,11 +642,17 @@ ${g.pago ? html`<p class="ax-nota">Pagamento confirmado.</p>` : ""}
 <p class="ax-nota">Já pagou? Atualize esta página em instantes.</p>`
                 : html`<p class="ax-nota">Estamos abrindo o pagamento. <a href="${gestao}">Atualize esta página em instantes.</a></p>`;
             const ate = g.reservaAte === null ? "" : g.reservaAte.slice(-5);
+            // Só com o simulador do falso (fora de produção): leva à página de pagamento para testar.
+            const abrirPagina =
+              g.referencia !== null && req.server.painel.pagamento?.simularPagamento !== undefined
+                ? html`<p class="pn-links"><a href="/pagamento/${g.referencia}">Abrir a página de pagamento</a></p>`
+                : "";
             conteudo = html`${avisoDevolucao}${bloco("Horário reservado.")}
 <div class="ax-cartao">
 ${resumoDaGestao(g)}
 <p class="ax-intro">Seu horário está reservado até ${ate}. Ele só fica confirmado depois do pagamento.</p>
 ${pagar}
+${abrirPagina}
 </div>`;
             break;
           }

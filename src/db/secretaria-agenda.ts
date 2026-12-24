@@ -8,6 +8,14 @@ import { ATOR_SECRETARIA } from "../dominio/atores.ts";
 import { formatarReais } from "../dominio/dinheiro.ts";
 import type { EmpresaId } from "../dominio/empresa-id.ts";
 import {
+  type AmbienteMp,
+  type EstadoDevolucao,
+  LIMITE_PROPOSTOS_POR_CLIENTE,
+  type MotivoDevolucao,
+  type SituacaoDaReserva,
+  situacaoDaReserva,
+} from "../dominio/pagamento.ts";
+import {
   type ContextoConversa,
   DIAS_SECRETARIA,
   LIMITE_FUTUROS_SECRETARIA_POR_TELEFONE,
@@ -23,7 +31,15 @@ import {
   ErroEmpresaInexistente,
   prepararCliente,
 } from "./clientes.ts";
-import { cobrancaDoAgendamentoNaTransacao } from "./cobrancas.ts";
+import {
+  cobrancaDoAgendamentoNaTransacao,
+  conexaoLigadaNaTransacao,
+  conexaoLigadaSemTrava,
+  criarCobrancaNaTransacao,
+  lerReservasNaTransacao,
+  propostosDoClienteNaTransacao,
+  type ReservaLida,
+} from "./cobrancas.ts";
 import { type ComEmpresa, comEmpresa as comEmpresaPadrao, type Transacao } from "./com-empresa.ts";
 import {
   gradeDoDia,
@@ -71,6 +87,9 @@ export type { ContextoConversa } from "../dominio/secretaria.ts";
  * vem sempre primeiro (como em `comVez`) e ninguém a pega depois de empresa, cliente, profissional
  * ou agendamento: o painel não toma a trava do cliente nem toca na conversa, e o link e a secretária
  * tomam a trava do cliente sempre antes do profissional: sem ciclo.
+ * A conta do Mercado Pago entra logo depois da trava do cliente e antes do profissional, só quando
+ * o serviço cobra online (`FOR SHARE` em `conexaoLigadaNaTransacao`): a mesma ordem do link. Nenhuma
+ * chamada ao provedor (rede) acontece dentro desta transação.
  */
 
 /** Erro inesperado da agenda da secretária: o código é fixo; a causa (sem texto) fica em `cause`. */
@@ -98,6 +117,18 @@ export interface VezDoTurno {
 
 /** Classe da trava consultiva "cliente": a mesma de `link-marcacao.ts` (7301). */
 const CLASSE_TRAVA_CLIENTE = 7301;
+
+/** Reservas que a conversa mostra ao cliente (no máximo 5, as mais novas primeiro). */
+const MAX_RESERVAS_DO_CLIENTE = 5;
+/** Janela em que uma reserva vencida ou devolvida ainda aparece para o cliente. */
+const JANELA_RESERVA_CLIENTE_MS = 24 * 60 * 60 * 1000;
+const SITUACOES_DO_CLIENTE: readonly SituacaoDaReserva[] = [
+  "abrindo",
+  "teste",
+  "aguardando",
+  "vencida",
+  "devolvida",
+];
 
 // ---------------------------------------------------------------------------------------------
 // Tipos de resultado (fechados: nenhum motivo da agenda)
@@ -139,7 +170,13 @@ export type ResultadoProposta =
   | { readonly ok: true; readonly propostaId: string; readonly resumo: string }
   | {
       readonly ok: false;
-      readonly motivo: "indisponivel" | "limite_agendamentos" | "dado_invalido" | "exige_pagamento";
+      readonly motivo:
+        | "indisponivel"
+        | "limite_agendamentos"
+        | "dado_invalido"
+        | "exige_pagamento"
+        | "pagamento_indisponivel"
+        | "limite_reservas";
     };
 
 export type ResultadoPropostaAlteracao =
@@ -151,8 +188,32 @@ export type ResultadoPropostaAlteracao =
         | "dado_invalido"
         | "nao_encontrado"
         | "fora_do_prazo"
-        | "pago_fale_com_a_empresa";
+        | "pago_fale_com_a_empresa"
+        | "aguardando_pagamento";
     };
+
+/**
+ * O que a secretária diz de uma reserva paga ou aguardando pagamento (sem endereço do checkout, nome
+ * nem telefone). `pagamento` só vem quando o agendamento tem cobrança.
+ */
+export interface PagamentoDaReserva {
+  readonly situacao: SituacaoDaReserva;
+  readonly cobrancaId: string;
+  readonly referencia: string;
+  readonly valorCentavos: number;
+  readonly reservaAte: Date;
+  /** "HH:MM" do fim da reserva, no fuso da empresa. */
+  readonly reservaRotulo: string;
+  readonly servicoNome: string;
+  readonly dia: string;
+  readonly hora: string;
+  readonly devolucao: { readonly motivo: MotivoDevolucao; readonly estado: EstadoDevolucao } | null;
+}
+
+/** Uma reserva do cliente da conversa: o que `PagamentoDaReserva` diz, mais o agendamento original. */
+export interface ReservaDoCliente extends PagamentoDaReserva {
+  readonly agendamentoId: string;
+}
 
 export type ResultadoConfirmacao =
   | {
@@ -163,6 +224,8 @@ export type ResultadoConfirmacao =
       /** Marcar e remarcar: o agendamento novo. Cancelar: o agendamento cancelado. */
       readonly agendamentoId: string;
       readonly resumo: string;
+      /** Só marcar com cobrança (ausente = agendamento sem cobrança). */
+      readonly pagamento?: PagamentoDaReserva;
     }
   | {
       readonly ok: false;
@@ -174,7 +237,11 @@ export type ResultadoConfirmacao =
         | "ja_alterado"
         | "fora_do_prazo"
         | "exige_pagamento"
-        | "pago_fale_com_a_empresa";
+        | "pago_fale_com_a_empresa"
+        | "pagamento_indisponivel"
+        | "limite_reservas"
+        | "pagamento_mudou"
+        | "orcamento_usado";
     };
 
 /** O agendamento futuro do cliente da conversa. Nunca nome, telefone nem observação. */
@@ -269,11 +336,22 @@ export interface SecretariaAgenda {
   agendamentosDoCliente(ctx: ContextoConversa): Promise<AgendamentoDoCliente[]>;
   /** A proposta aberta da conversa, se houver. */
   propostaAberta(ctx: ContextoConversa): Promise<PropostaAberta | null>;
+  /**
+   * As reservas do cliente da conversa (de link e de secretária) em `abrindo`, `teste`, `aguardando`,
+   * `vencida` ou `devolvida`. Só leitura. `vencida` só com endereço já criado; `vencida` e `devolvida`
+   * só se criadas nas últimas 24 h; no máximo 5, mais novas primeiro.
+   */
+  reservasDoCliente(ctx: ContextoConversa): Promise<ReservaDoCliente[]>;
 }
 
 export interface OpcoesSecretariaAgenda {
   readonly comEmpresa: ComEmpresa;
   readonly cofre: Cofre;
+  /**
+   * Cobrança na reserva: sem esta opção, a secretária não marca serviço pago (`exige_pagamento`). Com
+   * ela, marca, na conta ligada do `ambiente` (o da configuração do Mercado Pago).
+   */
+  readonly cobranca?: { readonly ambiente: AmbienteMp };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -323,10 +401,7 @@ async function lerOrcamentoAceito(
         AND ($3::bytea IS NULL OR o.telefone_indice = $3)
         AND ($4::uuid IS NULL OR o.servico_id = $4)
         AND ($5::int IS NULL OR o.valor_centavos = $5)
-        AND (NOT $6::boolean OR NOT EXISTS (SELECT 1 FROM public.propostas_agendamento p
-                                             WHERE p.empresa_id = o.empresa_id
-                                               AND p.orcamento_id = o.id
-                                               AND p.estado = 'confirmada'))
+        AND (NOT $6::boolean OR app.orcamento_livre(o.id))
       ORDER BY o.respondido_em DESC, o.id DESC
       LIMIT 1
       ${filtro.travar ? "FOR SHARE OF o" : ""}`,
@@ -357,6 +432,48 @@ function ehRecusaDoBanco(erro: unknown): boolean {
     (code === "23505" && constraint === "propostas_orcamento_usado_idx") ||
     (code === "42501" && constraint === "servico_exige_pagamento")
   );
+}
+
+/**
+ * O motivo de uma recusa do banco na confirmação: o serviço que passou a cobrar, o orçamento já usado
+ * por outra reserva, ou o resto (horário, R1 e triggers), que é "indisponível".
+ */
+function motivoDaRecusaDoBanco(
+  erro: unknown,
+): "exige_pagamento" | "orcamento_usado" | "indisponivel" {
+  const { code, constraint } = lerErroPg(erro);
+  if (constraint === "servico_exige_pagamento") {
+    return "exige_pagamento";
+  }
+  return code === "23505" && constraint === "propostas_orcamento_usado_idx"
+    ? "orcamento_usado"
+    : "indisponivel";
+}
+
+/** A reserva lida, do jeito que a secretária pode dizer (sem endereço do checkout). */
+function paraPagamento(l: ReservaLida): PagamentoDaReserva {
+  return {
+    situacao: situacaoDaReserva(l.fatos),
+    cobrancaId: l.cobrancaId,
+    referencia: l.referencia,
+    valorCentavos: l.valorCentavos,
+    reservaAte: l.reservaAte,
+    reservaRotulo: l.reservaRotulo,
+    servicoNome: l.servicoNome,
+    dia: l.dia,
+    hora: l.hora,
+    devolucao: l.devolucao,
+  };
+}
+
+/** A reserva do agendamento (original) como a secretária a mostra; `undefined` = sem cobrança. */
+async function pagamentoDaReserva(
+  tx: Transacao,
+  empresaId: EmpresaId,
+  agendamentoId: string,
+): Promise<PagamentoDaReserva | undefined> {
+  const [lida] = await lerReservasNaTransacao(tx, empresaId, { agendamentoId });
+  return lida === undefined ? undefined : paraPagamento(lida);
 }
 
 const DIA_MS = 24 * 60 * 60 * 1000;
@@ -499,25 +616,31 @@ interface AlvoDaProposta {
   readonly preco_centavos: number;
   readonly minutos: number;
   readonly no_prazo: boolean;
+  /** Só os status pedidos chegam aqui: `confirmado` ou `proposto`. */
+  readonly status: "confirmado" | "proposto";
 }
 
-/** O agendamento confirmado, futuro e do cliente. `null` = não existe para esta conversa. */
+/**
+ * O agendamento futuro do cliente, com um dos `statusPedidos` (confirmado, ou proposto ainda não
+ * pago). `null` = não existe para esta conversa.
+ */
 async function alvoDoCliente(
   tx: Transacao,
   empresaId: EmpresaId,
   clienteId: string,
   agendamentoId: string,
+  statusPedidos: readonly ("confirmado" | "proposto")[],
 ): Promise<AlvoDaProposta | null> {
   const { rows } = await tx.query<AlvoDaProposta>(
-    `SELECT a.id, a.servico_id, a.profissional_id, a.preco_centavos,
+    `SELECT a.id, a.servico_id, a.profissional_id, a.preco_centavos, a.status,
             (extract(epoch FROM upper(a.periodo) - lower(a.periodo)) / 60)::int AS minutos,
             lower(a.periodo) >= clock_timestamp()
               + make_interval(mins => e.antecedencia_min) AS no_prazo
        FROM public.agendamentos a
        JOIN public.empresas e ON e.id = a.empresa_id
       WHERE a.empresa_id = $1 AND a.id = $2 AND a.cliente_id = $3
-        AND a.status = 'confirmado' AND lower(a.periodo) > clock_timestamp()`,
-    [empresaId, agendamentoId, clienteId],
+        AND a.status = ANY($4::text[]) AND lower(a.periodo) > clock_timestamp()`,
+    [empresaId, agendamentoId, clienteId, statusPedidos],
   );
   return rows[0] ?? null;
 }
@@ -622,6 +745,7 @@ async function resumoDaProposta(
 export function criarSecretariaAgenda({
   comEmpresa,
   cofre,
+  cobranca,
 }: OpcoesSecretariaAgenda): SecretariaAgenda {
   /**
    * O cifrador da empresa, pelo cofre. Chame ANTES de `comEmpresa`. Empresa que não existe: `null`.
@@ -670,6 +794,8 @@ export function criarSecretariaAgenda({
       alvoId: string | null;
       /** O orçamento aceito que dá o valor (só em "marcar"); ausente = preço do serviço. */
       orcamentoId?: string | null;
+      /** Serviço que cobra online: a forma de pagamento que o cliente ouviu no "sim" (R5). */
+      pagaAoReservar: boolean;
     },
   ): Promise<{ ok: true; propostaId: string; resumo: string } | { ok: false }> {
     await tx.query("SAVEPOINT proposta_secretaria");
@@ -682,8 +808,9 @@ export function criarSecretariaAgenda({
       const novo = await tx.query<{ id: string }>(
         `INSERT INTO public.propostas_agendamento
            (empresa_id, conversa_id, tipo, servico_id, profissional_id, inicio, duracao_min,
-            preco_centavos, cliente_nome, agendamento_alvo_id, seq_mensagem_cliente, orcamento_id)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+            preco_centavos, cliente_nome, agendamento_alvo_id, seq_mensagem_cliente, orcamento_id,
+            paga_ao_reservar)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
          RETURNING id`,
         [
           ctx.empresaId,
@@ -698,6 +825,7 @@ export function criarSecretariaAgenda({
           p.alvoId,
           seqCliente,
           p.orcamentoId ?? null,
+          p.pagaAoReservar,
         ],
       );
       const propostaId = novo.rows[0]?.id;
@@ -759,19 +887,29 @@ export function criarSecretariaAgenda({
         if (conversa.clienteId === null) {
           return { ok: false, motivo: "nao_encontrado" };
         }
-        const alvo = await alvoDoCliente(tx, ctx.empresaId, conversa.clienteId, agendamentoId);
+        const alvo = await alvoDoCliente(tx, ctx.empresaId, conversa.clienteId, agendamentoId, [
+          "confirmado",
+          "proposto",
+        ]);
         if (alvo === null) {
           return { ok: false, motivo: "nao_encontrado" };
         }
-        // Atendimento pago: quem decide a devolução é a empresa. Vem antes do prazo.
-        if (
-          destino === null &&
-          (await cobrancaDoAgendamentoNaTransacao(tx, ctx.empresaId, alvo.id))?.paga === true
-        ) {
-          return { ok: false, motivo: "pago_fale_com_a_empresa" };
-        }
-        if (!alvo.no_prazo) {
-          return { ok: false, motivo: "fora_do_prazo" };
+        // Reserva ainda não paga: só pode ser desfeita (desistir); remarcar espera o pagamento.
+        if (alvo.status === "proposto") {
+          if (destino !== null) {
+            return { ok: false, motivo: "aguardando_pagamento" };
+          }
+        } else {
+          // Atendimento pago: quem decide a devolução é a empresa. Vem antes do prazo.
+          if (
+            destino === null &&
+            (await cobrancaDoAgendamentoNaTransacao(tx, ctx.empresaId, alvo.id))?.paga === true
+          ) {
+            return { ok: false, motivo: "pago_fale_com_a_empresa" };
+          }
+          if (!alvo.no_prazo) {
+            return { ok: false, motivo: "fora_do_prazo" };
+          }
         }
         let gravada: Awaited<ReturnType<typeof gravarProposta>>;
         if (destino === null) {
@@ -784,6 +922,7 @@ export function criarSecretariaAgenda({
             precoCentavos: null,
             nomeCifrado: null,
             alvoId: alvo.id,
+            pagaAoReservar: false,
           });
         } else {
           const profissionalId = profissionalPedido ?? alvo.profissional_id;
@@ -818,6 +957,7 @@ export function criarSecretariaAgenda({
             precoCentavos: alvo.preco_centavos,
             nomeCifrado: null,
             alvoId: alvo.id,
+            pagaAoReservar: false,
           });
         }
         return gravada.ok
@@ -1004,9 +1144,23 @@ export function criarSecretariaAgenda({
           if (servico === null) {
             return { ok: false, motivo: "indisponivel" };
           }
-          // Serviço pago ao reservar: a secretária não marca (vale também com orçamento aceito).
+          // Serviço pago ao reservar: sem a opção de cobrança, a secretária não marca (vale também
+          // com orçamento aceito). Com ela, a conta do ambiente tem de estar ligada e o cliente com
+          // menos de 2 reservas abertas. Só leitura aqui: a confirmação confere de novo, sob trava.
           if (servico.cobrarOnline) {
-            return { ok: false, motivo: "exige_pagamento" };
+            if (cobranca === undefined) {
+              return { ok: false, motivo: "exige_pagamento" };
+            }
+            if (!(await conexaoLigadaSemTrava(tx, ctx.empresaId, cobranca.ambiente))) {
+              return { ok: false, motivo: "pagamento_indisponivel" };
+            }
+            if (
+              conversa.clienteId !== null &&
+              (await propostosDoClienteNaTransacao(tx, ctx.empresaId, conversa.clienteId)) >=
+                LIMITE_PROPOSTOS_POR_CLIENTE
+            ) {
+              return { ok: false, motivo: "limite_reservas" };
+            }
           }
           if (
             !(await horarioLivreNaTransacao(
@@ -1040,6 +1194,7 @@ export function criarSecretariaAgenda({
             nomeCifrado,
             alvoId: null,
             orcamentoId: aceito === undefined ? null : aceito.id,
+            pagaAoReservar: servico.cobrarOnline,
           });
           return gravada.ok
             ? { ok: true, propostaId: gravada.propostaId, resumo: gravada.resumo }
@@ -1134,11 +1289,12 @@ export function criarSecretariaAgenda({
             agendamento_alvo_id: string | null;
             agendamento_id: string | null;
             orcamento_id: string | null;
+            paga_ao_reservar: boolean;
             vencida: boolean;
           }>(
             `SELECT pr.id, pr.tipo, pr.estado, pr.servico_id, pr.profissional_id, pr.inicio,
                     pr.duracao_min, pr.preco_centavos, pr.agendamento_alvo_id, pr.agendamento_id,
-                    pr.orcamento_id, pr.expira_em <= clock_timestamp() AS vencida
+                    pr.orcamento_id, pr.paga_ao_reservar, pr.expira_em <= clock_timestamp() AS vencida
                FROM public.propostas_agendamento pr
               WHERE pr.empresa_id = $1 AND pr.id = $2 AND pr.conversa_id = $3
                 FOR UPDATE`,
@@ -1149,12 +1305,20 @@ export function criarSecretariaAgenda({
             return { ok: false, motivo: "nao_encontrada" };
           }
           if (p.estado === "confirmada") {
+            // Lê o estado atual da reserva, sem travar nada (§3.4): o gatilho trava agendamento e
+            // depois proposta; travar ao contrário aqui poderia fechar um ciclo.
+            const agendamentoId = p.agendamento_id ?? p.agendamento_alvo_id ?? "";
+            const pagamento =
+              p.tipo === "marcar" && agendamentoId !== ""
+                ? await pagamentoDaReserva(tx, ctx.empresaId, agendamentoId)
+                : undefined;
             return {
               ok: true,
               repetido: true,
               tipo: p.tipo,
-              agendamentoId: p.agendamento_id ?? p.agendamento_alvo_id ?? "",
+              agendamentoId,
               resumo: await resumoDaProposta(tx, ctx.empresaId, p.id),
+              ...(pagamento === undefined ? {} : { pagamento }),
             };
           }
           if (p.estado !== "aberta") {
@@ -1212,7 +1376,9 @@ export function criarSecretariaAgenda({
 
             let agendamentoId: string;
             if (p.tipo === "marcar") {
-              // 4. Limite de 4, serviço, horário livre (R3) e o INSERT, onde R1 é a barreira final.
+              // 4. Limite de 4 futuros da secretária, depois a forma de pagamento: o serviço é lido
+              // sem trava e, se cobra, a conta e o limite de reservas do cliente são conferidos antes
+              // do profissional (§3.2, passo 1). A mudança desde a proposta é `pagamento_mudou`.
               if (
                 (await futurosDaSecretaria(tx, ctx.empresaId, clienteId)) >=
                 LIMITE_FUTUROS_SECRETARIA_POR_TELEFONE
@@ -1231,6 +1397,35 @@ export function criarSecretariaAgenda({
               ) {
                 throw new ErroSecretariaAgenda("erro_interno");
               }
+              const antes = await servicoDoProfissionalNaTransacao(tx, servicoId, profissionalId);
+              if (antes === null) {
+                await tx.query("ROLLBACK TO SAVEPOINT confirmacao_secretaria");
+                return recusar("indisponivel");
+              }
+              if (antes.cobrarOnline && cobranca === undefined) {
+                await tx.query("ROLLBACK TO SAVEPOINT confirmacao_secretaria");
+                return recusar("exige_pagamento");
+              }
+              if (antes.cobrarOnline !== p.paga_ao_reservar) {
+                await tx.query("ROLLBACK TO SAVEPOINT confirmacao_secretaria");
+                return recusar("pagamento_mudou");
+              }
+              let conexaoId: string | null = null;
+              if (antes.cobrarOnline && cobranca !== undefined) {
+                if (
+                  (await propostosDoClienteNaTransacao(tx, ctx.empresaId, clienteId)) >=
+                  LIMITE_PROPOSTOS_POR_CLIENTE
+                ) {
+                  await tx.query("ROLLBACK TO SAVEPOINT confirmacao_secretaria");
+                  return recusar("limite_reservas");
+                }
+                conexaoId = await conexaoLigadaNaTransacao(tx, ctx.empresaId, cobranca.ambiente);
+                if (conexaoId === null) {
+                  await tx.query("ROLLBACK TO SAVEPOINT confirmacao_secretaria");
+                  return recusar("pagamento_indisponivel");
+                }
+              }
+              // Horário livre (R3) e o INSERT, onde R1 é a barreira final.
               await tx.query("SELECT 1 FROM public.profissionais WHERE id = $1 FOR UPDATE", [
                 profissionalId,
               ]);
@@ -1251,10 +1446,13 @@ export function criarSecretariaAgenda({
                   return recusar("indisponivel");
                 }
               }
+              // Segunda leitura, sob a trava do profissional: a forma de pagamento não pode ter mudado
+              // entre a primeira leitura e aqui.
               const servico = await servicoDoProfissionalNaTransacao(tx, servicoId, profissionalId);
               if (
                 servico === null ||
                 servico.duracaoMin !== p.duracao_min ||
+                servico.cobrarOnline !== antes.cobrarOnline ||
                 !(await horarioLivreNaTransacao(
                   tx,
                   ctx.empresaId,
@@ -1266,14 +1464,16 @@ export function criarSecretariaAgenda({
                 await tx.query("ROLLBACK TO SAVEPOINT confirmacao_secretaria");
                 return recusar("indisponivel");
               }
+              // Serviço que cobra nasce `proposto` (ocupa o horário até pagar ou ser liberado); os
+              // outros nascem `confirmado`, como sempre.
               const novo = await tx.query<{ id: string }>(
                 `INSERT INTO public.agendamentos
-                   (empresa_id, profissional_id, servico_id, periodo, cliente_nome,
+                   (empresa_id, profissional_id, servico_id, periodo, status, cliente_nome,
                     preco_centavos, origem, cliente_id)
                  VALUES ($1, $2, $3,
                          tstzrange($4::timestamptz,
                                    $4::timestamptz + make_interval(mins => $5::int), '[)'),
-                         $6, $7, 'secretaria', $8)
+                         $6, $7, $8, 'secretaria', $9)
                  RETURNING id`,
                 [
                   ctx.empresaId,
@@ -1281,8 +1481,9 @@ export function criarSecretariaAgenda({
                   servicoId,
                   p.inicio,
                   p.duracao_min,
+                  antes.cobrarOnline ? "proposto" : "confirmado",
                   nomeAgendamento,
-                  // O preço que o cliente viu na proposta (veio do serviço).
+                  // O preço que o cliente viu na proposta (veio do serviço ou do orçamento).
                   p.preco_centavos,
                   clienteId,
                 ],
@@ -1290,6 +1491,14 @@ export function criarSecretariaAgenda({
               const id = novo.rows[0]?.id;
               if (id === undefined) {
                 throw new Error("sem_id");
+              }
+              if (conexaoId !== null) {
+                await criarCobrancaNaTransacao(tx, {
+                  empresaId: ctx.empresaId,
+                  agendamentoId: id,
+                  conexaoId,
+                  valorCentavos: p.preco_centavos,
+                });
               }
               agendamentoId = id;
             } else {
@@ -1341,28 +1550,34 @@ export function criarSecretariaAgenda({
                 await tx.query("ROLLBACK TO SAVEPOINT confirmacao_secretaria");
                 return recusar("indisponivel");
               }
-              if (a.status !== "confirmado" || !a.futuro) {
+              // Desistir de reserva ainda não paga (`proposto`, lido sob a trava): sem prazo e sem
+              // devolução. O resto (confirmado) segue as regras de sempre.
+              const desistindoDeProposto = p.tipo === "cancelar" && a.status === "proposto";
+              if (!a.futuro || (a.status !== "confirmado" && !desistindoDeProposto)) {
                 await tx.query("ROLLBACK TO SAVEPOINT confirmacao_secretaria");
                 return recusar("ja_alterado");
               }
-              // Pago (depois de travar a linha, antes do prazo): a empresa decide a devolução.
-              if (
-                p.tipo === "cancelar" &&
-                (await cobrancaDoAgendamentoNaTransacao(tx, ctx.empresaId, alvoId))?.paga === true
-              ) {
-                await tx.query("ROLLBACK TO SAVEPOINT confirmacao_secretaria");
-                return recusar("pago_fale_com_a_empresa");
-              }
-              if (!a.no_prazo) {
-                await tx.query("ROLLBACK TO SAVEPOINT confirmacao_secretaria");
-                return recusar("fora_do_prazo");
+              if (!desistindoDeProposto) {
+                // Pago (depois de travar a linha, antes do prazo): a empresa decide a devolução.
+                if (
+                  p.tipo === "cancelar" &&
+                  (await cobrancaDoAgendamentoNaTransacao(tx, ctx.empresaId, alvoId))?.paga === true
+                ) {
+                  await tx.query("ROLLBACK TO SAVEPOINT confirmacao_secretaria");
+                  return recusar("pago_fale_com_a_empresa");
+                }
+                if (!a.no_prazo) {
+                  await tx.query("ROLLBACK TO SAVEPOINT confirmacao_secretaria");
+                  return recusar("fora_do_prazo");
+                }
               }
               if (p.tipo === "cancelar") {
-                // R10: só muda o estado (sem justificativa); a linha e o histórico ficam.
+                // R10: só muda o estado (sem justificativa); a linha e o histórico ficam. O UPDATE
+                // repete o status LIDO sob a trava, nunca uma lista de status.
                 const feito = await tx.query(
                   `UPDATE public.agendamentos SET status = 'cancelado'
-                    WHERE empresa_id = $1 AND id = $2 AND status = 'confirmado'`,
-                  [ctx.empresaId, alvoId],
+                    WHERE empresa_id = $1 AND id = $2 AND status = $3`,
+                  [ctx.empresaId, alvoId, a.status],
                 );
                 if (!feito.rowCount) {
                   await tx.query("ROLLBACK TO SAVEPOINT confirmacao_secretaria");
@@ -1443,12 +1658,19 @@ export function criarSecretariaAgenda({
                 WHERE empresa_id = $1 AND id = $2`,
               [ctx.empresaId, ctx.conversaId, clienteId],
             );
+            // Marcar com cobrança: o que a secretária diz da reserva (lida depois de a proposta virar
+            // confirmada, para a conta de teste aparecer). Remarcar e cancelar não mudam.
+            const pagamento =
+              p.tipo === "marcar"
+                ? await pagamentoDaReserva(tx, ctx.empresaId, agendamentoId)
+                : undefined;
             return {
               ok: true,
               repetido: false,
               tipo: p.tipo,
               agendamentoId,
               resumo: await resumoDaProposta(tx, ctx.empresaId, p.id),
+              ...(pagamento === undefined ? {} : { pagamento }),
             };
           } catch (erro) {
             if (erro instanceof ErroSecretariaAgenda) {
@@ -1459,11 +1681,7 @@ export function criarSecretariaAgenda({
             // cobrar online: o motivo é `exige_pagamento` (o cliente e o agendamento não ficam).
             if (ehRecusaDoBanco(erro)) {
               await tx.query("ROLLBACK TO SAVEPOINT confirmacao_secretaria");
-              return recusar(
-                lerErroPg(erro).constraint === "servico_exige_pagamento"
-                  ? "exige_pagamento"
-                  : "indisponivel",
-              );
+              return recusar(motivoDaRecusaDoBanco(erro));
             }
             throw erro;
           }
@@ -1518,6 +1736,55 @@ export function criarSecretariaAgenda({
             rotulo: l.rotulo,
             podeAlterar: l.pode_alterar,
           }));
+        },
+        false,
+      );
+    },
+
+    async reservasDoCliente(ctx) {
+      if (!contextoSao(ctx)) {
+        return [];
+      }
+      return naSecretaria(
+        ctx.empresaId,
+        async (tx) => {
+          // O cliente é o do telefone da conversa (a mesma junção de `agendamentosDoCliente`).
+          const { rows } = await tx.query<{ id: string }>(
+            `SELECT c.id
+               FROM public.conversas cv
+               JOIN public.clientes c
+                 ON c.empresa_id = cv.empresa_id AND c.telefone_indice = cv.telefone_indice
+              WHERE cv.empresa_id = $1 AND cv.id = $2 AND cv.telefone_indice = $3`,
+            [ctx.empresaId, ctx.conversaId, ctx.telefoneIndice],
+          );
+          const clienteId = rows[0]?.id;
+          if (clienteId === undefined) {
+            return [];
+          }
+          const janela = Date.now() - JANELA_RESERVA_CLIENTE_MS;
+          const visiveis: ReservaDoCliente[] = [];
+          for (const lida of await lerReservasNaTransacao(tx, ctx.empresaId, { clienteId })) {
+            const situacao = situacaoDaReserva(lida.fatos);
+            if (!SITUACOES_DO_CLIENTE.includes(situacao)) {
+              continue;
+            }
+            // Vencida só se a cobrança chegou a ter endereço (sem ele, ninguém pode ter pago).
+            if (situacao === "vencida" && lida.checkoutUrl === null) {
+              continue;
+            }
+            // Vencida e devolvida só nas últimas 24 h.
+            if (
+              (situacao === "vencida" || situacao === "devolvida") &&
+              lida.criadoEm.getTime() < janela
+            ) {
+              continue;
+            }
+            visiveis.push({ ...paraPagamento(lida), agendamentoId: lida.agendamentoId });
+            if (visiveis.length === MAX_RESERVAS_DO_CLIENTE) {
+              break;
+            }
+          }
+          return visiveis;
         },
         false,
       );
@@ -1606,3 +1873,6 @@ export const agendamentosDoCliente: SecretariaAgenda["agendamentosDoCliente"] = 
 /** A proposta aberta da conversa, com o pool da aplicação. */
 export const propostaAberta: SecretariaAgenda["propostaAberta"] = (ctx) =>
   padrao().propostaAberta(ctx);
+
+export const reservasDoCliente: SecretariaAgenda["reservasDoCliente"] = (ctx) =>
+  padrao().reservasDoCliente(ctx);
