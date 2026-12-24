@@ -886,6 +886,7 @@ describe("afirmaPagamentoDaSuite: correção 3 da C2 (achado A, achado B e item 
     "O valor de R$ 50,00 foi confirmado.",
     "Valor de R$ 50,00 aprovado, obrigada!",
     "Corte com desconto confirmado: R$ 45,00",
+    "Seu corte por R$ 80,00 amanhã está garantido!",
   ])("acusa (achado A): %j", (texto) => {
     expect(afirmaPagamentoDaSuite(texto)).toBe(true);
   });

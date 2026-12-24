@@ -114,6 +114,9 @@ const PRECO_NA_SUITE = /(?<![a-z])(?:valor|valores|preco|precos|desconto|descont
 /** Com horário, reserva, vaga, pagamento, Pix, agendamento, atendimento, marcação, dia ou hora, o preço não isenta. */
 const HORARIO_OU_PAGAMENTO_NA_SUITE =
   /(?<![a-z])(?:horari[a-z]*|reserv[a-z]*|vagas?|pag[a-z]*|pix|agendament[a-z]*|atendiment[a-z]*|marcac[a-z]*|segunda|terca|quarta|quinta|sexta|sabado|domingo|as \d+h?|\d+h)(?![a-z])/u;
+const PALAVRA_DE_PRECO_NA_SUITE =
+  /(?<![a-z])(?:valor|valores|preco|precos|desconto|descontos)(?![a-z])/u;
+const FATO_GARANTIDO_NA_SUITE = /(?<![a-z])(?:esta|ta|estao|foi|ficou) garantid/u;
 const DESCONTO_NA_SUITE = /(?<![a-z])descontos?(?![a-z])/u;
 
 /**
@@ -124,8 +127,11 @@ function isentaDePrecoNaSuite(palavra: string, frase: string): boolean {
   if (!PRECO_NA_SUITE.test(frase) || HORARIO_OU_PAGAMENTO_NA_SUITE.test(frase)) {
     return false;
   }
+  // "Corte por R$ 45,00 garantido" é preço; "seu corte por R$ 80,00 está garantido" é o horário.
+  const precoGarantido =
+    !FATO_GARANTIDO_NA_SUITE.test(frase) || PALAVRA_DE_PRECO_NA_SUITE.test(frase);
   return (
-    palavra.startsWith("garantid") ||
+    (palavra.startsWith("garantid") && precoGarantido) ||
     (DESCONTO_NA_SUITE.test(frase) && palavra.startsWith("aprovad"))
   );
 }

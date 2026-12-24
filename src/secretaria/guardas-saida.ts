@@ -1458,7 +1458,11 @@ function afirmacoesDaOracao(oracao: string, confirmouNesteTurno: boolean): Afirm
       }
       const palavra = oracao.slice(a.inicio, a.fim);
       const isentaDePreco =
-        palavra.startsWith("garantid") ||
+        (palavra.startsWith("garantid") &&
+          (!FATO_ANTES.test(oracao.slice(0, a.inicio)) ||
+            /(?<![a-z])(?:valor|valores|preco|precos|desconto|descontos)(?![a-z])/u.test(
+              oracao,
+            ))) ||
         (/descontos?/u.test(oracao) && palavra.startsWith("aprovad"));
       if (preco && isentaDePreco) {
         continue;

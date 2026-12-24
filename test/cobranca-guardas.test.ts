@@ -716,6 +716,7 @@ describe("afirmaPagamento: correção 3 da C2 (achados A e B)", () => {
     "O valor de R$ 50,00 foi confirmado.",
     "Valor de R$ 50,00 aprovado, obrigada!",
     "Corte com desconto confirmado: R$ 45,00",
+    "Seu corte por R$ 80,00 amanhã está garantido!",
     "Seu agendamento com desconto está garantido.",
   ])("barra (achado A): %j", (texto) => {
     expect(afirmaPagamento(texto, SEM_PAGAMENTO)).toBe(true);

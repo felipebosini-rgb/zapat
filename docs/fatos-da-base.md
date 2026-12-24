@@ -190,6 +190,8 @@ Armadilhas já medidas neste repositório, com origem e data. Só entra o que fo
 
 - **`reservasDoCliente` não traz reserva paga, cancelada nem confirmada.** Só traz `abrindo`, `teste`, `aguardando`, `vencida` e `devolvida`; `vencida` e `devolvida` só nas últimas 24 h, e `vencida` só se a cobrança chegou a ter endereço. Quem testa a releitura do link não pode esperar ver nela uma reserva paga ou cancelada. Origem: B1 PR C2, correção 2, 24/12/2026.
 - **A referência do link tem dígitos que podem ser lidos como valor em reais.** Um trecho como "9 reais" dentro do endereço da página virou valor; medido na revisão 2, 3 em 200.000 referências sorteadas. Ao ler valores numa resposta, tire os endereços antes. Origem: B1 PR C2, correção 1 e revisão 2, 24/12/2026.
+- **Reserva vencida ainda em `proposto` conta no limite de 2.** `propor_agendamento` recusa a terceira com `limite_reservas`; em teste, tire a vencida com `expirarPeloPagamento`. Origem: B1 PR C2, 24/12/2026.
+- **Um turno com cobrança lê `reservasDoCliente` até três vezes** (começo, guardas, entrega). O teste da releitura que falha conta com a terceira: mudou a ordem, muda o teste. Origem: idem.
 
 ## Ambiente de nuvem (sessões do Claude)
 

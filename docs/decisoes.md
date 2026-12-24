@@ -647,7 +647,7 @@ Limites conhecidos:
 - Se o texto do histórico falha depois da entrega, o link pode sair duas vezes.
 - Falha de abertura no começo do turno não vira aviso ao cliente.
 
-Medição (suíte real, 24/12/2026):
+Medição (suíte real, 24/12/2026, antes da correção 3, que só mexeu em guardas e textos raros):
 
 - `todos`: 168 de 168 (42 roteiros, 4 repetições), custo médio R$ 0,0226 por conversa. `pagamento`: 63 de 64 (8 repetições), R$ 0,0123; a falha era alarme do verificador, não da secretária.
 - Os 34 roteiros antigos, nas mesmas 136 conversas em cada versão: R$ 0,0158 na `main` e R$ 0,0251 na branch. A mediana é parecida (R$ 0,0035 e R$ 0,0031): a média sobe pelas poucas conversas que passam para o Sonnet (R$ 0,05 ou mais: 10 de 136 na `main` e 13 de 136 aqui, máximo R$ 0,5534). Sem elas, o custo médio é o mesmo: R$ 0,0051 nas duas. Com 4 repetições, 10 contra 13 é diferença que o acaso explica.
