@@ -716,7 +716,7 @@ Preguiçosos: nada roda em segundo plano. `enviado` com `valido_ate <= clock_tim
 ### Limites conhecidos
 
 - A foto de 12 meses atrás deixa de ser servida, mas o arquivo só sai do armazenamento na rotina de limpeza (1.6).
-- Orçamento aceito é usado por uma marcação confirmada só (índice único `propostas_orcamento_usado_idx`); duas confirmações simultâneas do mesmo orçamento em conversas diferentes do mesmo telefone batem nesse índice (`23505`). Desde a B1 PR C1 isso tem tratamento: a confirmação da secretária recusa com `orcamento_usado`, e a volta de uma reserva pelo `resolver` devolve o pagamento com motivo `orcamento_usado` (ver "Orçamento que volta e reserva da secretária"). A conversa por telefone é única enquanto a janela está aberta, então só SQL arbitrário chega aqui.
+- Orçamento aceito é usado por uma marcação confirmada só (índice único `propostas_orcamento_usado_idx`); duas confirmações simultâneas do mesmo orçamento em conversas diferentes do mesmo telefone batem nesse índice (`23505`). Desde a B1 PR C1 isso tem tratamento: a confirmação da secretária recusa com `orcamento_usado`, e a volta de uma reserva pelo `resolver` devolve o pagamento com motivo `orcamento_usado` (ver "Orçamento que volta e reserva da secretária"). Duas confirmações da secretária não chegam aqui (a conversa por telefone é única enquanto a janela está aberta), mas o Pix de uma reserva antiga que confirma antes do "sim" de uma nova chega.
 - `servicosDaSecretaria` ainda devolve o preço interno de serviço "sob orçamento"; a tela e o modelo devem usar `regrasDePreco`, que nunca o expõe.
 - O dono do banco pode desligar o trigger de transição (como nas fatias anteriores); os testes só o fazem para envelhecer um orçamento.
 
@@ -1132,7 +1132,7 @@ Antes do "proposta já resolvida". Vale só quando `OLD.estado = NEW.estado = 'c
 | nula → preenchida (soltar) | o agendamento está `expirado` ou `cancelado`, tem cobrança e nenhum pagamento com destino `confirmou` |
 | preenchida → nula (prender) | o agendamento está `confirmado` |
 
-Fora disso, segue o erro de sempre (`proposta_ja_resolvida`, `23514`). A checagem de "nenhum pagamento confirmou" é defensiva: `app.pagamento_destino_cumprido` (diferido, no COMMIT) já impede esse estado (ver "Limites conhecidos").
+Fora disso, segue o erro de sempre (`proposta_ja_resolvida`, `23514`). A checagem de "nenhum pagamento confirmou" vale para o atendimento pago que o dono cancela depois: ele fica `cancelado` com um pagamento `confirmou`, e `app.pagamento_destino_cumprido` não o impede, porque só confere quando o destino muda. Sem a checagem, o orçamento já pago poderia ser solto (teste OD-9 "atendimento pago e depois cancelado pelo dono").
 
 ### Duas funções (`STABLE`, `SECURITY INVOKER`, `GRANT EXECUTE` a `zapat_app`)
 
@@ -1143,7 +1143,7 @@ A definição única para todas as consultas: a RLS da empresa atual vale dentro
 | `app.orcamento_vencido_na_volta(p_orcamento)` | o orçamento está `aceito`, com `valido_ate <= clock_timestamp()`, já foi devolvido por uma reserva (há proposta `confirmada` com `orcamento_liberado_em` preenchido) e nenhuma proposta `confirmada` o usa agora |
 | `app.orcamento_livre(p_orcamento)` | o orçamento existe para a empresa, nenhuma proposta `confirmada` o usa agora, e ele não está vencido na volta. Aceito que nunca foi usado não vence, como antes |
 
-Quem usa (`src/db/secretaria-orcamentos.ts` e `src/db/secretaria-agenda.ts`): `app.orcamento_livre` no filtro `naoUsado` de `orcamentosDoCliente` e em `lerOrcamentoAceito`, que a confirmação usa. `app.orcamento_vencido_na_volta` em `ESTADO_EFETIVO`, que o `orcamentosDoCliente` e `novidadesParaOModelo` usam: o aceito devolvido e vencido sai como `vencido`, e não vira novidade de desconto. `valoresLiberados` chama a função direto e tira só esse caso. A coluna `usado` de `orcamentosDoCliente` tem o mesmo critério de "em uso", escrito à mão (`EXISTS` com `orcamento_liberado_em IS NULL`).
+Quem usa (`src/db/secretaria-orcamentos.ts` e `src/db/secretaria-agenda.ts`): `app.orcamento_livre` no filtro `naoUsado` de `orcamentosDoCliente` e em `lerOrcamentoAceito` quando a secretária propõe; na confirmação, quem decide é o índice único. `app.orcamento_vencido_na_volta` em `ESTADO_EFETIVO`, que o `orcamentosDoCliente` e `novidadesParaOModelo` usam: o aceito devolvido e vencido sai como `vencido`, e não vira novidade de desconto. `valoresLiberados` chama a função direto e tira só esse caso. A coluna `usado` de `orcamentosDoCliente` tem o mesmo critério de "em uso", escrito à mão (`EXISTS` com `orcamento_liberado_em IS NULL`).
 
 ### Motivo `orcamento_usado`
 
@@ -1167,7 +1167,6 @@ A chamada ao Mercado Pago (abrir o pagamento) nunca roda dentro de uma transaç�
 
 ### Limites conhecidos
 
-- A checagem "nenhum pagamento `confirmou`" da transição de devolução nunca muda o resultado: um pagamento com destino `confirmou` só existe com o agendamento `confirmado` no COMMIT (`app.pagamento_destino_cumprido`, gatilho diferido). O mutante que a tira sobrevive por isso; a condição fica como defesa.
 - Orçamento que vence com uma proposta aberta sobre ele: o "sim" ainda vale o valor da proposta (`§3.8` do plano), mas, até 15 minutos, `valoresLiberados` deixa de dizer o valor. Achado 9 da revisão 1, para tratar antes da C2.
 - Índices e CHECK novos são criados sem `CONCURRENTLY`: travam as duas tabelas por instantes. Aceitável com o volume atual.
 - Migração só para frente: o `migrate:down` é só um aviso. Reverter é reverter o código da C1, com as reservas abertas resolvidas antes.

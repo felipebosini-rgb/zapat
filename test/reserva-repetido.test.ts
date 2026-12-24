@@ -383,4 +383,36 @@ describe("PG62. 'sim' repetido em cada linha da tabela do plano (§3.4)", () => 
     expect(p.situacao).toBe("devolvida");
     expect(p.devolucao).toEqual({ motivo: "reserva_cancelada", estado: "pendente" });
   });
+
+  it("duas devoluções feitas com motivos diferentes: a devolvida mostra o motivo da mais nova", async () => {
+    const m = await mundoPagamento(a);
+    const r = await simDaReserva(m, await conversaReal(m));
+    await expirarPeloPagamento(a, m, r.agendamentoId);
+    // Uma transação por devolução, com uma pausa: `criado_em` precisa separar as duas.
+    for (const motivo of ["horario_ocupado", "valor_diferente"] as const) {
+      await a.comEmpresa(
+        m.empresa,
+        async (tx) => {
+          const pagamentoId = await inserirPagamento(tx, m.empresa, r.cobrancaId, {
+            destino: "devolver",
+            situacao: "approved",
+            valorCentavos: VALOR,
+          });
+          await tx.query(
+            `INSERT INTO public.devolucoes (empresa_id, pagamento_id, motivo, valor_centavos)
+             VALUES ($1, $2, $3, $4)`,
+            [m.empresa, pagamentoId, motivo, VALOR],
+          );
+          await tx.query("UPDATE public.devolucoes SET estado = 'feita' WHERE pagamento_id = $1", [
+            pagamentoId,
+          ]);
+        },
+        { atorId: ATOR_PAGAMENTO },
+      );
+      await new Promise((pausa) => setTimeout(pausa, 5));
+    }
+    const p = await simRepetido(r);
+    expect(p.situacao).toBe("devolvida");
+    expect(p.devolucao).toEqual({ motivo: "valor_diferente", estado: "feita" });
+  });
 });

@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { obterCofre } from "../src/db/chaves.ts";
+import { criarMpConexoes } from "../src/db/mp-conexoes.ts";
 import { criarPagamentos } from "../src/db/pagamentos.ts";
 import { criarSecretariaAgenda } from "../src/db/secretaria-agenda.ts";
 import { ATOR_PAGAMENTO } from "../src/dominio/atores.ts";
@@ -16,6 +17,7 @@ import {
   sp,
 } from "./ajudantes/agenda.ts";
 import { fone, type LinkDeTeste, linkDe, tokenNovo } from "./ajudantes/link-marcacao.ts";
+import { novaConta } from "./ajudantes/mercado-pago-banco.ts";
 import { apagarPasta, type Orcamentos, orcamentosDe } from "./ajudantes/orcamentos.ts";
 import {
   aprovado,
@@ -287,6 +289,28 @@ describe("PG66. sem conta, ou conta de outro ambiente: pagamento indisponível n
     const p = await proporCobrando(c, m, m.servicoPago, "10:00");
     expect(p).toEqual({ ok: false, motivo: "pagamento_indisponivel" });
     expect(await contar(a, m.empresa, "propostas_agendamento")).toBe(0);
+  });
+
+  it("conta desligada pelo caminho do painel (desligar): pagamento_indisponivel, nada gravado", async () => {
+    const m = await mundoPagamento(a);
+    const c = await conversaDe(m, 1);
+    await criarMpConexoes({ comEmpresa: a.comEmpresa, cofre: obterCofre() }).desligar(
+      m.empresa,
+      await novaConta(a),
+    );
+    expect(
+      await donoQuery<{ estado: string }>(
+        a,
+        "SELECT estado FROM public.mp_conexoes WHERE empresa_id = $1",
+        [m.empresa],
+        m.empresa,
+      ),
+    ).toEqual([{ estado: "encerrando" }]);
+    const p = await proporCobrando(c, m, m.servicoPago, "10:00");
+    expect(p).toEqual({ ok: false, motivo: "pagamento_indisponivel" });
+    expect(await contar(a, m.empresa, "propostas_agendamento")).toBe(0);
+    expect(await contar(a, m.empresa, "agendamentos")).toBe(0);
+    expect(await contar(a, m.empresa, "cobrancas")).toBe(0);
   });
 
   it("conta de outro ambiente (teste) não cobra em produção", async () => {
