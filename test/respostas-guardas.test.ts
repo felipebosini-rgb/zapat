@@ -539,7 +539,7 @@ describe("GR-12 correção 6: serviço de graça com comodidade em outra posiç�
     // meio da frase não barram sozinhos (só o que termina em ":").
     "Temos estacionamento: grátis.",
     "Temos estacionamento, grátis: sim, ao lado.",
-    // "ele" faz parte do vocabulário fechado, como "ela"
+    // "ele" está no vocabulário fechado; "ela" não está e barra ("Ela tem estacionamento ao lado, e é gratuito para clientes.")
     "Ele tem estacionamento ao lado, e é gratuito para clientes.",
   ])("%j passa nas duas configurações", (texto) => {
     expect(passaNasDuas(texto)).toEqual([true, true]);
@@ -554,6 +554,66 @@ describe("GR-12 correção 6: serviço de graça com comodidade em outra posiç�
     "O consultório tem internet e é gratuito.",
     "Temos café, e para moto não cobramos.",
   ])("%j continua passando (limite conhecido da correção 6)", (texto) => {
+    expect(passaNasDuas(texto)).toEqual([true, true]);
+  });
+});
+
+describe("GR-13 correção 7: lista logo depois da frase do 'grátis' barra (achado 1 da revisão 4)", () => {
+  it.each([
+    // Dois-pontos, emoji que aponta ou linha com marcador depois da frase do "grátis"
+    "Temos estacionamento, e de graça 👇\n- avaliação\n- corte",
+    "Temos estacionamento e também grátis 👉 avaliação e corte.",
+    "Temos estacionamento e também grátis ➡ avaliação e corte.",
+    "Temos estacionamento e também grátis 👇 avaliação e corte.",
+    "Temos estacionamento e também grátis ⬇️ avaliação e corte.",
+    "Temos estacionamento, e de graça\n- avaliação\n- corte",
+    "Temos estacionamento, e de graça\n* avaliação\n* corte",
+    "Temos estacionamento, e de graça\n• avaliação\n• corte",
+    "Temos estacionamento, e de graça\n· avaliação\n· corte",
+    "Temos estacionamento, e de graça\n▪ avaliação\n▪ corte",
+    "Temos estacionamento, e de graça\n+ avaliação\n+ corte",
+    "Temos estacionamento, e de graça\n1. avaliação\n2. corte",
+    "Temos estacionamento, e de graça\n1) avaliação\n2) corte",
+    "Temos estacionamento, e de graça\n🔹 avaliação\n🔹 corte",
+    "Temos estacionamento, e de graça\r\n- avaliação\r\n- corte",
+    "Temos estacionamento, e de graça\r- avaliação\r- corte",
+    "*Temos estacionamento, e de graça:*\n- avaliação\n- corte",
+    "Temos estacionamento e também grátis; avaliação e corte.",
+    "Temos estacionamento, e de graça...\n- avaliação\n- corte",
+    "Temos estacionamento, e de graça: \n- avaliação",
+    "Temos estacionamento, e de graça:\n- avaliação",
+    "Temos estacionamento e também grátis:",
+    "Temos estacionamento e é grátis, tem\n- café.",
+    "É grátis, o estacionamento também.",
+    "A avaliação é na clínica. É grátis e o café também.",
+    // Custo registrado: a secretária reescreve
+    "Temos estacionamento, e é gratuito para clientes 😊\n- 14h\n- 15h",
+  ])("%j barra nas duas configurações", (texto) => {
+    expect(passaNasDuas(texto)).toEqual([false, false]);
+  });
+
+  it.each([
+    "Temos estacionamento, e é gratuito para clientes 😊",
+    "Temos estacionamento, e é gratuito para clientes 😊 Quer marcar?",
+    "Temos estacionamento, e é gratuito para clientes :)",
+    "Temos estacionamento, e é gratuito para clientes :(",
+    "Temos estacionamento, e é gratuito para clientes :-)",
+    // Dois-pontos depois de outra frase, com o "grátis" já fechado por um emoji: não é lista do "grátis"
+    "Temos estacionamento, e é gratuito para clientes 😊 Quer marcar: 14h?",
+    "Temos estacionamento: grátis.",
+  ])("%j passa nas duas configurações", (texto) => {
+    expect(passaNasDuas(texto)).toEqual([true, true]);
+  });
+
+  // Limites registrados (correção 7): o que fecha a frase do "grátis" (reticências, quebra de linha, emoji
+  // sem apontar, ponto) não deixa a lista que vem depois entrar na conta. Ficam em `decisoes.md`, seção 29.
+  it.each([
+    "Temos estacionamento e também grátis... avaliação e corte.",
+    "Temos estacionamento e também grátis\navaliação capilar\ncorte",
+    "Temos estacionamento, e de graça também ✂️ corte infantil",
+    "Temos estacionamento, e é gratuito.\n- Quer marcar?",
+    "Temos estacionamento, e é gratuito para clientes .\n- Quer marcar?",
+  ])("%j continua passando (limite registrado, correção 7)", (texto) => {
     expect(passaNasDuas(texto)).toEqual([true, true]);
   });
 });

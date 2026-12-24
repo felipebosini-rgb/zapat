@@ -617,8 +617,9 @@ describe("RC-11 correção 3A: a conferência da resposta usa a mesma guarda de 
     );
   });
 
-  // Correção 6 (achado 1 da revisão 3): a comodidade numa frase e o "grátis" de outro serviço, ou a
-  // comodidade depois de "sala" sem preposição: a conferência recusa; a comodidade na frase do "grátis" passa.
+  // Correção 6 (achado 1 da revisão 3): o "grátis" de outro serviço com a comodidade na mesma frase, mas
+  // depois do "grátis" e separada por vírgula, e a comodidade depois de "sala" sem preposição: a conferência
+  // recusa. A comodidade antes do "grátis", ou colada depois sem vírgula, passa.
   it.each(["Não, é grátis, e temos estacionamento ao lado!", "A sala tem internet e é gratuita."])(
     "recusa guardar '%s' (correção 6)",
     (texto) => {
@@ -633,5 +634,28 @@ describe("RC-11 correção 3A: a conferência da resposta usa a mesma guarda de 
     "Temos wi-fi na sala de espera, grátis.",
   ])("aceita guardar '%s' (correção 6)", (texto) => {
     expect(conferir(texto).ok).toBe(true);
+  });
+});
+
+describe("RC-17 correção 7: lista depois da frase do 'grátis' não é guardada (achado 1 da revisão 4)", () => {
+  it("recusa guardar 'Temos estacionamento, e de graça 👇' com a lista de serviços", () => {
+    expect(conferir("Temos estacionamento, e de graça 👇\n- avaliação\n- corte").ok).toBe(false);
+  });
+
+  it.each([
+    "Temos estacionamento, e é gratuito para clientes 😊",
+    "Temos estacionamento, e é gratuito para clientes 😊 Quer marcar?",
+    "Temos estacionamento, e é gratuito para clientes :)",
+    "Temos estacionamento: grátis.",
+  ])("aceita guardar '%s' (correção 7)", (texto) => {
+    expect(conferir(texto).ok).toBe(true);
+  });
+
+  it.each([
+    "É grátis, o estacionamento também.",
+    "A avaliação é na clínica. É grátis e o café também.",
+    "Temos estacionamento, e de graça: \n- avaliação",
+  ])("recusa guardar '%s' (correção 7)", (texto) => {
+    expect(conferir(texto).ok).toBe(false);
   });
 });

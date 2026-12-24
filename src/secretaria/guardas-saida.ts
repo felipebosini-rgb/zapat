@@ -637,8 +637,19 @@ const WI_FI = /(?<![a-z])wi[- ]fi(?![a-z])/gu;
 // Comodidade colada depois do "grátis", sem vírgula: "é grátis o estacionamento", "não cobramos pelo café".
 const COMODIDADE_COLADA_DEPOIS =
   /^ +(?:nada +)?(?:(?:o|a|pelo|pela|de) +)?(?:estacionamento|estacionar|wifi|internet|cafe|cafezinho|agua)(?![a-z])/u;
-// Emoji conta como fim de frase (e o seletor U+FE0F). Dois-pontos não fecham a frase.
-const FIM_DE_FRASE = /[.!?;\n\r]|\p{Extended_Pictographic}|\uFE0F/gu;
+// Fim da frase do "grátis": ponto, "!", "?", quebra de linha e emoji (e o seletor U+FE0F). ";" e
+// dois-pontos não fecham a frase: a lista que vem depois deles é vista por `abreLista`.
+const FIM_DE_FRASE = /[.!?\n\r]|\p{Extended_Pictographic}|\uFE0F/gu;
+const PALAVRA_OU_NUMERO = /[\p{L}\p{N}]+/gu;
+// Sinais de lista logo depois da última palavra da frase. ":)" e ":(" (com ou sem hífen) são carinha.
+const DOIS_PONTOS_DE_LISTA = /:(?!-?[()])/u;
+// 👇 👉 ➡ ⬇: emoji que aponta para uma lista.
+const EMOJI_QUE_APONTA = /[\u{1F447}\u{1F449}\u27A1\u2B07]/u;
+// Ponto, "!" ou "?" fecham a frase. "..." não fecha: reticências seguidas de lista barram.
+const PONTO_QUE_FECHA = /^\s*[.!?](?!\.)/u;
+// Linha nova com marcador: "- ", "* ", "• ", "· ", "▪ ", "+ ", "1. ", "1) " ou emoji no começo.
+const LINHA_COM_MARCADOR =
+  /^[^\p{L}\p{N}]*[\n\r][^\S\r\n]*(?:[-*•·▪+] |\d+[.)] |\p{Extended_Pictographic})/u;
 
 /** A frase em volta de `inicio..fim`, sem os sinais que a fecham. */
 function limitesDaFrase(s: string, inicio: number, fim: number): readonly [number, number] {
@@ -660,15 +671,39 @@ function palavrasDe(trecho: string): string[] {
 }
 
 /**
+ * Depois da frase do "grátis", começa uma lista? Vale a pontuação entre a última palavra da frase (a que
+ * vem antes do ponto, do emoji ou da quebra de linha que a fecha) e a próxima letra ou número: dois-pontos,
+ * emoji que aponta ou linha nova com marcador. Ponto, "!" e "?" fecham a frase e não abrem lista.
+ * Uma passada por palavras e regex sem repetição aninhada: tempo proporcional ao texto.
+ */
+function abreLista(depois: string): boolean {
+  const fim = depois.search(FIM_DE_FRASE);
+  const frase = fim === -1 ? depois : depois.slice(0, fim);
+  let depoisDaUltimaPalavra = 0;
+  for (const palavra of frase.matchAll(PALAVRA_OU_NUMERO)) {
+    depoisDaUltimaPalavra = palavra.index + palavra[0].length;
+  }
+  const resto = depois.slice(depoisDaUltimaPalavra);
+  const pontuacao = /^[^\p{L}\p{N}]*/u.exec(resto)?.[0] ?? "";
+  if (DOIS_PONTOS_DE_LISTA.test(pontuacao) || EMOJI_QUE_APONTA.test(pontuacao)) {
+    return true;
+  }
+  if (PONTO_QUE_FECHA.test(resto)) {
+    return false;
+  }
+  return LINHA_COM_MARCADOR.test(resto);
+}
+
+/**
  * O "grátis" é de uma comodidade: a comodidade vem antes dele na frase ou colada depois ("não cobramos
- * pelo estacionamento"), e a frase inteira não tem palavra fora do vocabulário fechado. Dois-pontos não
- * fecham a frase, e a frase que termina em ":" barra. Lê palavra por palavra, em tempo proporcional ao texto.
+ * pelo estacionamento"), e a frase inteira não tem palavra fora do vocabulário fechado. Uma lista logo
+ * depois da frase barra (`abreLista`). Lê palavra por palavra, em tempo proporcional ao texto.
  */
 function gratuidadeDeComodidade(s: string, inicio: number, fim: number, achado: string): boolean {
   const [de, ate] = limitesDaFrase(s, inicio, fim);
   const trechoAntes = s.slice(de, inicio).replace(WI_FI, "wifi");
   const trechoDepois = s.slice(fim, ate).replace(WI_FI, "wifi");
-  if (/:\s*$/u.test(trechoDepois)) {
+  if (abreLista(s.slice(fim))) {
     return false;
   }
   const palavrasAntes = palavrasDe(trechoAntes);
