@@ -1,5 +1,8 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import { obterCofre } from "../../db/chaves.ts";
+import { comEmpresa as comEmpresaPadrao } from "../../db/com-empresa.ts";
 import { lerEmpresa } from "../../db/configuracao.ts";
+import { criarRespostas } from "../../db/respostas.ts";
 import { lerConfigSecretaria, lerDadosDaEmpresa } from "../../db/secretaria-config.ts";
 import {
   abrirOuAcharConversa,
@@ -390,13 +393,35 @@ ${custo === null || conversa === null ? "" : blocoDeCusto(conversa, custo, fuso)
     }
     // O mesmo contexto congelado que a secretária monta ao abrir uma conversa pela porta de canal
     // (o teste T2 confere que são iguais). O telefone é um número do prefixo reservado dos testes.
+    // As respostas do negócio, do mesmo jeito que a porta de canal lê (fatia 2.1c-3): se não leu, abre
+    // sem elas e só o tipo do erro vai ao log.
+    let respostas: { pergunta: string; texto: string }[] = [];
+    try {
+      respostas = (
+        await criarRespostas({ comEmpresa: comEmpresaPadrao, cofre: obterCofre() }).respostasAtivas(
+          empresaId,
+        )
+      ).map((r) => ({ pergunta: r.pergunta, texto: r.texto }));
+    } catch (erro) {
+      const nome = (erro as { name?: unknown }).name;
+      req.log.warn(
+        { tipo: typeof nome === "string" ? nome : "Error" },
+        "falha ao ler as respostas do negócio; conversa de teste aberta sem elas",
+      );
+    }
     const aberta = await abrirOuAcharConversa({
       empresaId,
       canal: "simulador",
       telefone: novoTelefoneDeTeste(),
       iniciadaPor: sessao.contaId,
       modeloInicial: modeloInicial(req.server.painel.configSecretaria),
-      contextoEmpresa: montarContextoDaConversa(dados, config, config.nomeAtendente, ligados),
+      contextoEmpresa: montarContextoDaConversa(
+        dados,
+        config,
+        config.nomeAtendente,
+        ligados,
+        respostas,
+      ),
       versaoPrompt: VERSAO_DO_PROMPT,
       ...(ligados ? { orcamentosLigados: true } : {}),
     });

@@ -83,12 +83,15 @@ export const MOTIVOS_DONO = [
 ] as const;
 export type MotivoDono = (typeof MOTIVOS_DONO)[number];
 
-/** Os que o modelo pode escolher em `chamar_dono`; os demais são do sistema. */
+/**
+ * Os que o modelo pode escolher em `chamar_dono`; os demais são do sistema. `nao_sei_responder` é do
+ * sistema desde "responda assim sempre": a dúvida sobre o negócio vai por `perguntar_ao_dono`, e a
+ * guarda barrada duas vezes continua com o motivo `nao_sei_responder` (ver `MOTIVOS_DONO`).
+ */
 export const MOTIVOS_DONO_DO_MODELO = [
   "desconto",
   "orcamento",
   "pedido_do_cliente",
-  "nao_sei_responder",
   "reclamacao",
   "outro",
 ] as const satisfies readonly MotivoDono[];

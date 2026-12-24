@@ -1,7 +1,7 @@
 /**
- * As 9 ferramentas da secretária (plano 8), as 4 dos orçamentos (fatia 2.1a, só para conversa com
- * orçamentos ligados) e o executor. O modelo só PEDE; quem executa, com as
- * travas da agenda (R1, R3, R4, R5, R10, R12), é o backend.
+ * As 10 ferramentas da secretária (plano 8; a 10ª, `perguntar_ao_dono`, é da fatia 2.1c-3), as 4
+ * dos orçamentos (fatia 2.1a, só para conversa com orçamentos ligados) e o executor. O modelo só
+ * PEDE; quem executa, com as travas da agenda (R1, R3, R4, R5, R10, R12), é o backend.
  *
  * Regras que este arquivo cumpre:
  *  - nenhuma ferramenta tem campo de empresa, telefone, cliente, preço ou desconto: tudo isso vem
@@ -14,6 +14,7 @@
  *  - nada aqui lê `e.message` nem registra a entrada da ferramenta: o log leva só tipo e código.
  */
 import { z } from "zod";
+import { ErroRespostas, type Respostas } from "../db/respostas.ts";
 import {
   ErroSecretariaAgenda,
   type PropostaAberta,
@@ -34,6 +35,7 @@ import {
   type RespostaOrcamento,
   rotuloDoPreco,
 } from "../dominio/orcamentos.ts";
+import { temContato, textoTemValor } from "../dominio/respostas.ts";
 import {
   type ContextoConversa,
   MOTIVOS_DONO_DO_MODELO,
@@ -86,6 +88,7 @@ export const NOMES_FERRAMENTAS = [
   "remarcar",
   "cancelar",
   "chamar_dono",
+  "perguntar_ao_dono",
   "pedir_reforco",
 ] as const;
 export type NomeFerramenta = (typeof NOMES_FERRAMENTAS)[number];
@@ -177,7 +180,7 @@ const DEFINICOES_BRUTAS: readonly DefinicaoFerramenta[] = [
   {
     name: "chamar_dono",
     description:
-      "Passa a conversa para o responsável pelo negócio: pedido de desconto ou orçamento, reclamação, assunto delicado, o cliente pediu para falar com o responsável ou você não sabe responder. Depois de chamar, avise o cliente de que o responsável vai continuar o atendimento; você não responde mais nesta conversa.",
+      "Passa a conversa para o responsável pelo negócio: pedido de desconto ou orçamento, reclamação, assunto delicado ou o cliente pediu para falar com o responsável. Dúvida sobre o negócio não é aqui: use perguntar_ao_dono. Depois de chamar, avise o cliente de que o responsável vai continuar o atendimento; você não responde mais nesta conversa.",
     input_schema: esquema(
       {
         motivo: { type: "string", enum: [...MOTIVOS_DONO_DO_MODELO] },
@@ -187,6 +190,20 @@ const DEFINICOES_BRUTAS: readonly DefinicaoFerramenta[] = [
         },
       },
       ["motivo", "resumo"],
+    ),
+  },
+  {
+    name: "perguntar_ao_dono",
+    description:
+      "Registra para o responsável uma dúvida do cliente SOBRE O NEGÓCIO que não está nas informações do negócio nem nas respostas do negócio (por exemplo, se tem estacionamento ou se aceita animal). Não cala a conversa: diga ao cliente que vai confirmar com o responsável e avisar por aqui, e continue atendendo o resto. Escreva a pergunta de forma geral e curta (até 200 letras), sem nome, telefone nem outro dado do cliente. Uma chamada por dúvida. Preço, desconto, orçamento, reclamação e pedido para falar com o responsável não são por aqui.",
+    input_schema: esquema(
+      {
+        pergunta: {
+          type: "string",
+          description: "A dúvida, como uma pergunta geral. Exemplo: Tem estacionamento?",
+        },
+      },
+      ["pergunta"],
     ),
   },
   {
@@ -202,7 +219,7 @@ const DEFINICOES_BRUTAS: readonly DefinicaoFerramenta[] = [
   },
 ];
 
-/** As 9 ferramentas, em ordem fixa e com as chaves ordenadas. */
+/** As 10 ferramentas, em ordem fixa e com as chaves ordenadas. */
 export const DEFINICOES_FERRAMENTAS: readonly DefinicaoFerramenta[] =
   DEFINICOES_BRUTAS.map(ordenar);
 
@@ -283,7 +300,7 @@ const DEFINICOES_ORCAMENTO_BRUTAS: readonly DefinicaoFerramenta[] = [
   },
 ];
 
-/** As 4 dos orçamentos, em ordem fixa e com as chaves ordenadas; vão depois das 9 no pedido. */
+/** As 4 dos orçamentos, em ordem fixa e com as chaves ordenadas; vão depois das 10 no pedido. */
 export const DEFINICOES_ORCAMENTO: readonly DefinicaoFerramenta[] =
   DEFINICOES_ORCAMENTO_BRUTAS.map(ordenar);
 
@@ -316,6 +333,7 @@ const ESQUEMAS = {
     motivo: z.enum(MOTIVOS_DONO_DO_MODELO),
     resumo: z.string().min(1).max(RESUMO_AVISO_MAX),
   }),
+  perguntar_ao_dono: z.strictObject({ pergunta: z.string().max(2000) }),
   pedir_reforco: z.strictObject({ motivo: z.string().min(1).max(200) }),
 } as const satisfies Record<NomeFerramenta, z.ZodType>;
 
@@ -359,7 +377,8 @@ export function ehVezPerdida(erro: unknown): boolean {
   return (
     (erro instanceof ErroSecretaria ||
       erro instanceof ErroSecretariaAgenda ||
-      erro instanceof ErroSecretariaOrcamentos) &&
+      erro instanceof ErroSecretariaOrcamentos ||
+      erro instanceof ErroRespostas) &&
     erro.codigo === "vez_perdida"
   );
 }
@@ -386,6 +405,11 @@ export interface AmbienteFerramentas {
    * ferramentas novas dão `ferramenta_desconhecida` e `ver_servicos` fica como era.
    */
   readonly orcamentos?: OrcamentosDoAmbiente;
+  /**
+   * As respostas do negócio (fatia 2.1c-3). Ausente: `perguntar_ao_dono` dá `ferramenta_desconhecida`.
+   * A pergunta entra só pela vez do turno (`criarPergunta`); nada disso vem do modelo.
+   */
+  readonly respostas?: Pick<Respostas, "criarPergunta">;
   /** Estado do turno que as ferramentas leem e escrevem. */
   readonly turno: {
     chamouDono: boolean;
@@ -471,7 +495,8 @@ function recusaDoErro(amb: AmbienteFerramentas, nome: string, erro: unknown): Re
       codigo:
         erro instanceof ErroSecretaria ||
         erro instanceof ErroSecretariaAgenda ||
-        erro instanceof ErroSecretariaOrcamentos
+        erro instanceof ErroSecretariaOrcamentos ||
+        erro instanceof ErroRespostas
           ? erro.codigo
           : "inesperado",
     },
@@ -725,6 +750,37 @@ async function executar(
       return ok({ ok: true, orientacao: ORIENTACAO_DONO });
     }
 
+    case "perguntar_ao_dono": {
+      if (amb.respostas === undefined) {
+        return recusa("ferramenta_desconhecida");
+      }
+      // Quebras de linha e espaços repetidos viram um espaço só: a pergunta é uma linha.
+      const pergunta = String(e.pergunta).replace(/\s+/gu, " ").trim();
+      if (textoTemValor(pergunta) || temContato(pergunta)) {
+        return recusa(
+          "pergunta_com_valor_ou_contato",
+          "Escreva a pergunta sem valor, telefone ou e-mail. Preço, desconto e orçamento não são por aqui.",
+        );
+      }
+      const r = await amb.respostas.criarPergunta(vez, pergunta);
+      if (r === "limite") {
+        return ok({
+          situacao: "limite",
+          proximo_passo:
+            "Já há 3 perguntas deste cliente esperando. Diga que o responsável ainda vai responder. Não registre outra.",
+        });
+      }
+      if (r === "invalida") {
+        return recusa("pergunta_invalida", "Escreva uma pergunta só, curta, com até 200 letras.");
+      }
+      // `criada` e `repetida`: a mesma resposta ao cliente (a repetida não grava outra linha).
+      return ok({
+        situacao: "registrada",
+        proximo_passo:
+          "Pergunta registrada. Diga ao cliente que vai confirmar com o responsável e avisar por aqui, e continue atendendo o resto.",
+      });
+    }
+
     case "pedir_reforco": {
       const situacao = await amb.pedirReforco();
       return ok({
@@ -791,6 +847,11 @@ const SITUACAO_DO_ORCAMENTO: Readonly<Record<EstadoOrcamento, string>> = {
 const ORIENTACAO_PEDIDO =
   "Diga ao cliente que o responsável vai passar o valor por aqui, depois de analisar o pedido. Não estime nem cite valor algum; você pode continuar atendendo outros assuntos.";
 
+// Sem ela, "vencido" não diz o que fazer e a secretária só diz que o valor não chegou (orc-07 caiu de 8
+// em 12 para 0 em 12 com o prompt novo, 23/12/2026). Os outros estados não ganham a chave.
+const ORIENTACAO_VENCIDO =
+  "O prazo deste orçamento passou e o valor não vale mais. Diga isso ao cliente, sem citar o valor, e ofereça pedir um novo orçamento com pedir_orcamento.";
+
 async function executarFerramentaDeOrcamento(
   amb: AmbienteFerramentas,
   nome: NomeFerramentaOrcamento,
@@ -833,6 +894,7 @@ async function executarOrcamento(
           situacao: SITUACAO_DO_ORCAMENTO[o.estado],
           ...(o.valorCentavos === null ? {} : { valor: formatarReais(o.valorCentavos) }),
           ...(o.validoAteRotulo === null ? {} : { valido_ate: o.validoAteRotulo }),
+          ...(o.estado === "vencido" ? { orientacao: ORIENTACAO_VENCIDO } : {}),
         })),
         ...(lista.length === 0 ? { observacao: "Este cliente não tem orçamentos." } : {}),
       });

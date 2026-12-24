@@ -31,7 +31,11 @@ import {
   temContato,
   textoTemValor,
 } from "../dominio/respostas.ts";
-import { aplicarGuardas, type MotivoBarrado } from "../secretaria/guardas-saida.ts";
+import {
+  aplicarGuardas,
+  type MotivoBarrado,
+  tirarGratuidades,
+} from "../secretaria/guardas-saida.ts";
 import { textoTemFecho } from "./mudancas-conversa.ts";
 
 export type MotivoDaResposta = "vazia" | "longa" | "valor" | "contato" | "texto_recusado";
@@ -42,6 +46,10 @@ export type ConferenciaDaResposta =
 
 const FRASE_VALOR_FINAL =
   "Preço fica na tabela de serviços, porque escrito em dois lugares ele fica velho em um deles.";
+
+// Grátis que é só gratuidade (sem outro preço na frase): o serviço de graça vai na tabela de serviços.
+const FRASE_GRATUIDADE =
+  "Serviço de graça também é preço, então fica na tabela de serviços. Aqui posso guardar grátis só para estacionamento, wi-fi, internet, café e água.";
 
 const FRASE_CONTATO =
   "Não guardo telefone, documento nem e-mail numa resposta. Se for o contato do negócio, coloque nas informações do negócio.";
@@ -66,7 +74,10 @@ const FRASES: Readonly<Record<Campo, Record<MotivoDaResposta, string>>> = {
 
 type Campo = "texto" | "pergunta";
 
-type Conferido = { ok: true; valor: string } | { ok: false; motivo: MotivoDaResposta };
+/** `porGratuidade`: o motivo `valor` só vem de "grátis" e parecidos (frase própria, ver `FRASE_GRATUIDADE`). */
+type Recusa = { ok: false; motivo: MotivoDaResposta; porGratuidade: boolean };
+
+type Conferido = { ok: true; valor: string } | Recusa;
 
 /** Motivos da guarda de saída que são preço (R4). Os outros (R7, negação) são texto recusado. */
 const MOTIVOS_DE_PRECO: ReadonlySet<MotivoBarrado> = new Set<MotivoBarrado>([
@@ -76,10 +87,23 @@ const MOTIVOS_DE_PRECO: ReadonlySet<MotivoBarrado> = new Set<MotivoBarrado>([
   "percentual",
 ]);
 
-const recusa = (motivo: MotivoDaResposta): { ok: false; motivo: MotivoDaResposta } => ({
+const recusa = (motivo: MotivoDaResposta, porGratuidade = false): Recusa => ({
   ok: false,
   motivo,
+  porGratuidade,
 });
+
+/**
+ * O valor só vem de "grátis" ou parecidos: o texto não tem número nem extenso de preço, e sem as
+ * gratuidades a guarda não barra por preço. `avaliado` é o que a guarda leu (com "custa " antes dos
+ * números, quando a pergunta fala de preço).
+ */
+function soPelaGratuidade(canonico: string, avaliado: string): boolean {
+  return (
+    !textoTemValor(canonico) &&
+    !motivosDaGuarda(tirarGratuidades(avaliado)).some((m) => MOTIVOS_DE_PRECO.has(m))
+  );
+}
 
 /**
  * Palavras que dizem que a pergunta é sobre preço. Sem acento, minúsculas, palavra inteira. "Quanto"
@@ -168,6 +192,10 @@ function decimalComoPreco(
   return data || horario ? m : `${inteiro},${centavos}`;
 }
 
+// Algarismos que não vêm logo depois de algarismo, `/`, `:`, `.` ou `,`, e que não são a parte inteira
+// de um "8.30" que sobrou com ponto (horário ou data, que não ganha "custa").
+const ALGARISMOS_DE_PRECO = /(?<![\p{Nd}/:.,])\p{Nd}+(?!\p{Nd})(?!\.\p{Nd}{2}(?!\p{Nd}))/gu;
+
 /**
  * O texto com "custa " antes de cada número: algarismos (que não vêm logo depois de algarismo, `/`,
  * `:`, `.` ou `,`) e a primeira palavra de cada número por extenso. Só serve para a guarda ler o
@@ -176,7 +204,7 @@ function decimalComoPreco(
 function comCusta(texto: string): string {
   return texto
     .replace(DECIMAL_COM_PONTO, decimalComoPreco)
-    .replace(/(?<![\p{Nd}/:.,])\p{Nd}+/gu, (n) => `custa ${n}`)
+    .replace(ALGARISMOS_DE_PRECO, (n) => `custa ${n}`)
     .replace(NUMERO_POR_EXTENSO, (n) => `custa ${n}`);
 }
 
@@ -201,7 +229,7 @@ function motivosDaGuarda(texto: string): MotivoBarrado[] {
 function conferirConteudo(canonico: string, guardar: boolean): Conferido {
   const motivos = motivosDaGuarda(canonico);
   if (textoTemValor(canonico) || motivos.some((m) => MOTIVOS_DE_PRECO.has(m))) {
-    return recusa("valor");
+    return recusa("valor", soPelaGratuidade(canonico, canonico));
   }
   if (guardar && temContato(canonico)) {
     return recusa("contato");
@@ -228,8 +256,9 @@ function conferirTexto(bruto: unknown, guardar: boolean, precoNaPergunta: boolea
   if (canonico === null) {
     return recusa("texto_recusado");
   }
-  if (precoNaPergunta && motivosDaGuarda(comCusta(canonico)).some((m) => MOTIVOS_DE_PRECO.has(m))) {
-    return recusa("valor");
+  const lidoComCusta = comCusta(canonico);
+  if (precoNaPergunta && motivosDaGuarda(lidoComCusta).some((m) => MOTIVOS_DE_PRECO.has(m))) {
+    return recusa("valor", soPelaGratuidade(canonico, lidoComCusta));
   }
   return conferirConteudo(canonico, guardar);
 }
@@ -253,6 +282,14 @@ function conferirPergunta(bruto: unknown): Conferido {
   return conferirConteudo(canonico, true);
 }
 
+/** A frase da recusa: a de gratuidade quando o motivo `valor` vem só de "grátis" (texto e pergunta). */
+function fraseDaRecusa(campo: Campo, r: Recusa): string {
+  if (r.motivo === "valor" && r.porGratuidade) {
+    return FRASE_GRATUIDADE;
+  }
+  return FRASES[campo][r.motivo];
+}
+
 export function conferirResposta(e: {
   texto: unknown;
   perguntaOriginal: string;
@@ -265,7 +302,12 @@ export function conferirResposta(e: {
 
   const texto = conferirTexto(e.texto, guardar, precoNaPergunta);
   if (!texto.ok) {
-    return { ok: false, campo: "texto", motivo: texto.motivo, frase: FRASES.texto[texto.motivo] };
+    return {
+      ok: false,
+      campo: "texto",
+      motivo: texto.motivo,
+      frase: fraseDaRecusa("texto", texto),
+    };
   }
 
   if (!guardar) {
@@ -278,7 +320,7 @@ export function conferirResposta(e: {
       ok: false,
       campo: "pergunta",
       motivo: pergunta.motivo,
-      frase: FRASES.pergunta[pergunta.motivo],
+      frase: fraseDaRecusa("pergunta", pergunta),
     };
   }
   return { ok: true, texto: texto.valor, perguntaGuardada: pergunta.valor };

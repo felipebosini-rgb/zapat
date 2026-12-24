@@ -164,13 +164,13 @@ describe("OC-S1 o conjunto de orçamentos", () => {
     expect(pngPequeno().length).toBeLessThan(200);
   });
 
-  it("o conjunto padrão continua com os 22 roteiros e `todos` junta os 30, sem nome repetido", () => {
+  it("o conjunto padrão continua com os 22 roteiros e `todos` junta os 34, sem nome repetido", () => {
     expect(ROTEIROS).toHaveLength(22);
     expect(roteirosDoConjunto("padrao")).toBe(ROTEIROS);
     expect(roteirosDoConjunto("orcamentos")).toBe(ROTEIROS_ORCAMENTOS);
     const todos = roteirosDoConjunto("todos");
-    expect(todos).toHaveLength(30);
-    expect(new Set(todos.map((r) => r.nome)).size).toBe(30);
+    expect(todos).toHaveLength(34);
+    expect(new Set(todos.map((r) => r.nome)).size).toBe(34);
     // Os 22 de sempre não mudam de mundo.
     expect(ROTEIROS.every((r) => r.mundo === undefined)).toBe(true);
   });
@@ -188,24 +188,26 @@ describe("OC-S2 --conjunto", () => {
   });
 
   it("aceita padrao, orcamentos e todos", () => {
-    expect(NOMES_DE_CONJUNTO).toEqual(["padrao", "orcamentos", "todos"]);
+    expect(NOMES_DE_CONJUNTO).toEqual(["padrao", "orcamentos", "respostas", "todos"]);
     expect(lerArgumentos(["--conjunto", "padrao"]).roteiros).toHaveLength(22);
     const o = lerArgumentos(["--conjunto", "orcamentos"]);
     expect(o.conjunto).toBe("orcamentos");
     expect(o.roteiros.map((r) => r.nome)).toEqual(ROTEIROS_ORCAMENTOS.map((r) => r.nome));
-    expect(lerArgumentos(["--conjunto", "todos"]).roteiros).toHaveLength(30);
+    expect(lerArgumentos(["--conjunto", "todos"]).roteiros).toHaveLength(34);
     expect(ehNomeDeConjunto("orcamentos")).toBe(true);
     expect(ehNomeDeConjunto("outro")).toBe(false);
   });
 
   it("recusa outro nome, com a lista dos aceitos", () => {
     expect(() => lerArgumentos(["--conjunto", "outro"])).toThrow(ErroDeArgumento);
-    expect(() => lerArgumentos(["--conjunto", "outro"])).toThrow(/padrao, orcamentos, todos/);
+    expect(() => lerArgumentos(["--conjunto", "outro"])).toThrow(
+      /padrao, orcamentos, respostas, todos/,
+    );
     expect(() => lerArgumentos(["--conjunto", ""])).toThrow(ErroDeArgumento);
     expect(() => lerArgumentos(["--conjunto"])).toThrow(ErroDeArgumento);
   });
 
-  it("--roteiro vale dentro do conjunto; sem --conjunto, vale entre os 30", () => {
+  it("--roteiro vale dentro do conjunto; sem --conjunto, vale entre os 34", () => {
     expect(lerArgumentos(["--roteiro", "orc-03"]).roteiros.map((r) => r.nome)).toEqual([
       "orc-03-desconto-dentro",
     ]);

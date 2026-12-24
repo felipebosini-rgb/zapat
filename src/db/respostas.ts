@@ -35,8 +35,8 @@ import {
 } from "../dominio/respostas.ts";
 import { type ContextoConversa, VEZ_VALIDADE_MINUTOS } from "../dominio/secretaria.ts";
 import { lerUuid } from "../dominio/uuid.ts";
-import type { CifradorEmpresa, Cofre } from "./chaves.ts";
-import type { ComEmpresa, Transacao } from "./com-empresa.ts";
+import { type CifradorEmpresa, type Cofre, obterCofre } from "./chaves.ts";
+import { type ComEmpresa, comEmpresa as comEmpresaPadrao, type Transacao } from "./com-empresa.ts";
 import { type EntregaFeita, entregarMensagem } from "./entrega-cliente.ts";
 import { ErroEmpresaInexistente } from "./erros-plataforma.ts";
 import { travarMudancasDaEmpresa } from "./ligacao-comum.ts";
@@ -136,6 +136,24 @@ export type ResultadoMudar =
 export type ResultadoDispensar =
   { readonly ok: true } | { readonly ok: false; readonly motivo: "ja_decidido" | "nao_encontrado" };
 
+/** Uma resposta com a situação dela (a tela do painel mostra as desativadas também). */
+export interface RespostaComSituacao extends RespostaGuardada {
+  readonly ativa: boolean;
+}
+
+/** Uma pergunta por id, de qualquer estado (a tela decide o que mostrar). */
+export interface PerguntaPorId {
+  readonly id: string;
+  /** A pergunta decifrada, ou "indisponível" quando não decifra (ver `legivel`). */
+  readonly pergunta: string;
+  /** `false` quando a pergunta do cliente não decifra: a tela não mostra formulário. */
+  readonly legivel: boolean;
+  readonly estado: string;
+  readonly criadaEm: Date;
+  readonly janelaAberta: boolean;
+  readonly teste: boolean;
+}
+
 /** A pergunta cabe e vira registro, foi repetida, bateu no limite, ou não serve. */
 export type ResultadoCriarPergunta = "criada" | "repetida" | "limite" | "invalida";
 
@@ -168,6 +186,17 @@ export interface Respostas {
     perguntaId: string,
     conta: ContaId,
   ): Promise<ResultadoDispensar>;
+  /** Todas as respostas (ativas primeiro) e quantas letras as ativas ocupam no contexto. */
+  todasAsRespostas(empresaId: EmpresaId): Promise<{
+    readonly respostas: readonly RespostaComSituacao[];
+    readonly usadas: number;
+  }>;
+  /** A resposta do id (ativa ou não), ou `null` (uuid torto, inexistente ou de outra empresa). */
+  respostaPorId(empresaId: EmpresaId, id: string): Promise<RespostaComSituacao | null>;
+  /** A pergunta do id, de qualquer estado, ou `null` (uuid torto, inexistente ou de outra empresa). */
+  perguntaPorId(empresaId: EmpresaId, id: string): Promise<PerguntaPorId | null>;
+  /** Quantas perguntas esperam o dono nesta empresa. */
+  contarPerguntas(empresaId: EmpresaId): Promise<number>;
 }
 
 export interface OpcoesRespostas {
@@ -195,6 +224,14 @@ function exigirPessoa(conta: unknown): ContaId {
   }
   return id;
 }
+
+/**
+ * A janela de 24 horas do telefone da pergunta, no mesmo canal da conversa dela (aliases `p` e `c`).
+ * Usada por `perguntasEsperando` e `perguntaPorId`: uma expressão só, para as duas telas concordarem.
+ */
+const JANELA_ABERTA_SQL = `EXISTS (SELECT 1 FROM public.conversas o
+                           WHERE o.empresa_id = p.empresa_id AND o.telefone_indice = p.telefone_indice
+                             AND o.canal = c.canal AND o.janela_fim > clock_timestamp())`;
 
 /** Decifra a pergunta do cliente; `null` se não decifra (quem chama decide o que fazer com ele). */
 function decifrarPergunta(cifrador: CifradorEmpresa, valor: Buffer): string | null {
@@ -449,9 +486,7 @@ export function criarRespostas({ comEmpresa, cofre }: OpcoesRespostas): Resposta
           teste: boolean;
         }>(
           `SELECT p.id, p.pergunta, p.criada_em,
-                  EXISTS (SELECT 1 FROM public.conversas o
-                           WHERE o.empresa_id = p.empresa_id AND o.telefone_indice = p.telefone_indice
-                             AND o.canal = c.canal AND o.janela_fim > clock_timestamp()) AS janela_aberta,
+                  ${JANELA_ABERTA_SQL} AS janela_aberta,
                   c.teste
              FROM public.perguntas_ao_dono p
              JOIN public.conversas c ON c.empresa_id = p.empresa_id AND c.id = p.conversa_id
@@ -755,5 +790,131 @@ export function criarRespostas({ comEmpresa, cofre }: OpcoesRespostas): Resposta
         conta,
       );
     },
+
+    async todasAsRespostas(empresaId) {
+      const { respostas, usadas } = await naEmpresa(empresaId, async (tx) => {
+        const linhas = await tx.query<{
+          id: string;
+          pergunta: string;
+          texto: string;
+          ativa: boolean;
+        }>(
+          `SELECT id, pergunta, texto, ativa FROM public.respostas_guardadas
+            WHERE empresa_id = $1
+            ORDER BY ativa DESC, criada_em, id`,
+          [empresaId],
+        );
+        const soma = await tx.query<{ usadas: number }>(
+          "SELECT app.tamanho_das_respostas() AS usadas",
+        );
+        return { respostas: linhas.rows, usadas: soma.rows[0]?.usadas ?? 0 };
+      });
+      return {
+        respostas: respostas.map((r) => ({
+          id: r.id,
+          pergunta: r.pergunta,
+          texto: r.texto,
+          ativa: r.ativa,
+        })),
+        usadas,
+      };
+    },
+
+    async respostaPorId(empresaId, id) {
+      const uuid = lerUuid(id);
+      if (uuid === null) {
+        return null;
+      }
+      const { rows } = await naEmpresa(empresaId, (tx) =>
+        tx.query<{ id: string; pergunta: string; texto: string; ativa: boolean }>(
+          `SELECT id, pergunta, texto, ativa FROM public.respostas_guardadas
+            WHERE empresa_id = $1 AND id = $2`,
+          [empresaId, uuid],
+        ),
+      );
+      const r = rows[0];
+      return r === undefined
+        ? null
+        : { id: r.id, pergunta: r.pergunta, texto: r.texto, ativa: r.ativa };
+    },
+
+    async perguntaPorId(empresaId, id) {
+      const uuid = lerUuid(id);
+      if (uuid === null) {
+        return null;
+      }
+      const cifrador = await cifradorDaEmpresa(empresaId);
+      if (cifrador === null) {
+        return null;
+      }
+      const linha = await naEmpresa(empresaId, async (tx) => {
+        const { rows } = await tx.query<{
+          id: string;
+          pergunta: Buffer;
+          estado: string;
+          criada_em: Date;
+          janela_aberta: boolean;
+          teste: boolean;
+        }>(
+          `SELECT p.id, p.pergunta, p.estado, p.criada_em,
+                  ${JANELA_ABERTA_SQL} AS janela_aberta,
+                  c.teste
+             FROM public.perguntas_ao_dono p
+             JOIN public.conversas c ON c.empresa_id = p.empresa_id AND c.id = p.conversa_id
+            WHERE p.empresa_id = $1 AND p.id = $2`,
+          [empresaId, uuid],
+        );
+        return rows[0];
+      });
+      if (linha === undefined) {
+        return null;
+      }
+      const texto = decifrarPergunta(cifrador, linha.pergunta);
+      return {
+        id: linha.id,
+        pergunta: texto ?? INDISPONIVEL,
+        legivel: texto !== null,
+        estado: linha.estado,
+        criadaEm: linha.criada_em,
+        janelaAberta: linha.janela_aberta,
+        teste: linha.teste,
+      };
+    },
+
+    async contarPerguntas(empresaId) {
+      const { rows } = await naEmpresa(empresaId, (tx) =>
+        tx.query<{ n: number }>(
+          `SELECT count(*)::int AS n FROM public.perguntas_ao_dono
+            WHERE empresa_id = $1 AND estado = 'esperando'`,
+          [empresaId],
+        ),
+      );
+      return rows[0]?.n ?? 0;
+    },
   };
 }
+
+// ---------------------------------------------------------------------------------------------
+// Atalhos para as rotas e para o painel (o mesmo molde de `secretaria-painel.ts`)
+// ---------------------------------------------------------------------------------------------
+
+const padrao = (): Respostas =>
+  criarRespostas({ comEmpresa: comEmpresaPadrao, cofre: obterCofre() });
+
+export const perguntasEsperando: Respostas["perguntasEsperando"] = (empresaId, limite) =>
+  padrao().perguntasEsperando(empresaId, limite);
+export const respostasAtivas: Respostas["respostasAtivas"] = (empresaId) =>
+  padrao().respostasAtivas(empresaId);
+export const responderPeloPainel: Respostas["responderPeloPainel"] = (p) =>
+  padrao().responderPeloPainel(p);
+export const mudarPeloPainel: Respostas["mudarPeloPainel"] = (p) => padrao().mudarPeloPainel(p);
+export const dispensarPergunta: Respostas["dispensarPergunta"] = (empresaId, perguntaId, conta) =>
+  padrao().dispensarPergunta(empresaId, perguntaId, conta);
+export const todasAsRespostas: Respostas["todasAsRespostas"] = (empresaId) =>
+  padrao().todasAsRespostas(empresaId);
+export const respostaPorId: Respostas["respostaPorId"] = (empresaId, id) =>
+  padrao().respostaPorId(empresaId, id);
+export const perguntaPorId: Respostas["perguntaPorId"] = (empresaId, id) =>
+  padrao().perguntaPorId(empresaId, id);
+export const contarPerguntas: Respostas["contarPerguntas"] = (empresaId) =>
+  padrao().contarPerguntas(empresaId);

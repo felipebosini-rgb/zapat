@@ -2,7 +2,7 @@
  * Suíte de conversas reais da secretária (plano 13): roda os roteiros contra a API da Anthropic, com
  * o banco de testes, e imprime o relatório. Custa dinheiro de verdade e NUNCA roda no CI. O conjunto
  * `padrao` são os 22 roteiros de sempre; `--conjunto orcamentos` roda os 8 da fatia de orçamentos e
- * `--conjunto todos` os 30.
+ * `--conjunto respostas` os 4 da fatia de respostas; `--conjunto todos` os 34.
  *
  * Uso: `pnpm secretaria:suite [--conjunto ...] [--modo ...] [--roteiro ...] [--saida arquivo.md]
  * [--esforco ...] [--aviso ...]` (veja `--ajuda`). Sem `ANTHROPIC_API_KEY` a suíte é pulada e o código de saída é 0.

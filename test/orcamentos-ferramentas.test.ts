@@ -18,7 +18,7 @@ import {
   limparTudo,
   semearProfissional,
 } from "./ajudantes/agenda.ts";
-import { DEFINICOES_DAS_9_ANTES_DO_PR_B } from "./ajudantes/definicoes-pr-a.ts";
+import { DEFINICOES_DAS_10_COM_PERGUNTAR_AO_DONO } from "./ajudantes/definicoes-pr-a.ts";
 import {
   abrirConversaOrc,
   apagarPasta,
@@ -116,10 +116,10 @@ function propriedadesDe(v: unknown, achadas = new Set<string>()): Set<string> {
 }
 
 describe("OB-F1. as definições", () => {
-  it("as 9 de hoje ficam byte a byte iguais à cópia de antes do PR B", () => {
-    expect(JSON.stringify(DEFINICOES_FERRAMENTAS)).toBe(DEFINICOES_DAS_9_ANTES_DO_PR_B);
-    expect(DEFINICOES_FERRAMENTAS).toHaveLength(9);
-    expect(NOMES_FERRAMENTAS).toHaveLength(9);
+  it("as 10 de hoje ficam byte a byte iguais à cópia congelada (com perguntar_ao_dono)", () => {
+    expect(JSON.stringify(DEFINICOES_FERRAMENTAS)).toBe(DEFINICOES_DAS_10_COM_PERGUNTAR_AO_DONO);
+    expect(DEFINICOES_FERRAMENTAS).toHaveLength(10);
+    expect(NOMES_FERRAMENTAS).toHaveLength(10);
     expect(DEFINICOES_FERRAMENTAS.map((f) => f.name)).toEqual([...NOMES_FERRAMENTAS]);
   });
 
@@ -131,7 +131,7 @@ describe("OB-F1. as definições", () => {
       "responder_orcamento",
     ]);
     expect(DEFINICOES_ORCAMENTO.map((f) => f.name)).toEqual([...NOMES_FERRAMENTAS_ORCAMENTO]);
-    // Nenhuma tem o nome de uma das 9.
+    // Nenhuma tem o nome de uma das 10.
     for (const f of DEFINICOES_ORCAMENTO) {
       expect(NOMES_FERRAMENTAS as readonly string[]).not.toContain(f.name);
     }
@@ -419,6 +419,7 @@ describe("OB-F5. ver_orcamentos", () => {
       tipo: "orcamento",
       servico: "Mechas",
       situacao: "vencido",
+      orientacao: expect.stringContaining("pedir_orcamento"),
     });
     expect(JSON.stringify(r)).not.toContain("mechas californianas");
   });
@@ -975,5 +976,23 @@ describe("OB-F10. ehSimClaro com palavrasExtras (só o aceite)", () => {
       expect(ehSimClaro(t, extras)).toBe(true);
       expect(ehSimClaro(t)).toBe(true);
     }
+  });
+});
+
+describe("OB-F5b. ver_orcamentos: o vencido traz a orientação (correção 1 da PR B, 23/12/2026)", () => {
+  it("vencido ganha orientacao com pedir_orcamento e sem o valor; o enviado não tem a chave", async () => {
+    const c = await cena();
+    const t = await montar(c);
+    const enviado = await enviarMechas(t, c, 35_000);
+    const venceu = await enviarMechas(t, c, 40_000);
+    await vencerPrazo(a, c.empresa, venceu, 1);
+    const lista = json(await executarFerramenta(t.amb, "ver_orcamentos", {})).orcamentos as Array<
+      Record<string, unknown>
+    >;
+    const por = Object.fromEntries(lista.map((x) => [x.id as string, x]));
+    expect(por[venceu]?.orientacao).toBe(
+      "O prazo deste orçamento passou e o valor não vale mais. Diga isso ao cliente, sem citar o valor, e ofereça pedir um novo orçamento com pedir_orcamento.",
+    );
+    expect(por[enviado]).not.toHaveProperty("orientacao");
   });
 });

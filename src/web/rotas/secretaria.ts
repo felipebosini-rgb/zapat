@@ -1,5 +1,6 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { lerEmpresa } from "../../db/configuracao.ts";
+import { contarPerguntas } from "../../db/respostas.ts";
 import { lerConfigSecretaria, salvarConfigSecretaria } from "../../db/secretaria-config.ts";
 import { liberarConversa, usoDoMes } from "../../db/secretaria-conversas.ts";
 import {
@@ -48,6 +49,7 @@ import {
   TEXTO_R7,
   TEXTO_VALE_PARA_PROXIMAS,
   textoDaCota,
+  textoDePerguntas,
 } from "../secretaria-comum.ts";
 import { formatarDiaHora, telefoneLegivel } from "./agenda.ts";
 import { cartaoDaLigacao, type DadosDoCartao, lerDadosDoCartao } from "./secretaria-ligar.ts";
@@ -194,7 +196,7 @@ ${botao("Salvar")}`,
 <p class="ax-nota">Este é o texto fixo que o cliente recebe no tom escolhido. Ele não pode ser editado.</p>
 <p class="ax-intro">“${MENSAGEM_CHAMAR_DONO[e.tomSalvo]}”</p>
 </div>
-<p class="pn-links"><a href="/painel/secretaria/comecar">Começar</a><a href="/painel/secretaria/testar">Testar a secretária</a><a href="/painel/secretaria/dono">Falar como dono</a><a href="/painel/secretaria/avisos">Avisos</a><a href="/painel/secretaria/historico">Histórico de mudanças</a>${ehAdministradorAtuando(sessao) ? html`<a href="/painel/secretaria/custos">Custos</a>` : ""}</p>`,
+<p class="pn-links"><a href="/painel/secretaria/comecar">Começar</a><a href="/painel/secretaria/testar">Testar a secretária</a><a href="/painel/secretaria/dono">Falar como dono</a><a href="/painel/secretaria/avisos">Avisos</a><a href="/painel/secretaria/respostas">Perguntas e respostas</a><a href="/painel/secretaria/historico">Histórico de mudanças</a>${ehAdministradorAtuando(sessao) ? html`<a href="/painel/secretaria/custos">Custos</a>` : ""}</p>`,
     });
   }
 
@@ -268,9 +270,10 @@ ${botao("Salvar")}`,
     guarda,
     async (req, reply) => {
       const empresaId = empresaDaConfiguracao(req);
-      const [avisos, empresa] = await Promise.all([
+      const [avisos, empresa, perguntas] = await Promise.all([
         avisosPendentes(empresaId),
         lerEmpresa(empresaId),
+        contarPerguntas(empresaId),
       ]);
       const fuso = empresa?.fusoHorario ?? "America/Sao_Paulo";
       const daConversa = avisos.filter((a) => a.tipo === "precisa_do_dono");
@@ -283,8 +286,17 @@ ${botao("Salvar")}`,
           csrf,
         ) => html`${ehChaveSucesso(req.query.ok) ? avisoOk(SUCESSOS[req.query.ok]) : ""}
 ${
-  avisos.length === 0
+  avisos.length === 0 && perguntas === 0
     ? html`<div class="ax-cartao"><p class="ax-nota">Nenhum aviso pendente. A secretária está dando conta sozinha.</p></div>`
+    : ""
+}
+${
+  perguntas > 0
+    ? html`<section class="ax-cartao pn-bloco">
+<h2>Perguntas de clientes</h2>
+<p><strong>${textoDePerguntas(perguntas)}</strong></p>
+<p class="pn-links"><a href="/painel/secretaria/respostas">Responder</a></p>
+</section>`
     : ""
 }
 ${
@@ -325,7 +337,7 @@ ${formulario({ acao: `/painel/secretaria/avisos/${a.id}/resolver`, csrf, filhos:
 </section>`
     : ""
 }
-<p class="pn-links"><a href="/painel/secretaria/comecar">Começar</a><a href="/painel/secretaria">Configurar a secretária</a><a href="/painel/secretaria/testar">Testar a secretária</a></p>`,
+<p class="pn-links"><a href="/painel/secretaria/comecar">Começar</a><a href="/painel/secretaria">Configurar a secretária</a><a href="/painel/secretaria/testar">Testar a secretária</a><a href="/painel/secretaria/respostas">Perguntas e respostas</a></p>`,
       });
     },
   );

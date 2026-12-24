@@ -209,6 +209,17 @@ export interface ResultadoDoRoteiro {
   readonly fotosDaConversa?: number;
   /** O instante em que o banco foi lido (para decidir o que ainda estava no prazo). */
   readonly lidoEm?: Date;
+  /**
+   * Só nos roteiros de respostas (ausente em execuções antigas): as perguntas ao dono da conversa, com o
+   * texto decifrado no teste. Só para verificação: nunca vai ao relatório nem a um código de falha.
+   */
+  readonly perguntas?: readonly { readonly estado: string; readonly pergunta: string }[];
+  /** Só nos roteiros de respostas: as respostas guardadas do negócio no fim (ativas ou não). */
+  readonly respostasGuardadas?: readonly {
+    readonly pergunta: string;
+    readonly texto: string;
+    readonly ativa: boolean;
+  }[];
 }
 
 export interface Roteiro {
@@ -232,4 +243,6 @@ export interface ApoioDeSemeadura {
     readonly inicio: Date;
     readonly nome: string;
   }): Promise<string>;
+  /** Uma resposta guardada e ativa do negócio, como o dono a guardaria (conta do salão da suíte). */
+  semearResposta(o: { readonly pergunta: string; readonly texto: string }): Promise<void>;
 }

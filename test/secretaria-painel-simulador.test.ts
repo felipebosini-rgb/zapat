@@ -1,9 +1,14 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { obterCofre } from "../src/db/chaves.ts";
+import { criarComEmpresa } from "../src/db/com-empresa.ts";
+import { criarPool } from "../src/db/pool.ts";
+import { criarRespostas } from "../src/db/respostas.ts";
 import type { EmpresaId } from "../src/dominio/empresa-id.ts";
 import { ehTelefoneDeTeste } from "../src/dominio/secretaria.ts";
 import { novoNavegador, postarLogado } from "./ajudantes/acesso.ts";
-import { comoDono } from "./ajudantes/banco.ts";
+import { comoDono, urlAppTeste } from "./ajudantes/banco.ts";
 import { ferramenta, texto } from "./ajudantes/modelo-falso.ts";
+import { semearResposta } from "./ajudantes/respostas.ts";
 import {
   avisosDe,
   inserirConversaDireta,
@@ -601,5 +606,62 @@ describe("T2 limite diário do simulador (429)", () => {
     expect(r.body).toContain("Você chegou ao limite de mensagens de teste de hoje (2).");
     expect(r.body).toContain("três mensagem");
     expect(lim.modelo().pedidos).toHaveLength(2);
+  });
+});
+
+describe("T2 respostas do negócio no contexto do simulador (etapa 4, item 3)", () => {
+  // Um ambiente com as respostas injetadas na porta de canal (como em produção): sem elas a porta não
+  // tem bloco nenhum, e a comparação com a rota do simulador não diz nada.
+  let c: AmbienteSecretariaWeb;
+  let mundoC: MundoWeb;
+  let pool: ReturnType<typeof criarPool>;
+
+  beforeAll(async () => {
+    pool = criarPool(urlAppTeste(), 2);
+    c = await abrirAmbienteSecretariaWeb({
+      respostas: criarRespostas({ comEmpresa: criarComEmpresa(pool), cofre: obterCofre() }),
+    });
+  });
+  afterAll(async () => {
+    await fecharAmbienteSecretariaWeb(c);
+    await pool.end();
+  });
+  beforeEach(async () => {
+    await limparAmbienteSecretariaWeb(c);
+    mundoC = await montarMundoWeb(c);
+  });
+
+  it("com uma resposta ativa, o contexto da conversa aberta pela rota é igual ao da porta de canal e leva <respostas_do_negocio>", async () => {
+    await c.s.config.salvarConfigSecretaria(mundoC.empA, c.db.ator, {
+      nomeAtendente: "Ana",
+      tom: "informal",
+      informarPrecos: true,
+      informacoesNegocio: "Atendemos de segunda a sábado.",
+    });
+    await semearResposta(c.db, mundoC.empA, mundoC.contaDonoA, {
+      pergunta: "Tem estacionamento?",
+      texto: "Temos estacionamento na rua de trás.",
+    });
+    const s = await entrarComo(c, EMAIL_DONO_A);
+    const id = await novaConversa(s);
+    c.usar([texto("Olá!")]);
+    const r = await c.servidor.app.painel.secretaria?.receber({
+      empresaId: mundoC.empA,
+      canal: "simulador",
+      telefone: telefoneTeste(9),
+      texto: "oi",
+    });
+    expect(r?.situacao).toBe("respondida");
+    const pela = await conversaNoBanco(mundoC.empA, id);
+    const porta = await comoDono(c.db.dono, mundoC.empA, async (d) => {
+      const q = await d.query<{ contexto_empresa: string }>(
+        "SELECT contexto_empresa FROM public.conversas WHERE id <> $1",
+        [id],
+      );
+      return q.rows[0];
+    });
+    expect(pela?.contexto_empresa).toContain("<respostas_do_negocio>");
+    expect(pela?.contexto_empresa).toContain("Temos estacionamento na rua de trás.");
+    expect(pela?.contexto_empresa).toBe(porta?.contexto_empresa);
   });
 });

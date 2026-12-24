@@ -92,8 +92,8 @@ const normalizar = (t: string): string =>
 // Ligado e desligado
 // ---------------------------------------------------------------------------------------------
 
-describe("OB-L1. ligado: 13 ferramentas e a seção; desligado: o pedido de sempre", () => {
-  it("ligado: as 9 de hoje e depois as 4, a parte fixa igual e a seção na parte da empresa", async () => {
+describe("OB-L1. ligado: 14 ferramentas e a seção; desligado: o pedido de sempre", () => {
+  it("ligado: as 10 de hoje e depois as 4, a parte fixa igual e a seção na parte da empresa", async () => {
     const w = await montarLacoOrc(a, s, o, () => [texto("Oi! Como posso ajudar?")]);
     const r = await w.enviar("Oi");
     expect(r).toMatchObject({ situacao: "respondida" });
@@ -113,7 +113,7 @@ describe("OB-L1. ligado: 13 ferramentas e a seção; desligado: o pedido de semp
     expect(pedido?.mensagens[0]?.blocos).toHaveLength(2);
   });
 
-  it("desligado: 9 ferramentas, sem a seção, e o pedido ao modelo é igual ao de um laço sem o módulo", async () => {
+  it("desligado: 10 ferramentas, sem a seção, e o pedido ao modelo é igual ao de um laço sem o módulo", async () => {
     const roteiro = () => [
       ferramenta("ver_servicos"),
       texto("O corte é R$ 50,00. Posso ajudar com mais alguma coisa?"),
@@ -126,7 +126,7 @@ describe("OB-L1. ligado: 13 ferramentas e a seção; desligado: o pedido de semp
     await sem.enviar("Quanto custa o corte?");
     expect(com.modelo.pedidos).toHaveLength(2);
     expect(com.modelo.pedidos[0]?.ferramentas).toEqual(DEFINICOES_FERRAMENTAS);
-    expect(com.modelo.pedidos[0]?.ferramentas).toHaveLength(9);
+    expect(com.modelo.pedidos[0]?.ferramentas).toHaveLength(10);
     expect(com.modelo.pedidos[0]?.sistema[1]?.texto).not.toContain("ORÇAMENTOS E DESCONTOS");
     expect(ligadosDaCom).toBe(false);
     expect(com.saidas.map((x) => x.texto)).toEqual(sem.saidas.map((x) => x.texto));
@@ -138,14 +138,14 @@ describe("OB-L1. ligado: 13 ferramentas e a seção; desligado: o pedido de semp
   });
 
   it("a decisão é congelada na abertura: configurar depois não liga, e desconfigurar depois não desliga", async () => {
-    // Aberta sem orçamentos; o dono configura depois: segue com 9.
+    // Aberta sem orçamentos; o dono configura depois: segue com 10.
     const desl = await montarLacoOrc(a, s, o, () => [texto("Oi!"), texto("Claro!")], {
       regras: null,
     });
     await desl.enviar("oi");
     await definirRegras(a, desl.m.empresa, { desconto: 10, limite: 30_000 });
     await desl.enviar("e aí?");
-    expect(desl.modelo.pedidos.map((p) => p.ferramentas.length)).toEqual([9, 9]);
+    expect(desl.modelo.pedidos.map((p) => p.ferramentas.length)).toEqual([10, 10]);
     expect(desl.modelo.pedidos[1]?.sistema).toEqual(desl.modelo.pedidos[0]?.sistema);
 
     await limparTudo(a);
@@ -159,7 +159,7 @@ describe("OB-L1. ligado: 13 ferramentas e a seção; desligado: o pedido de semp
       ]),
     );
     await lig.enviar("e aí?");
-    expect(lig.modelo.pedidos.map((p) => p.ferramentas.length)).toEqual([13, 13]);
+    expect(lig.modelo.pedidos.map((p) => p.ferramentas.length)).toEqual([14, 14]);
     expect(lig.modelo.pedidos[1]?.sistema).toEqual(lig.modelo.pedidos[0]?.sistema);
   });
 
@@ -717,12 +717,12 @@ describe("OB-L7. a guarda no laço", () => {
     expect(JSON.stringify(servicos)).not.toContain("1.234,00");
   });
 
-  it("os pedidos ao modelo nunca levam o texto de orçamento que o dono escreveu em lugar errado: só as 13 ferramentas e a seção", async () => {
+  it("os pedidos ao modelo nunca levam o texto de orçamento que o dono escreveu em lugar errado: só as 14 ferramentas e a seção", async () => {
     const w = await montarLacoOrc(a, s, o, () => [texto("Oi!")]);
     await w.enviar("oi");
     const pedido = w.modelo.pedidos[0];
     expect(pedido?.sistema).toHaveLength(2);
-    expect(pedido?.ferramentas).toHaveLength(13);
+    expect(pedido?.ferramentas).toHaveLength(14);
     expect(await contar(a, w.m.empresa, "orcamentos")).toBe(0);
   });
 });
@@ -732,7 +732,7 @@ describe("OB-L7. a guarda no laço", () => {
 // ---------------------------------------------------------------------------------------------
 
 describe("OB-L8. falha ao ler se os orçamentos estão ligados", () => {
-  it("a conversa abre como desligada (9 ferramentas), responde, e o log leva só o tipo do erro", async () => {
+  it("a conversa abre como desligada (10 ferramentas), responde, e o log leva só o tipo do erro", async () => {
     const quebrado = {
       ...o.sec,
       orcamentosLigados: async () => {
@@ -745,7 +745,7 @@ describe("OB-L8. falha ao ler se os orçamentos estão ligados", () => {
     const r = await w.enviar("oi");
     expect(r.situacao).toBe("respondida");
     expect((await w.conversa()).orcamentosLigados).toBe(false);
-    expect(w.modelo.pedidos[0]?.ferramentas).toHaveLength(9);
+    expect(w.modelo.pedidos[0]?.ferramentas).toHaveLength(10);
     const falhas = w.logs.filter((l) => l.nivel === "error");
     expect(falhas).toHaveLength(1);
     expect(falhas[0]?.campos).toMatchObject({ empresaId: w.m.empresa, tipo: "TypeError" });

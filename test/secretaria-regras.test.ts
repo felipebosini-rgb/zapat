@@ -607,7 +607,7 @@ function propriedadesDe(schema: unknown, achadas = new Set<string>()): Set<strin
 }
 
 describe("P3 definições das ferramentas", () => {
-  it("são as 9 do plano, em ordem fixa", () => {
+  it("são as 10 do plano (com perguntar_ao_dono), em ordem fixa", () => {
     expect(DEFINICOES_FERRAMENTAS.map((f) => f.name)).toEqual([...NOMES_FERRAMENTAS]);
     expect(NOMES_FERRAMENTAS).toEqual([
       "ver_servicos",
@@ -618,6 +618,7 @@ describe("P3 definições das ferramentas", () => {
       "remarcar",
       "cancelar",
       "chamar_dono",
+      "perguntar_ao_dono",
       "pedir_reforco",
     ]);
   });
