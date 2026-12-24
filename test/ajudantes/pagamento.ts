@@ -1,7 +1,9 @@
 import { randomBytes } from "node:crypto";
 import type pg from "pg";
 import { acharOuCriarCliente } from "../../src/db/clientes.ts";
+import { criarCobrancaNaTransacao } from "../../src/db/cobrancas.ts";
 import type { Transacao } from "../../src/db/com-empresa.ts";
+import type { Conversa } from "../../src/db/secretaria-conversas.ts";
 import { ATOR_LINK_PUBLICO, ATOR_PAGAMENTO, ATOR_SECRETARIA } from "../../src/dominio/atores.ts";
 import type { EmpresaId } from "../../src/dominio/empresa-id.ts";
 import { type PagamentoRecebido, RESERVA_MIN } from "../../src/dominio/pagamento.ts";
@@ -15,6 +17,7 @@ import {
   semearServico,
 } from "./agenda.ts";
 import { hashDe } from "./link-marcacao.ts";
+import { abrirConversa, clienteDoTelefone, secretariaDe } from "./secretaria.ts";
 
 /** Ferramentas dos testes de cobrança na reserva (fatia B1, etapa 1). Banco, sem rede nem MP. */
 
@@ -470,5 +473,195 @@ export async function pagamentosDaCobranca(
       ORDER BY p.criado_em, p.id`,
     [cobrancaId],
     empresa,
+  );
+}
+
+/** Um orçamento de desconto aceito, com o cliente da conversa, e o que a reserva precisa dele. */
+export interface OrcamentoAceito {
+  readonly conversa: Conversa;
+  readonly clienteId: string;
+  readonly orcamentoId: string;
+  readonly valorCentavos: number;
+}
+
+/**
+ * Semeia só o orçamento de desconto `aceito` (o prazo no futuro; `vencerPrazo` o vence): conversa do
+ * WhatsApp do cliente e o orçamento, com o preço de 8000 e o desconto (padrão 20 %: vale 6400).
+ * O orçamento nasce aceito por aqui: o gatilho de transição só deixa um desconto chegar a `aceito`
+ * passando por `enviado`, e o teste não precisa dessa história. Desligado só nesta transação.
+ */
+export async function semearOrcamentoAceito(
+  a: Ambiente,
+  m: Mundo,
+  o: { telefone: string; percentual?: number; servico?: "pago" | "livre" },
+): Promise<OrcamentoAceito> {
+  const conversa = await abrirConversa(secretariaDe(a), m.empresa, {
+    canal: "whatsapp",
+    telefone: o.telefone,
+  });
+  const clienteId = await clienteDoTelefone(a, m.empresa, o.telefone);
+  const percentual = o.percentual ?? 20;
+  // Serviço pago (8000, padrão) ou o livre (5000): o orçamento é do serviço que a reserva usa.
+  const servicoId = o.servico === "livre" ? m.servicoLivre : m.servicoPago;
+  const precoTabela = o.servico === "livre" ? 5000 : 8000;
+  const valorCentavos = precoTabela - Math.floor((precoTabela * percentual) / 100);
+  const orcamentoId = await comoDonoAtor(a.dono, m.empresa, ATOR_SECRETARIA, async (c) => {
+    await c.query("ALTER TABLE public.orcamentos DISABLE TRIGGER orcamentos_1_transicao");
+    const { rows } = await c.query<{ id: string }>(
+      `INSERT INTO public.orcamentos
+         (empresa_id, conversa_id, telefone_indice, teste, origem, servico_id, tipo_preco,
+          preco_tabela_centavos, percentual_pedido, estado, valor_centavos, valido_ate,
+          enviado_em, aprovado_por, respondido_em)
+       VALUES ($1, $2, $3, $4, 'desconto', $5, 'fixo', $6, $7, 'aceito', $8,
+               clock_timestamp() + interval '7 days', clock_timestamp() - interval '1 day',
+               $9, clock_timestamp() - interval '1 hour')
+       RETURNING id`,
+      [
+        m.empresa,
+        conversa.id,
+        conversa.telefoneIndice,
+        conversa.teste,
+        servicoId,
+        precoTabela,
+        percentual,
+        valorCentavos,
+        a.ator,
+      ],
+    );
+    await c.query("ALTER TABLE public.orcamentos ENABLE TRIGGER orcamentos_1_transicao");
+    return rows[0]?.id ?? "";
+  });
+  return { conversa, clienteId, orcamentoId, valorCentavos };
+}
+
+/** O que `semearPropostaComOrcamento` devolve: ids e a referência da cobrança, para o teste seguir. */
+export interface PropostaComOrcamento {
+  readonly empresa: EmpresaId;
+  readonly conversa: Conversa;
+  readonly clienteId: string;
+  readonly propostaId: string;
+  readonly orcamentoId: string;
+  readonly agendamentoId: string;
+  readonly cobrancaId: string;
+  readonly referencia: string;
+  readonly valorCentavos: number;
+}
+
+export interface OpcoesPropostaComOrcamento {
+  readonly inicio: Date;
+  readonly telefone: string;
+  /** Desconto sobre o preço do serviço (padrão 20 %: 8000 vira 6400). */
+  readonly percentual?: number;
+  /** Outra reserva com um orçamento que já existe: não cria orçamento novo (valor é o dele). */
+  readonly orcamentoExistente?: { readonly orcamentoId: string; readonly valorCentavos: number };
+  /** Reserva já vencida: a cobrança nasce com a janela passada (`reserva_ate` há 30 minutos). */
+  readonly reservaVencida?: boolean;
+}
+
+/**
+ * Semeia o que a secretária gravaria ao reservar com um orçamento de desconto aceito (a etapa 1 ainda
+ * não grava `proposto`): conversa do WhatsApp do cliente, orçamento `aceito` (ou o existente),
+ * proposta `confirmada` que usa o orçamento (`paga_ao_reservar` verdadeiro), agendamento `proposto`
+ * de origem `secretaria` e a cobrança do valor com desconto. Só o banco: a secretária não é chamada.
+ */
+export async function semearPropostaComOrcamento(
+  a: Ambiente,
+  m: Mundo,
+  o: OpcoesPropostaComOrcamento,
+): Promise<PropostaComOrcamento> {
+  const nome = "Cliente com orçamento";
+  const orcamento =
+    o.orcamentoExistente === undefined
+      ? await semearOrcamentoAceito(a, m, {
+          telefone: o.telefone,
+          ...(o.percentual === undefined ? {} : { percentual: o.percentual }),
+        })
+      : null;
+  const conversa =
+    orcamento?.conversa ??
+    (await abrirConversa(secretariaDe(a), m.empresa, { canal: "whatsapp", telefone: o.telefone }));
+  const clienteId = orcamento?.clienteId ?? (await clienteDoTelefone(a, m.empresa, o.telefone));
+  const orcamentoId = orcamento?.orcamentoId ?? o.orcamentoExistente?.orcamentoId ?? "";
+  const valorCentavos = orcamento?.valorCentavos ?? o.orcamentoExistente?.valorCentavos ?? 0;
+
+  return a.comEmpresa(
+    m.empresa,
+    async (tx) => {
+      const fim = new Date(o.inicio.getTime() + 30 * 60_000);
+      const ag = await tx.query<{ id: string }>(
+        `INSERT INTO public.agendamentos
+           (empresa_id, profissional_id, servico_id, periodo, status, cliente_nome,
+            preco_centavos, origem, cliente_id)
+         VALUES ($1, $2, $3, tstzrange($4::timestamptz, $5::timestamptz, '[)'), 'proposto',
+                 $6, $7, 'secretaria', $8)
+         RETURNING id`,
+        [
+          m.empresa,
+          m.profissional,
+          m.servicoPago,
+          o.inicio,
+          fim,
+          cifradoDeTeste(m.empresa, "agendamentos.cliente_nome", nome),
+          valorCentavos,
+          clienteId,
+        ],
+      );
+      const agendamentoId = ag.rows[0]?.id ?? "";
+      let cobrancaId: string;
+      if (o.reservaVencida === true) {
+        const { rows } = await tx.query<{ id: string }>(
+          `INSERT INTO public.cobrancas
+             (empresa_id, agendamento_id, conexao_id, referencia, valor_centavos, reserva_ate,
+              criado_em)
+           VALUES ($1, $2, $3, $4, $5, now() - interval '30 minutes', now() - interval '1 hour')
+           RETURNING id`,
+          [m.empresa, agendamentoId, m.conexao, gerarCodigoLink(), valorCentavos],
+        );
+        cobrancaId = rows[0]?.id ?? "";
+      } else {
+        cobrancaId = await criarCobrancaNaTransacao(tx, {
+          empresaId: m.empresa,
+          agendamentoId,
+          conexaoId: m.conexao,
+          valorCentavos,
+        });
+      }
+      const { rows: ref } = await tx.query<{ referencia: string }>(
+        "SELECT referencia FROM public.cobrancas WHERE id = $1",
+        [cobrancaId],
+      );
+      const { rows: pr } = await tx.query<{ id: string }>(
+        `INSERT INTO public.propostas_agendamento
+           (empresa_id, conversa_id, tipo, servico_id, profissional_id, inicio, duracao_min,
+            preco_centavos, cliente_nome, seq_mensagem_cliente, estado, criada_em, expira_em,
+            agendamento_id, resolvida_em, orcamento_id, paga_ao_reservar)
+         VALUES ($1, $2, 'marcar', $3, $4, $5, 30, $6, $7, 1, 'confirmada', now(),
+                 now() + interval '15 minutes', $8, now(), $9, true)
+         RETURNING id`,
+        [
+          m.empresa,
+          conversa.id,
+          m.servicoPago,
+          m.profissional,
+          o.inicio,
+          valorCentavos,
+          cifradoDeTeste(m.empresa, "propostas_agendamento.cliente_nome", nome),
+          agendamentoId,
+          orcamentoId,
+        ],
+      );
+      return {
+        empresa: m.empresa,
+        conversa,
+        clienteId,
+        propostaId: pr[0]?.id ?? "",
+        orcamentoId,
+        agendamentoId,
+        cobrancaId,
+        referencia: ref[0]?.referencia ?? "",
+        valorCentavos,
+      } satisfies PropostaComOrcamento;
+    },
+    { atorId: ATOR_SECRETARIA },
   );
 }

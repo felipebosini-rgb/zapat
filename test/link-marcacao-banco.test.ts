@@ -1000,6 +1000,7 @@ describe("M8. gestaoPorToken", () => {
       pago: false,
       devolucao: null,
       devolucaoMotivo: null,
+      referencia: null,
     });
     expect((await link.gestaoPorToken(m.empresa, ativo, true))?.precoCentavos).toBe(5000);
 
@@ -1067,6 +1068,7 @@ describe("M8. gestaoPorToken", () => {
         "devolucao",
         "devolucaoMotivo",
         "pago",
+        "referencia",
         "reservaAte",
       ].sort(),
     );

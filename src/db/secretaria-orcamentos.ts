@@ -407,8 +407,14 @@ async function leituraValida(
   return (rowCount ?? 0) > 0 ? conversaValida(tx, ctx) : null;
 }
 
-/** O estado de verdade: `enviado` com o prazo vencido é `vencido`, mesmo antes de alguém gravar. */
+/**
+ * O estado de verdade: `enviado` com o prazo vencido é `vencido`, mesmo antes de alguém gravar; e
+ * `aceito` que uma reserva não paga devolveu, com o prazo vencido, também é `vencido` (a proposta
+ * nova sairia a preço cheio, então não pode prometer o desconto).
+ */
 const ESTADO_EFETIVO = `CASE WHEN o.estado = 'enviado' AND o.valido_ate <= clock_timestamp()
+                             THEN 'vencido'
+                             WHEN o.estado = 'aceito' AND app.orcamento_vencido_na_volta(o.id)
                              THEN 'vencido' ELSE o.estado END`;
 
 /** "DD/MM" do último dia em que o orçamento vale, no fuso da empresa (`valido_ate` é exclusivo). */
@@ -916,7 +922,8 @@ export function criarSecretariaOrcamentos({
                     o.valor_centavos, ${ROTULO_VALIDADE} AS rotulo, o.criado_em, o.enviado_em,
                     EXISTS (SELECT 1 FROM public.propostas_agendamento p
                              WHERE p.empresa_id = o.empresa_id AND p.orcamento_id = o.id
-                               AND p.estado = 'confirmada') AS usado
+                               AND p.estado = 'confirmada'
+                               AND p.orcamento_liberado_em IS NULL) AS usado
                FROM public.orcamentos o
                JOIN public.empresas e ON e.id = o.empresa_id
                LEFT JOIN public.servicos s ON s.empresa_id = o.empresa_id AND s.id = o.servico_id
@@ -924,10 +931,7 @@ export function criarSecretariaOrcamentos({
                 AND ($3::uuid IS NULL OR o.id = $3::uuid)
                 AND ($4::uuid IS NULL OR o.servico_id = $4::uuid)
                 AND ($5::text IS NULL OR ${ESTADO_EFETIVO} = $5::text)
-                AND (NOT $6::boolean OR NOT EXISTS (
-                      SELECT 1 FROM public.propostas_agendamento p
-                       WHERE p.empresa_id = o.empresa_id AND p.orcamento_id = o.id
-                         AND p.estado = 'confirmada'))
+                AND (NOT $6::boolean OR app.orcamento_livre(o.id))
               ORDER BY o.criado_em DESC, o.id DESC
               LIMIT 20`,
             [
@@ -1078,7 +1082,8 @@ export function criarSecretariaOrcamentos({
             return vazio;
           }
           // Liberado = da MESMA empresa (RLS e o filtro), do MESMO cliente (o telefone da conversa,
-          // lido do banco), `enviado` ainda dentro do prazo (pelo relógio do banco) ou `aceito`.
+          // lido do banco), `enviado` ainda dentro do prazo (pelo relógio do banco) ou `aceito`,
+          // exceto o aceito que uma reserva não paga devolveu com o prazo vencido (sem uso atual).
           const { rows } = await tx.query<{
             valor_centavos: number;
             percentual: number | null;
@@ -1089,7 +1094,7 @@ export function criarSecretariaOrcamentos({
                FROM public.orcamentos o
               WHERE o.empresa_id = $1 AND o.telefone_indice = $2
                 AND ((o.estado = 'enviado' AND o.valido_ate > clock_timestamp())
-                     OR o.estado = 'aceito')`,
+                     OR (o.estado = 'aceito' AND NOT app.orcamento_vencido_na_volta(o.id)))`,
             [ctx.empresaId, conversa.telefoneIndice],
           );
           return {

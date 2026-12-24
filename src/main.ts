@@ -56,8 +56,20 @@ const logPagamento: LogPagamento = {
   warn: (campos, msg) => logDoServidor?.warn(campos, msg),
   error: (campos, msg) => logDoServidor?.error(campos, msg),
 };
+// O falso só existe com `MERCADO_PAGO_MODO=falso`: no real não há falso nem controle para o simulador
+// (`criarPagamentoOnline` só expõe a simulação com `modo === "falso"`, e a página não tem o botão).
+const mercadoPagoFalso = configMercadoPago?.modo === "falso" ? criarMercadoPagoFalso() : null;
+const mercadoPagoReal =
+  configMercadoPago === null || configMercadoPago.modo === "falso"
+    ? null
+    : criarMercadoPago({
+        clientId: configMercadoPago.clientId,
+        clientSecret: configMercadoPago.clientSecret,
+        ambiente: configMercadoPago.ambiente,
+      });
+const provedorDoPagamento = mercadoPagoFalso ?? mercadoPagoReal;
 const pagamento: PagamentoOnline | null =
-  configMercadoPago === null
+  configMercadoPago === null || provedorDoPagamento === null
     ? null
     : criarPagamentoOnline({
         config: configMercadoPago,
@@ -65,16 +77,10 @@ const pagamento: PagamentoOnline | null =
         comEmpresa,
         cofre: obterCofre(),
         executor: executorPadrao,
-        provedor:
-          configMercadoPago.modo === "falso"
-            ? criarMercadoPagoFalso()
-            : criarMercadoPago({
-                clientId: configMercadoPago.clientId,
-                clientSecret: configMercadoPago.clientSecret,
-                ambiente: configMercadoPago.ambiente,
-              }),
+        provedor: provedorDoPagamento,
         relogio: () => new Date(),
         log: logPagamento,
+        simulador: mercadoPagoFalso?.controle,
       });
 const app = await criarServidor({
   config,

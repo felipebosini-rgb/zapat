@@ -66,7 +66,11 @@ export type AmbienteMp = "teste" | "producao";
 
 /** Por que um pagamento foi devolvido (fechado; o banco confere a mesma lista). */
 export type MotivoDevolucao =
-  "horario_ocupado" | "pagamento_repetido" | "reserva_cancelada" | "valor_diferente";
+  | "horario_ocupado"
+  | "pagamento_repetido"
+  | "reserva_cancelada"
+  | "valor_diferente"
+  | "orcamento_usado";
 
 /** O que a empresa espera receber: a cobrança que criamos. */
 export interface CobrancaEsperada {
@@ -178,4 +182,155 @@ export function avaliarPagamento(
     return { tipo: "devolver", motivo: "valor_diferente" };
   }
   return { tipo: "confirmar" };
+}
+
+/**
+ * Reservas de serviço pago que um cliente pode ter abertas ao mesmo tempo (propostas aguardando
+ * pagamento, de qualquer origem). O terceiro pedido é recusado.
+ */
+export const LIMITE_PROPOSTOS_POR_CLIENTE = 2;
+
+/**
+ * Segundos que a conferência de uma cobrança precisa estar parada (sem mudança na linha) antes de o
+ * "já paguei" da pessoa poder adiantá-la. Evita consultar o MP a cada mensagem.
+ */
+export const INTERVALO_ADIANTAR_S = 60;
+
+/** Estado de uma devolução, como a reserva a vê (o `resumirDevolucao` escolhe um destes). */
+export type EstadoDevolucao = "pendente" | "feita" | "falhou";
+
+/**
+ * O que o banco sabe de uma reserva para dizer em que pé ela está. Tudo já lido: nenhuma regra
+ * aqui consulta nada.
+ */
+export interface FatosDaReserva {
+  readonly statusOriginal: "proposto" | "confirmado" | "cancelado" | "remarcado" | "expirado";
+  /** O último da cadeia de remarcações (o próprio original, se não houve). */
+  readonly statusAtual: FatosDaReserva["statusOriginal"];
+  readonly estadoCobranca: "criando" | "aguardando" | "paga" | "encerrada";
+  /** Há pagamento destino 'confirmou'. */
+  readonly pago: boolean;
+  /** reserva_ate <= relógio do banco. */
+  readonly prazoPassou: boolean;
+  readonly devolucao: { readonly motivo: MotivoDevolucao; readonly estado: EstadoDevolucao } | null;
+  /** Conversa de teste com conta de produção: a reserva nunca vai ao MP de verdade. */
+  readonly testeSemCobranca: boolean;
+}
+
+/** O que a secretária diz da reserva (o que o cliente vê na conversa). */
+export type SituacaoDaReserva =
+  | "abrindo"
+  | "teste"
+  | "aguardando"
+  | "vencida"
+  | "cancelada"
+  | "devolvida"
+  | "confirmada"
+  | "paga_e_cancelada";
+
+/**
+ * A situação, na primeira regra que casar:
+ * 1. paga: confirmada se o atual da cadeia está confirmado; senão paga_e_cancelada;
+ * 2. reserva de origem `proposto`: prazo passou, vencida; conversa de teste, teste; cobrança
+ *    `criando`, abrindo; `aguardando`, aguardando; outra, vencida. Devolução aqui não muda nada:
+ *    o cliente ainda pode pagar o valor certo;
+ * 3. origem `expirado` ou `cancelado` com devolução: devolvida;
+ * 4. origem `cancelado`: cancelada;
+ * 5. resto: vencida.
+ */
+export function situacaoDaReserva(f: FatosDaReserva): SituacaoDaReserva {
+  if (f.pago) {
+    return f.statusAtual === "confirmado" ? "confirmada" : "paga_e_cancelada";
+  }
+  if (f.statusOriginal === "proposto") {
+    if (f.prazoPassou) {
+      return "vencida";
+    }
+    if (f.testeSemCobranca) {
+      return "teste";
+    }
+    if (f.estadoCobranca === "criando") {
+      return "abrindo";
+    }
+    if (f.estadoCobranca === "aguardando") {
+      return "aguardando";
+    }
+    return "vencida";
+  }
+  if (
+    (f.statusOriginal === "expirado" || f.statusOriginal === "cancelado") &&
+    f.devolucao !== null
+  ) {
+    return "devolvida";
+  }
+  if (f.statusOriginal === "cancelado") {
+    return "cancelada";
+  }
+  return "vencida";
+}
+
+/**
+ * "Falhou" ganha de "pendente", que ganha de "feita" (havendo várias devoluções da cadeia).
+ * Nenhuma devolução = `null`.
+ */
+export function resumirDevolucao(estados: readonly string[]): EstadoDevolucao | null {
+  if (estados.includes("falhou")) {
+    return "falhou";
+  }
+  if (estados.includes("pendente")) {
+    return "pendente";
+  }
+  return estados.length > 0 ? "feita" : null;
+}
+
+/** O que a página de pagamento da reserva diz ao cliente (uma situação por vez). */
+export type SituacaoDaPagina =
+  | "confirmado"
+  | "pago_e_cancelado"
+  | "devolvido"
+  | "analisando"
+  | "cancelado"
+  | "teste"
+  | "pagar"
+  | "preparando"
+  | "vencido";
+
+/**
+ * A situação da página de pagamento, na primeira regra que casar:
+ * 1. pago: confirmado se o atual da cadeia está confirmado; senão pago_e_cancelado;
+ * 2. origem expirado ou cancelado com devolução: devolvido (a devolução é o conteúdo da página);
+ * 3. pagamento em análise no MP (`emAnalise`): analisando;
+ * 4. origem cancelado: cancelado;
+ * 5. conversa de teste com conta de produção: teste;
+ * 6. proposto no prazo: cobrança aguardando, pagar; criando, preparando;
+ * 7. resto: vencido.
+ */
+export function situacaoDaPagina(f: FatosDaReserva, emAnalise: boolean): SituacaoDaPagina {
+  if (f.pago) {
+    return f.statusAtual === "confirmado" ? "confirmado" : "pago_e_cancelado";
+  }
+  if (
+    (f.statusOriginal === "expirado" || f.statusOriginal === "cancelado") &&
+    f.devolucao !== null
+  ) {
+    return "devolvido";
+  }
+  if (emAnalise) {
+    return "analisando";
+  }
+  if (f.statusOriginal === "cancelado") {
+    return "cancelado";
+  }
+  if (f.testeSemCobranca) {
+    return "teste";
+  }
+  if (f.statusOriginal === "proposto" && !f.prazoPassou) {
+    if (f.estadoCobranca === "aguardando") {
+      return "pagar";
+    }
+    if (f.estadoCobranca === "criando") {
+      return "preparando";
+    }
+  }
+  return "vencido";
 }

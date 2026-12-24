@@ -11,6 +11,7 @@ import {
   type MotivoDevolucao,
   type PagamentoRecebido,
 } from "../dominio/pagamento.ts";
+import { NASCEU_EM_TESTE_COM_CONTA_REAL } from "./cobrancas.ts";
 import type { ComEmpresa, Transacao } from "./com-empresa.ts";
 
 /**
@@ -136,6 +137,15 @@ function lerErroBanco(erro: unknown): ErroBanco {
 function ehRecusaDeHorario(erro: unknown): boolean {
   const { code } = lerErroBanco(erro);
   return code === "23P01";
+}
+
+/**
+ * O orçamento já está em outra reserva: a volta de `expirado` tenta prender o orçamento de novo e o
+ * índice `propostas_orcamento_usado_idx` recusa (23505). Só esse índice; outro 23505 é defeito.
+ */
+function ehOrcamentoJaUsado(erro: unknown): boolean {
+  const { code, constraint } = lerErroBanco(erro);
+  return code === "23505" && constraint === "propostas_orcamento_usado_idx";
 }
 
 /** Endereço e identificador do checkout: o que a gravação aceita (o resto nunca chega ao banco). */
@@ -462,6 +472,7 @@ async function aplicarRegras(
     );
     const agora = rows[0];
     const cabe = ativo && agora?.futuro === true && agora.motivo === null;
+    let motivo: MotivoDevolucao = "horario_ocupado";
     if (cabe) {
       await tx.query("SAVEPOINT resolver_confirmar");
       try {
@@ -469,14 +480,18 @@ async function aplicarRegras(
         await tx.query("RELEASE SAVEPOINT resolver_confirmar");
         return { efeito: "confirmado" };
       } catch (erro) {
-        if (!ehRecusaDeHorario(erro)) {
+        if (ehRecusaDeHorario(erro)) {
+          motivo = "horario_ocupado";
+        } else if (ehOrcamentoJaUsado(erro)) {
+          motivo = "orcamento_usado";
+        } else {
           throw erro;
         }
         await tx.query("ROLLBACK TO SAVEPOINT resolver_confirmar");
       }
     }
     // Depois de um ROLLBACK TO do savepoint, `linha` continua valendo: é o estado antes da tentativa.
-    return devolverPagamento(tx, empresaId, cobrancaId, linha, recebido, "horario_ocupado");
+    return devolverPagamento(tx, empresaId, cobrancaId, linha, recebido, motivo);
   }
   // Confirmado ou remarcado sem nenhum pagamento confirmado: a conta não fecha.
   throw new ErroPagamentos("estado_inconsistente");
@@ -592,7 +607,8 @@ export function criarPagamentos({ comEmpresa }: OpcoesPagamentos): Pagamentos {
                JOIN public.servicos s ON s.empresa_id = a.empresa_id AND s.id = a.servico_id
                JOIN public.mp_conexoes m ON m.empresa_id = co.empresa_id AND m.id = co.conexao_id
               WHERE co.empresa_id = $1 AND co.id = $2
-                AND co.estado = 'criando' AND a.status = 'proposto'`,
+                AND co.estado = 'criando' AND a.status = 'proposto'
+                AND NOT (${NASCEU_EM_TESTE_COM_CONTA_REAL})`,
             [empresaId, cobrancaId],
           );
           const l = rows[0];

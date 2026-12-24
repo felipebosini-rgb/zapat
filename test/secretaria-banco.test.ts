@@ -85,7 +85,7 @@ const COLUNAS_ALTERAVEIS: Record<(typeof TABELAS)[number], readonly string[]> = 
   ],
   mensagens: ["processada_em"],
   historico_modelo: [],
-  propostas_agendamento: ["agendamento_id", "estado", "resolvida_em"],
+  propostas_agendamento: ["agendamento_id", "estado", "orcamento_liberado_em", "resolvida_em"],
   chamadas_modelo: [],
   avisos_dono: ["resolvido_em", "resolvido_por"],
 };

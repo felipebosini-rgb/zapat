@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { PropostaAberta } from "../src/db/secretaria-agenda.ts";
 import type { Conversa } from "../src/db/secretaria-conversas.ts";
@@ -485,6 +486,111 @@ describe("P3/P5 ferramentas: propor e confirmar (R5, R1, R3, R4)", () => {
     const depois = await executarFerramenta(t.amb, "ver_servicos", {});
     expect(depois.erro).toBe(true);
     expect(json(depois).erro).toBe("conversa_com_o_responsavel");
+  });
+});
+
+describe("C1 motivos novos das ferramentas: código e texto exatos, cada um pelo caminho dele", () => {
+  const PAGAMENTO_INDISPONIVEL = {
+    codigo: "pagamento_indisponivel",
+    orientacao: "O pagamento online não está disponível agora: use chamar_dono.",
+  };
+  const LIMITE_RESERVAS = {
+    codigo: "limite_reservas",
+    orientacao:
+      "O cliente já tem 2 reservas aguardando pagamento: ele precisa pagar ou desistir de uma antes.",
+  };
+  const PAGAMENTO_MUDOU = {
+    codigo: "pagamento_mudou",
+    orientacao: "A forma de pagamento deste serviço mudou: refaça a proposta e peça um novo sim.",
+  };
+  const ORCAMENTO_USADO = {
+    codigo: "orcamento_usado",
+    orientacao: "Este orçamento já foi usado em outro atendimento: refaça a proposta.",
+  };
+  const AGUARDANDO_PAGAMENTO = {
+    codigo: "aguardando_pagamento",
+    orientacao:
+      "Esta reserva ainda aguarda pagamento e não pode ser remarcada: desista dela e faça outra.",
+  };
+
+  /** Propõe pela ferramenta (com a agenda real) e devolve o id da proposta. */
+  async function propostaDe(t: Montagem): Promise<string> {
+    const r = await executarFerramenta(t.amb, "propor_agendamento", {
+      servico_id: t.m.servico,
+      profissional_id: t.m.profissional,
+      inicio: sp(AMANHA(), "09:00").toISOString(),
+      nome_cliente: "Maria da Silva",
+    });
+    expect(r.erro, r.conteudo).toBe(false);
+    return (json(r) as { proposta_id: string }).proposta_id;
+  }
+
+  /** A agenda real, com um método trocado para devolver só o motivo pedido (o caminho da ferramenta é o real). */
+  function comMotivo(
+    t: Montagem,
+    metodo: "confirmarProposta" | "proporMarcacao" | "proporRemarcacao",
+    motivo: string,
+  ): Montagem["amb"] {
+    const agenda = {
+      ...t.amb.agenda,
+      [metodo]: async () => ({ ok: false, motivo }),
+    } as typeof t.amb.agenda;
+    return { ...t.amb, agenda };
+  }
+
+  it("confirmar_agendamento: pagamento_indisponivel, limite_reservas, pagamento_mudou e orcamento_usado", async () => {
+    const casos: [string, typeof PAGAMENTO_MUDOU][] = [
+      ["pagamento_indisponivel", PAGAMENTO_INDISPONIVEL],
+      ["limite_reservas", LIMITE_RESERVAS],
+      ["pagamento_mudou", PAGAMENTO_MUDOU],
+      ["orcamento_usado", ORCAMENTO_USADO],
+    ];
+    for (const [motivo, esperado] of casos) {
+      const t = await montar();
+      const propostaId = await propostaDe(t);
+      const r = await executarFerramenta(
+        comMotivo(t, "confirmarProposta", motivo),
+        "confirmar_agendamento",
+        { proposta_id: propostaId },
+      );
+      expect(r.erro, motivo).toBe(true);
+      expect(json(r), motivo).toEqual({ erro: esperado.codigo, orientacao: esperado.orientacao });
+    }
+  });
+
+  it("propor_agendamento: pagamento_indisponivel e limite_reservas", async () => {
+    for (const [motivo, esperado] of [
+      ["pagamento_indisponivel", PAGAMENTO_INDISPONIVEL],
+      ["limite_reservas", LIMITE_RESERVAS],
+    ] as const) {
+      const t = await montar();
+      const r = await executarFerramenta(
+        comMotivo(t, "proporMarcacao", motivo),
+        "propor_agendamento",
+        {
+          servico_id: t.m.servico,
+          profissional_id: t.m.profissional,
+          inicio: sp(AMANHA(), "09:00").toISOString(),
+          nome_cliente: "Maria da Silva",
+        },
+      );
+      expect(r.erro, motivo).toBe(true);
+      expect(json(r), motivo).toEqual({ erro: esperado.codigo, orientacao: esperado.orientacao });
+    }
+  });
+
+  it("remarcar: aguardando_pagamento", async () => {
+    const t = await montar();
+    const r = await executarFerramenta(
+      comMotivo(t, "proporRemarcacao", "aguardando_pagamento"),
+      "remarcar",
+      { agendamento_id: randomUUID(), inicio: sp(AMANHA(), "09:00").toISOString() },
+    );
+    expect(r.erro).toBe(true);
+    expect(json(r)).toEqual({
+      erro: AGUARDANDO_PAGAMENTO.codigo,
+      orientacao: AGUARDANDO_PAGAMENTO.orientacao,
+    });
   });
 });
 
