@@ -35,6 +35,7 @@ describe("W2: html`` escapa por padrão", () => {
 
   it("o layout escapa título, área e links", () => {
     const pagina = renderizarPagina({
+      negocio: null,
       tema: TEMA_PADRAO,
       titulo: ATAQUE,
       sobretitulo: ATAQUE,

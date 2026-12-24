@@ -147,6 +147,9 @@ Armadilhas já medidas neste repositório, com origem e data. Só entra o que fo
 - **Roteiro que falha às vezes: o relatório da suíte não traz a conversa.** O relatório e a tela só levam códigos ("nunca levam texto de conversa", `scripts/modo-dono-suite.ts`). Para ver a transcrição, imprima-a num clone descartável antes de mexer no prompt, e compare com a main com o mesmo número de repetições (`--repeticoes`). Origem: idem.
 - **Texto do prompt que manda o modelo dizer algo precisa passar na própria guarda.** Há teste (`test/modo-dono-prompt.test.ts`) que confere que a linha "Trocar ou desativar uma resposta guardada" do prompt do dono passa em `termoQueAfirmaGravou`. Origem: idem.
 
+- **Mutante `||` por `&&` na prévia só morre com um pedido de um parâmetro só.** Com estilo e cor sempre juntos nos testes, trocar `||` por `&&` na checagem de "pediu" passa em toda a suíte; é preciso `?cor=` sozinho (deve dar 400). Origem: fatia A1 PR B, 22/12/2026.
+- **Cor em hexadecimal não entra em `painel.css` nem em `moldura.css`.** `aparencia-css.test.ts` recusa; as oito cores de atalho da tela Aparência ficam em `estatico/amostras.css`, com um teste que confere o nome e o valor de cada uma com `CORES_SUGERIDAS`. Origem: fatia A1 PR B, 22/12/2026.
+
 ## Modelo e ferramentas
 
 - **Com `strict: true`, o modelo escreve os campos na ordem de `properties`.** Um campo opcional que vem antes de outro que o modelo escreve primeiro some, sem erro. Em ordem alfabética, `hora_fim` nunca chegou em `preparar_bloqueio` (0 de 16; 16 de 16 na ordem natural, Haiku 5.5 e Sonnet 5.5) e `validade_dias` sumiu em 8 de 8 no Haiku. Declare os campos na ordem em que uma pessoa os escreveria. As ferramentas da secretária de clientes (`src/secretaria/ferramentas.ts`) ainda ordenam tudo: hoje só `ver_horarios` tem opcional no meio (`profissional_id`). Origem: suíte real do dono, 22/12/2026.

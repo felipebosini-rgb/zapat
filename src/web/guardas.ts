@@ -1,5 +1,5 @@
 import type { FastifyReply, FastifyRequest, preHandlerAsyncHookHandler } from "fastify";
-import { temaDaEmpresa } from "../db/aparencia.ts";
+import { lerAparencia } from "../db/aparencia.ts";
 import { TEMA_PADRAO, type Tema } from "../dominio/aparencia.ts";
 import type { EmpresaId } from "../dominio/empresa-id.ts";
 import type { Papel } from "../dominio/papel.ts";
@@ -13,7 +13,13 @@ import {
 } from "./sessao.ts";
 
 const guardadas = new WeakMap<FastifyRequest, SessaoAtual>();
-const temasDaRequisicao = new WeakMap<FastifyRequest, Tema>();
+
+/** Aparência da empresa da requisição: o tema publicado e o nome do negócio (null sem empresa). */
+interface AparenciaDaRequisicao {
+  readonly tema: Tema;
+  readonly negocio: string | null;
+}
+const aparenciasDaRequisicao = new WeakMap<FastifyRequest, AparenciaDaRequisicao>();
 
 /**
  * Sessão já validada por exigirSessao/exigirPapel nesta requisição. Lança se a rota esqueceu o guarda
@@ -44,7 +50,7 @@ export const exigirSessao: preHandlerAsyncHookHandler = async (req, reply) => {
   }
   guardadas.set(req, sessao);
   // A aparência da empresa da sessão é lida aqui, uma vez, para as páginas (que são síncronas).
-  temasDaRequisicao.set(req, await temaDaEmpresaDaSessao(sessao));
+  aparenciasDaRequisicao.set(req, await aparenciaDaEmpresaDaSessao(sessao));
 };
 
 /**
@@ -105,10 +111,24 @@ export function empresaDaConfiguracao(req: FastifyRequest): EmpresaId {
   return empresaId;
 }
 
-/** Aparência da empresa da sessão; sem empresa efetiva (admin sem atuação), o padrão. */
-async function temaDaEmpresaDaSessao(sessao: SessaoAtual): Promise<Tema> {
+/** Aparência da empresa da sessão; sem empresa efetiva (admin sem atuação), o padrão e sem nome. */
+async function aparenciaDaEmpresaDaSessao(sessao: SessaoAtual): Promise<AparenciaDaRequisicao> {
   const empresaId = empresaEfetiva(sessao);
-  return empresaId === null ? TEMA_PADRAO : temaDaEmpresa(empresaId);
+  if (empresaId === null) {
+    return { tema: TEMA_PADRAO, negocio: null };
+  }
+  const lida = await lerAparencia(empresaId);
+  return lida === null
+    ? { tema: TEMA_PADRAO, negocio: null }
+    : { tema: lida.tema, negocio: lida.nome };
+}
+
+function aparenciaDaRequisicao(req: FastifyRequest): AparenciaDaRequisicao {
+  const aparencia = aparenciasDaRequisicao.get(req);
+  if (aparencia === undefined) {
+    throw new Error("aparência da requisição lida sem exigirSessao/exigirPapel na rota");
+  }
+  return aparencia;
 }
 
 /**
@@ -116,11 +136,12 @@ async function temaDaEmpresaDaSessao(sessao: SessaoAtual): Promise<Tema> {
  * painel). Lança se a rota esqueceu o guarda (falha fechada: 500, como `sessaoDaRequisicao`).
  */
 export function temaDaRequisicao(req: FastifyRequest): Tema {
-  const tema = temasDaRequisicao.get(req);
-  if (tema === undefined) {
-    throw new Error("temaDaRequisicao chamado sem exigirSessao/exigirPapel na rota");
-  }
-  return tema;
+  return aparenciaDaRequisicao(req).tema;
+}
+
+/** Nome do negócio da requisição, para o cabeçalho (null sem empresa: o cabeçalho leva o logo). */
+export function negocioDaRequisicao(req: FastifyRequest): string | null {
+  return aparenciaDaRequisicao(req).negocio;
 }
 
 /**
