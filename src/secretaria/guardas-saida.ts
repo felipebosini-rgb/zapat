@@ -645,7 +645,7 @@ const PALAVRA_OU_NUMERO = /[\p{L}\p{N}]+/gu;
 const DOIS_PONTOS_DE_LISTA = /:(?!-?[()])/u;
 // 👇 👉 ➡ ⬇: emoji que aponta para uma lista.
 const EMOJI_QUE_APONTA = /[\u{1F447}\u{1F449}\u27A1\u2B07]/u;
-// Ponto, "!" ou "?" fecham a frase. "..." não fecha: reticências seguidas de lista barram.
+// Ponto, "!" ou "?" fecham a frase. Nas reticências, uma lista logo depois ainda barra.
 const PONTO_QUE_FECHA = /^\s*[.!?](?!\.)/u;
 // Linha nova com marcador: "- ", "* ", "• ", "· ", "▪ ", "+ ", "1. ", "1) " ou emoji no começo.
 const LINHA_COM_MARCADOR =
@@ -674,7 +674,7 @@ function palavrasDe(trecho: string): string[] {
  * Depois da frase do "grátis", começa uma lista? Vale a pontuação entre a última palavra da frase (a que
  * vem antes do ponto, do emoji ou da quebra de linha que a fecha) e a próxima letra ou número: dois-pontos,
  * emoji que aponta ou linha nova com marcador. Ponto, "!" e "?" fecham a frase e não abrem lista.
- * Uma passada por palavras e regex sem repetição aninhada: tempo proporcional ao texto.
+ * Uma passada por palavras a cada "grátis" do texto.
  */
 function abreLista(depois: string): boolean {
   const fim = depois.search(FIM_DE_FRASE);
