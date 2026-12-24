@@ -1,0 +1,11 @@
+/* Amostras das oito cores de atalho da tela Aparência (A1 PR B). Única folha do painel com cor escrita
+   em hexadecimal fora dos tokens: são as cores que a tela oferece, não a marca de ninguém. Os nomes e os
+   valores são os de CORES_SUGERIDAS em src/dominio/aparencia.ts (teste confere). Sem JavaScript, sem style="". */
+.pn-cor-petroleo{background:#15434d}
+.pn-cor-terracota{background:#8a6f5a}
+.pn-cor-verde{background:#2e7d32}
+.pn-cor-azul{background:#1565c0}
+.pn-cor-roxo{background:#6a1b9a}
+.pn-cor-vinho{background:#ad1457}
+.pn-cor-grafite{background:#37474f}
+.pn-cor-marrom{background:#5d4037}

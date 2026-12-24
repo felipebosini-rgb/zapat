@@ -30,6 +30,11 @@ export interface OpcoesPagina {
   readonly sobretitulo?: string;
   /** Texto ao lado do logo no cabeçalho (ex.: "Painel", "Administração"). */
   readonly area?: string;
+  /**
+   * Nome do negócio, no lugar do logo da Axiordos (A1 PR B). Só quando a página é de uma empresa; sem
+   * empresa (entrada, admin, erros) o cabeçalho leva o logo. A Axiordos segue no rodapé.
+   */
+  readonly negocio: string | null;
   readonly nav?: readonly LinkNav[];
   /** Se informado, mostra o botão "Sair" (POST /sair) com este token _csrf. */
   readonly sair?: { readonly csrf: string };
@@ -61,12 +66,17 @@ export function renderizarPagina(op: OpcoesPagina): string {
 <link rel="stylesheet" href="/estatico/tokens.css">
 <link rel="stylesheet" href="/estatico/moldura.css">
 <link rel="stylesheet" href="/estatico/painel.css">
+<link rel="stylesheet" href="/estatico/amostras.css">
 ${tema.folha}
 </head>
 <body class="ax-pagina">
 <header class="ax-cab">
 <div class="ax-cab-marca">
-<img class="ax-cab-logo" src="/estatico/marca/axiordos-horizontal-claro.svg" width="150" height="24" alt="Axiordos">
+${
+  op.negocio
+    ? html`<span class="ax-cab-negocio">${op.negocio}</span>`
+    : html`<img class="ax-cab-logo" src="/estatico/marca/axiordos-horizontal-claro.svg" width="150" height="24" alt="Axiordos">`
+}
 ${op.area ? html`<span class="ax-cab-nome">${op.area}</span>` : ""}
 </div>
 <nav class="ax-cab-nav" aria-label="Principal">
@@ -94,6 +104,7 @@ ${op.conteudo}
 /** Página de erro simples (403, 404, 500...) na mesma moldura. Não recebe dado de usuário. */
 export function paginaErro(status: number, titulo: string, mensagem: string): string {
   return renderizarPagina({
+    negocio: null,
     titulo,
     sobretitulo: `Erro ${status}`,
     conteudo: html`<div class="ax-cartao"><p class="ax-intro">${mensagem}</p><p class="pn-links"><a href="/entrar">Ir para a entrada</a></p></div>`,

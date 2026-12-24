@@ -39,7 +39,12 @@ import {
 } from "../dominio/financeiro.ts";
 import { lerUuid } from "../dominio/uuid.ts";
 import { avisoOk, botoesDeOpcao, campoCsrf, campoSelecao, campoTexto } from "./formularios.ts";
-import { responderNaoEncontrada, sessaoDaRequisicao, temaDaRequisicao } from "./guardas.ts";
+import {
+  negocioDaRequisicao,
+  responderNaoEncontrada,
+  sessaoDaRequisicao,
+  temaDaRequisicao,
+} from "./guardas.ts";
 import { type HtmlSeguro, html, type ValorHtml } from "./html.ts";
 import { paginaErro, renderizarPagina } from "./layout.ts";
 import { navegacaoDoPainel } from "./navegacao.ts";
@@ -144,6 +149,7 @@ export function entregarPaginaFinanceiro(
     .send(
       renderizarPagina({
         tema: temaDaRequisicao(req),
+        negocio: negocioDaRequisicao(req),
         titulo: p.titulo,
         sobretitulo: "Financeiro",
         area: sessao.papel === "admin_axiordos" ? "Administração" : "Painel",

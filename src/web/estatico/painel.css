@@ -161,4 +161,17 @@
 .pn-fin-parada .pn-fin-linha span:first-child{color:var(--ax-mut)}
 .pn-fin-cadeado{position:relative;display:inline-block;flex:none;width:12px;height:9px;margin-top:6px;border-radius:2px;background:var(--ax-mut)}
 .pn-fin-cadeado::before{content:"";position:absolute;left:2px;bottom:100%;width:4px;height:5px;border:2px solid var(--ax-mut);border-bottom:0;border-radius:5px 5px 0 0}
+/* ---------- aparência (A1 PR B): nome do negócio no cabeçalho, tela Aparência e amostras (cores em amostras.css) ---------- */
+.ax-cab-negocio{display:inline-flex;align-items:center;min-height:44px;min-width:0;max-width:100%;font:650 20px/1.2 var(--ax-f-titulo);color:var(--cab-sobre);overflow-wrap:anywhere}
+.pn-cores{list-style:none;margin:12px 0 0;padding:0;display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px}
+.pn-cor-escolha{display:flex;align-items:center;gap:10px;min-height:44px;padding:8px 12px;border:1px solid var(--ax-linha);border-radius:var(--ax-raio);color:var(--marca-texto);text-decoration:none;font-size:15px}
+.pn-cor-escolha:hover{border-color:var(--marca-texto)}
+.pn-amostra{flex:none;width:22px;height:22px;border-radius:50%;border:1px solid var(--ax-linha)}
+.pn-seletor-cor{width:72px;height:44px;padding:2px;border:1px solid var(--ax-linha);border-radius:var(--ax-raio);background:var(--ax-papel)}
+.pn-acoes{display:flex;flex-wrap:wrap;gap:12px;align-items:center;margin-top:16px}
+.pn-acoes form{margin:0}
 .pn-quebra{white-space:pre-wrap;overflow-wrap:anywhere}
+/* A1 (PR B, revisão): atalhos de cor são botões de envio; o alvo de toque das ações da prévia tem 44 px. */
+button.pn-cor-escolha{width:100%;background:none;font:inherit;text-align:left;cursor:pointer}
+.pn-acoes a{display:inline-flex;align-items:center;min-height:44px}
+.ax-campo .pn-seletor-cor{width:72px}

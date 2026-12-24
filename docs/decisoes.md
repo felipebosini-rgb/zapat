@@ -854,3 +854,23 @@ Limites conhecidos:
 - "Enviei ao cliente.", "Enviei a sua resposta ao cliente." e "A resposta foi mandada ao cliente." passam na guarda (lista fechada).
 - No roteiro da troca (`dono-37`), a recusa da redação do modelo por causa de "agora" foi corrigida na correção 4 (24/12/2026). Outra palavra fora do vocabulário da frase do "grátis" ainda pode levar o modelo a propor outra redação ao dono, e a conversa leva uma mensagem a mais (possível pela regra, não visto depois da correção).
 - "Temos estacionamento e agora não cobramos nada." passa, como já passava sem o "agora".
+
+## 31. Decisões da fatia A1 (aparência da empresa, 22/12/2026)
+
+Plano técnico: `planos/personalizacao-estilo-cor-plano-tecnico.md` (aprovado pelo Felipe em 22/12/2026, 9:03, com as nove recomendações do plano simples). O briefing da personalização (`briefings/personalizacao-pagamento-briefing.md`) é de 22/12/2026.
+
+**Decidido no plano aprovado pelo Felipe (22/12/2026):**
+- **Dois estilos base:** Firme (o visual de 16/12, para negócio de cara séria) e Delicado (cantos redondos, serifa, para cerimonialista). Alternativa descartada no briefing: um estilo só com cor livre.
+- **Uma cor principal, o resto derivado.** O dono escolhe uma cor; o sistema calcula os tons de fundo, letra e fio, com contraste mínimo de 4,5 (WCAG AA) entre letra e fundo. Alternativa descartada no briefing: o dono escolher cada cor.
+- **Logo e fotos ficam para a A2.** O nome do negócio entra no cabeçalho no lugar do logo; a Axiordos segue no rodapé. Alternativa descartada no plano: incluir upload de imagem nesta fatia (pede biblioteca de imagens, decisão separada).
+- **Prévia antes de publicar, sem gravar.** A prévia usa a própria página com o tema pedido na URL. Alternativa descartada pelo programador: rascunho gravado no banco (exige estado, limpeza e nova regra de auditoria).
+
+**Detalhes de implementação (seguem o plano; motivos do programador):**
+- **Cor por folha de endereço, não por estilo na página.** `GET /tema/v1/<rrggbb>.css` é função só da cor, com cache imutável. Motivo: a política `style-src 'self'` continua; sem `style=""`, sem `<style>` por empresa, sem iframe. Alternativa descartada: CSS inline por empresa (a política recusa).
+- **A folha não tem dado de empresa.** Motivo: nenhuma consulta e nenhum vazamento possível (R2); o endereço só depende da cor.
+- **Cores de atalho em `amostras.css`, não em `painel.css`.** Motivo: `aparencia-css.test.ts` proíbe cor em hexadecimal nas duas folhas do painel. Custo: uma folha a mais, de cerca de 400 bytes.
+- **Nome do negócio lido junto com o tema, na guarda.** Motivo: as páginas são síncronas; uma única leitura da linha da empresa por requisição (já era feita para o tema). Custo: nenhum acesso extra ao banco.
+- **Página de exemplo com serviços e horários fictícios, sem agenda.** Motivo: não mostrar dado de cliente na prévia e não ler a agenda (R2, R3).
+- **Valor inválido na prévia ou na publicação: 400 com mensagem fixa, sem ecoar o valor.** Motivo: R21, e não refletir entrada do usuário na página.
+- **Funcionário não configura a aparência** (403 nas cinco rotas), como nas outras telas de configuração.
+- **Cores prontas são botões de envio do próprio formulário (`name="pronta"`), não links.** Motivo: um link não envia o estilo marcado; com o botão, Firme publicado + Delicado marcado + Azul vira Delicado azul. `pronta` vale mais que `cor`. Alternativa descartada: links com o estilo no endereço (a revisão de 24/12 mostrou que ignoravam o estilo marcado). Campo repetido ou fora de formato dá 400, nunca a cor padrão.
