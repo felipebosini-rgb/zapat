@@ -21,6 +21,8 @@
 .pn-opcoes .ax-caixa{margin-top:0}
 .pn-coluna{flex-direction:column;gap:2px}
 .pn-bloco{display:grid;gap:8px}
+.pn-pagina{display:grid;gap:16px}
+.pn-pagina>*{margin:0}
 .pn-bloco h2{margin:0;font:650 20px/1.2 var(--ax-f-titulo);color:var(--marca-texto)}
 .pn-hora{font:500 14px var(--ax-f-mono);white-space:nowrap}
 .pn-filtro{display:flex;flex-wrap:wrap;gap:12px;align-items:flex-end}
@@ -159,3 +161,4 @@
 .pn-fin-parada .pn-fin-linha span:first-child{color:var(--ax-mut)}
 .pn-fin-cadeado{position:relative;display:inline-block;flex:none;width:12px;height:9px;margin-top:6px;border-radius:2px;background:var(--ax-mut)}
 .pn-fin-cadeado::before{content:"";position:absolute;left:2px;bottom:100%;width:4px;height:5px;border:2px solid var(--ax-mut);border-bottom:0;border-radius:5px 5px 0 0}
+.pn-quebra{white-space:pre-wrap;overflow-wrap:anywhere}

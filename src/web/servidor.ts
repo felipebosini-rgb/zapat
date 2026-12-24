@@ -45,6 +45,7 @@ import { registrarSecretariaComecar } from "./rotas/secretaria-comecar.ts";
 import { registrarSecretariaDono } from "./rotas/secretaria-dono.ts";
 import { registrarSecretariaHistorico } from "./rotas/secretaria-historico.ts";
 import { registrarSecretariaLigar } from "./rotas/secretaria-ligar.ts";
+import { registrarSecretariaRespostas } from "./rotas/secretaria-respostas.ts";
 import { registrarSecretariaSimulador } from "./rotas/secretaria-simulador.ts";
 import { registrarSecretariaSimuladorFoto } from "./rotas/secretaria-simulador-foto.ts";
 import { registrarTema } from "./rotas/tema.ts";
@@ -355,6 +356,7 @@ export async function criarServidor(opcoes: OpcoesServidor): Promise<FastifyInst
   registrarSecretariaSimuladorFoto(app);
   registrarSecretariaDono(app);
   registrarSecretariaHistorico(app);
+  registrarSecretariaRespostas(app);
   registrarSecretariaLigar(app);
   registrarSecretariaComecar(app);
   // Orçamentos do painel (fatia 2.1a). O módulo nasce na primeira requisição: o cofre só existe com

@@ -23,23 +23,21 @@ const FRASE_VALOR_PERGUNTA =
 const FRASE_CONTATO =
   "Não guardo telefone, documento nem e-mail numa resposta. Se for o contato do negócio, coloque nas informações do negócio.";
 const FRASE_RECUSADO = "Não consigo usar esse texto. Escreva de outro jeito.";
+const FRASE_GRATUIDADE =
+  "Serviço de graça também é preço, então fica na tabela de serviços. Aqui posso guardar grátis só para estacionamento, wi-fi, internet, café e água.";
 
 describe("RC-1 valor no texto (campo texto)", () => {
-  it.each([
-    "Custa vinte reais.",
-    "Fica uns 400.",
-    "10% à vista.",
-    "O corte sai de graça.",
-    "R$ 30",
-    "50,00",
-  ])("%s é valor", (texto) => {
-    expect(conferir(texto)).toEqual({
-      ok: false,
-      campo: "texto",
-      motivo: "valor",
-      frase: FRASE_VALOR_TEXTO,
-    });
-  });
+  it.each(["Custa vinte reais.", "Fica uns 400.", "10% à vista.", "R$ 30", "50,00"])(
+    "%s é valor",
+    (texto) => {
+      expect(conferir(texto)).toEqual({
+        ok: false,
+        campo: "texto",
+        motivo: "valor",
+        frase: FRASE_VALOR_TEXTO,
+      });
+    },
+  );
 
   it("porcentagem por extenso ('dez por cento') é valor, mesmo sem algarismo", () => {
     // Mutante de teste: sem `percentual` nos motivos de preço, só `textoTemValor` pegaria este caso,
@@ -55,6 +53,17 @@ describe("RC-1 valor no texto (campo texto)", () => {
       ok: false,
       campo: "texto",
       motivo: "valor",
+    });
+  });
+});
+
+describe("RC-1b serviço de graça tem a frase própria", () => {
+  it("O corte sai de graça.", () => {
+    expect(conferir("O corte sai de graça.")).toEqual({
+      ok: false,
+      campo: "texto",
+      motivo: "valor",
+      frase: FRASE_GRATUIDADE,
     });
   });
 });
@@ -92,13 +101,60 @@ describe("RC-2 texto recusado", () => {
 
 describe("RC-3 valor com limites conhecidos de hoje", () => {
   // "Fica a 200 metros do metrô." é recusada pela guarda com orçamentos desligados (`valor_fora_da_tabela`).
-  // "gratuito para clientes" é recusada pela guarda como gratuidade. A PR B muda o segundo caso.
-  it.each(["Fica a 200 metros do metrô.", "Temos estacionamento ao lado, gratuito para clientes."])(
-    "%s é valor",
-    (texto) => {
-      expect(conferir(texto)).toMatchObject({ ok: false, campo: "texto", motivo: "valor" });
-    },
-  );
+  it("Fica a 200 metros do metrô. é valor", () => {
+    expect(conferir("Fica a 200 metros do metrô.")).toMatchObject({
+      ok: false,
+      campo: "texto",
+      motivo: "valor",
+    });
+  });
+
+  // PR B (plano 4.5): comodidade com "gratuito" logo depois, separada só por palavras de ligação, passa.
+  it("Temos estacionamento ao lado, gratuito para clientes. passa (PR B, plano 4.5)", () => {
+    expect(conferir("Temos estacionamento ao lado, gratuito para clientes.")).toEqual({
+      ok: true,
+      texto: "Temos estacionamento ao lado, gratuito para clientes.",
+      perguntaGuardada: PERGUNTA,
+    });
+  });
+});
+
+describe("RC-16 frase própria quando o valor é só gratuidade (PR B, plano 4.5 e seção 3)", () => {
+  it("'A avaliação é gratuita' dá a frase de gratuidade no texto", () => {
+    expect(conferir("A avaliação é gratuita")).toEqual({
+      ok: false,
+      campo: "texto",
+      motivo: "valor",
+      frase: FRASE_GRATUIDADE,
+    });
+  });
+
+  it("a mesma frase de gratuidade vale para a pergunta guardada", () => {
+    expect(conferir("Sim", "A avaliação é gratuita")).toEqual({
+      ok: false,
+      campo: "pergunta",
+      motivo: "valor",
+      frase: FRASE_GRATUIDADE,
+    });
+  });
+
+  it("'A avaliação é grátis e o corte custa 30' dá a frase de preço, não a de gratuidade", () => {
+    expect(conferir("A avaliação é grátis e o corte custa 30")).toEqual({
+      ok: false,
+      campo: "texto",
+      motivo: "valor",
+      frase: FRASE_VALOR_TEXTO,
+    });
+  });
+
+  it("gratuidade com pergunta que fala de preço: o motivo continua valor e a frase é a de gratuidade", () => {
+    expect(conferir("Sim, de graça.", PERGUNTA, "Quanto custa a avaliação?")).toEqual({
+      ok: false,
+      campo: "texto",
+      motivo: "valor",
+      frase: FRASE_GRATUIDADE,
+    });
+  });
 });
 
 describe("RC-4 texto canônico (ok)", () => {
@@ -542,5 +598,22 @@ describe("RC-10 estático: a secretária do cliente não importa a conferência"
       const fonte = readFileSync(`${pasta}${nome}`, "utf8");
       expect(fonte, nome).not.toMatch(/conferir-resposta/u);
     }
+  });
+});
+
+describe("RC-11 correção 3A: a conferência da resposta usa a mesma guarda de gratuidade", () => {
+  it("recusa guardar serviço de graça com comodidade na mesma frase", () => {
+    expect(conferir("Não cobramos pelo estacionamento nem pela avaliação.").ok).toBe(false);
+  });
+
+  it("aceita guardar a comodidade gratuita com o lugar", () => {
+    expect(conferir("Temos estacionamento ao lado, gratuito para clientes.").ok).toBe(true);
+  });
+
+  // Achado 1 da revisão 2: o painel guardava estas frases (serviço de graça com comodidade perto).
+  it("recusa guardar 'Temos estacionamento ao lado, gratuito, e a avaliação também.'", () => {
+    expect(conferir("Temos estacionamento ao lado, gratuito, e a avaliação também.").ok).toBe(
+      false,
+    );
   });
 });

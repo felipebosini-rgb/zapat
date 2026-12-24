@@ -3,6 +3,7 @@ import { obterCofre } from "../../src/db/chaves.ts";
 import { criarComEmpresa } from "../../src/db/com-empresa.ts";
 import { criarPlataforma } from "../../src/db/plataforma.ts";
 import { criarPool } from "../../src/db/pool.ts";
+import type { Respostas } from "../../src/db/respostas.ts";
 import { type ContaId, parseContaId } from "../../src/dominio/conta-id.ts";
 import type { EmpresaId } from "../../src/dominio/empresa-id.ts";
 import {
@@ -37,6 +38,8 @@ export interface OpcoesAmbienteSecretariaWeb {
   readonly ligada?: boolean;
   /** Variáveis SECRETARIA_* da configuração. */
   readonly env?: Record<string, string>;
+  /** As respostas do negócio injetadas na secretária (fatia 2.1c-3). Padrão: sem respostas. */
+  readonly respostas?: Respostas;
 }
 
 export interface AmbienteSecretariaWeb {
@@ -97,6 +100,7 @@ export async function abrirAmbienteSecretariaWeb(
           conversas: s.conversas,
           agenda: s.agenda,
           configEmpresa: s.config,
+          ...(o.respostas === undefined ? {} : { respostas: o.respostas }),
           log: { info: registrar("info"), warn: registrar("warn"), error: registrar("error") },
         });
 

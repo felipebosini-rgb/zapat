@@ -1141,6 +1141,17 @@ As duas têm `UNIQUE (empresa_id, id)`. `perguntas_ao_dono` tem chaves compostas
 - `src/modo-dono/conferir-resposta.ts`: `conferirResposta`, na camada do dono (a secretária do cliente não importa). Confere o texto e depois a pergunta; a ordem é vazia ou longa, valor, contato (só ao guardar) e texto recusado (fecho do resumo e as outras recusas da guarda de saída). A pergunta guardada passa pelas mesmas conferências. Se a pergunta do cliente ou a guardada fala de preço (`falaDePreco`, com as palavras de `PALAVRAS_DE_PRECO`; o "quanto" de tempo não conta), o texto também passa pela guarda com "custa " antes de cada número.
 - `src/db/modo-dono-acoes.ts`: `prepararGuardarResposta` (monta o texto ao cliente com `textoParaCliente`; recusa `dado_invalido` se a pergunta guardada ou o texto não estiverem no resumo, sempre; com envio, também se o texto ao cliente não estiver), `executarGuardarResposta` (uma transação; ver "Ordem das travas") e a opção `"so_desta_vez"` em `executarAcao`.
 
+### Consultas de leitura da PR B (sem migração nova)
+
+A PR B não muda o banco. `src/db/respostas.ts` ganha quatro leituras, todas por `criarRespostas`:
+
+- `todasAsRespostas(empresaId)`: ativas e desativadas, ordem `ativa DESC, criada_em, id`. Usada pela lista do painel.
+- `respostaPorId(empresaId, id)`: uma resposta, para editar.
+- `perguntaPorId(empresaId, id)`: uma pergunta de qualquer estado, com `legivel` (falso quando a pergunta não decifra) e `janelaAberta` (`JANELA_ABERTA_SQL`, a mesma conta de `perguntasEsperando`). A tela decide pelo `legivel`, e não por comparar o texto com "indisponível".
+- `contarPerguntas(empresaId)`: perguntas em `esperando`. Usada pelo aviso na Secretária e nos Avisos (`src/web/rotas/secretaria.ts`) e pelo início do painel (`src/web/rotas/painel.ts`).
+
+Quem lê o quê: o painel (`src/web/rotas/secretaria-respostas.ts`) usa as quatro. O laço da conversa (`src/secretaria/laco.ts`) e o simulador (`src/web/rotas/secretaria-simulador.ts`) usam as leituras que já existiam: `respostasAtivas`, `novidadesDeRespostas`, `perguntasDoTelefone` e `entregasDaConversa`. As pendências do Modo Dono (`verPendencias`, em `src/db/modo-dono-acoes.ts`) usam `perguntasEsperando`.
+
 ### Ordem das travas
 
 Estende a D14:
@@ -1157,13 +1168,13 @@ No painel, "só desta vez" não toma 7306 nem a linha de resposta, porque não g
 ### Limites conhecidos
 
 - Os gatilhos recusam os atores 001 (link), 002 (secretária) e 004 (pagamento) para criar, alterar e decidir (achado 1 da revisão 1; antes o 004 passava). O ator 003 (aviso de mudança) continua passando: o banco não o conhece (D21), e o código também não o usa nessas funções. `exigirPessoa`, em `src/db/respostas.ts`, recusa 001, 002 e 004.
-- Ainda sem chamador: `criarPergunta` não tem uso no código desta PR. A ferramenta da secretária que o chama é da PR B. O laço do dono ainda não passa `"so_desta_vez"` (PR C).
+- `criarPergunta` tem chamador desde a PR B: a ferramenta `perguntar_ao_dono` (`src/secretaria/ferramentas.ts`). O laço do dono ainda não passa `"so_desta_vez"` (PR C).
 - Para a PR C (resumo de janela fechada, plano 5.2): o resumo precisa mostrar a pergunta guardada e o texto por escrito, senão o preparo recusa com `dado_invalido`. A comparação entre a pergunta guardada e a original é exata, sem normalizar (achado 5 da revisão 2).
 - `lerTextoObrigatorio` (`src/dominio/agenda.ts`) conta unidades UTF-16, e por isso recusa a partir de 101 emojis num campo de 200 letras. As respostas não passam por ele: usam a leitura por letras.
 
 ### Para testes
 
-- Arquivos: `test/respostas-banco.test.ts`, `respostas-mudancas.test.ts`, `respostas-dominio.test.ts`, `respostas-entrega.test.ts`, `respostas-fronteira.test.ts`, `respostas-carga.test.ts`, `respostas-conferir.test.ts`, `respostas-acao.test.ts`, `respostas-lacunas.test.ts` (os testes que faltavam na revisão 1: entrega, vez, listas, letras e auditoria); e o caso do desfazer com a lista cheia em `mudancas-web.test.ts` (RE-W1).
+- Arquivos: `test/respostas-banco.test.ts`, `respostas-mudancas.test.ts`, `respostas-dominio.test.ts`, `respostas-entrega.test.ts`, `respostas-fronteira.test.ts`, `respostas-carga.test.ts`, `respostas-conferir.test.ts`, `respostas-acao.test.ts`, `respostas-lacunas.test.ts` (os testes que faltavam na revisão 1: entrega, vez, listas, letras e auditoria); da PR B, `respostas-conversa.test.ts` (conversa, avisos, R5, falhas), `respostas-prompt.test.ts` (sem banco), `respostas-guardas.test.ts` (preço com ponto e gratuidade), `respostas-painel.test.ts` e `respostas-listas.test.ts` (painel e leituras); e o caso do desfazer com a lista cheia em `mudancas-web.test.ts` (RE-W1).
 - Ajudantes em `test/ajudantes/respostas.ts`: `semearResposta`, `semearPergunta`, `encherAte` e `envelhecerResposta`, que desliga só o gatilho de validação para recuar a data.
 - Teste que recria `mudancas_config_tipo_valido` tem de incluir `guardar_resposta` e `mudar_resposta` (ver `fatos-da-base.md`).
 

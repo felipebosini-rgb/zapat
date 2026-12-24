@@ -59,7 +59,7 @@ As decisões de cada fatia, com motivo, estão em [decisoes.md](decisoes.md) (se
 | R5 | Nada é gravado na agenda sem confirmação explícita do cliente na conversa | Estado "proposto" antes de "confirmado" + teste |
 | R6 | Mensagem recebida pelo webhook nunca se perde nem é respondida duas vezes | Fila com id único da mensagem da Meta + teste |
 | R7 | A secretária nunca nega ser automática quando perguntada a sério | Regra no prompt + teste de conversa |
-| R8 | Quando o dono assume uma conversa, a secretária fica calada até ele liberar | Estado da conversa + teste |
+| R8 | Quando o dono assume uma conversa, a secretária fica calada até ele liberar. Dúvida que a secretária não sabe responder não cala: ela pergunta ao dono e continua. | Estado da conversa + teste; a dúvida: `respostas-conversa.test.ts`, RV-1 |
 | R9 | Senha nunca é guardada, só o hash Argon2 | Teste |
 | R10 | Agendamento e orçamento não são apagados; cancelamento muda o estado e fica no histórico | Sem DELETE para o usuário do app + auditoria |
 | R11 | Conversas contam para o limite do plano pelo recorte de 24 h; aviso ao dono em 80 % | Teste |

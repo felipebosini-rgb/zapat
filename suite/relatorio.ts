@@ -33,6 +33,8 @@ export interface ParametrosDaRodada {
   readonly esforcos: readonly (EsforcoDaSuite | null)[];
   readonly avisos: readonly AvisoDasGuardas[];
   readonly roteiros: number;
+  /** Quantas vezes cada roteiro rodou, quando passa de 1 (ausente: uma vez, como antes). */
+  readonly repeticoes?: number;
   /** Qual conjunto de roteiros rodou (ausente: não informado). */
   readonly conjunto?: NomeDeConjunto;
   /** Só o nome do banco de testes (nunca a URL). */
@@ -436,6 +438,7 @@ function cabecalhoDoRelatorio(p: ParametrosDaRodada): string[] {
     `Aviso das guardas: ${p.avisos.join(", ")}`,
     ...(p.conjunto === undefined ? [] : [`Conjunto: ${p.conjunto}`]),
     `Roteiros: ${p.roteiros}`,
+    ...(p.repeticoes === undefined ? [] : [`Repetições: ${p.repeticoes} de cada roteiro`]),
     `Banco de testes: ${p.banco}`,
   ];
 }

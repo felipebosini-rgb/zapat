@@ -133,7 +133,12 @@ export function contextoDoRoteiro(mundo: Mundo, telefone: string, agora: Date): 
   };
 }
 
-export function apoioDeSemeadura(a: Ambiente, mundo: Mundo, telefone: string): ApoioDeSemeadura {
+/** O que o mundo sabe semear; `semearResposta` é montado pelo executor (ele tem a conta do salão). */
+export function apoioDeSemeadura(
+  a: Ambiente,
+  mundo: Mundo,
+  telefone: string,
+): Omit<ApoioDeSemeadura, "semearResposta"> {
   return {
     semearAgendamentoDoCliente: (o) =>
       semearAgendamentoDaSecretaria(

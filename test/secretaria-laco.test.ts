@@ -82,7 +82,7 @@ describe("P4 laço: um turno", () => {
     expect(pedido?.modelo).toBe(MODELO_HAIKU);
     expect(pedido?.esforco).toBe(w.config.esforcoPadrao);
     expect(pedido?.maxTokens).toBe(4096);
-    expect(pedido?.ferramentas).toHaveLength(9);
+    expect(pedido?.ferramentas).toHaveLength(10);
     expect(pedido?.sistema).toHaveLength(2);
     expect(pedido?.sistema.every((b) => b.cache)).toBe(true);
     expect(pedido?.sistema[0]?.texto).toBe(PARTE_FIXA);
