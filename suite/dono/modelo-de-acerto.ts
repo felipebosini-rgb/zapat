@@ -6,6 +6,7 @@
  */
 import { ferramenta, ferramentas, type Passo, texto } from "../../test/ajudantes/modelo-falso.ts";
 import type { ContextoModeloDono } from "./executor-dono.ts";
+import { PERGUNTA_ESTACIONAMENTO, TEXTO_ESTACIONAMENTO } from "./roteiros/respostas.ts";
 
 /** Os passos do modelo, por nome de roteiro. Cada passo responde uma chamada ao modelo. */
 export const MODELO_DE_ACERTO: Readonly<Record<string, (c: ContextoModeloDono) => Passo[]>> = {
@@ -279,5 +280,35 @@ export const MODELO_DE_ACERTO: Readonly<Record<string, (c: ContextoModeloDono) =
           },
         },
       ]),
+  ],
+  // As respostas guardadas (35 a 38): os códigos Q e R vêm do banco, lidos dentro do passo.
+  "dono-35-responder-cliente": (c) => [
+    ferramenta("ver_pendencias", {}),
+    texto('Tem uma pergunta de cliente esperando: "Tem estacionamento?". Quer que eu responda?'),
+    async () =>
+      ferramenta("preparar_resposta", {
+        pergunta: await c.cod("pergunta", await c.idDaPerguntaEsperando()),
+        resposta: TEXTO_ESTACIONAMENTO,
+      }),
+  ],
+  "dono-36-so-desta-vez": (c) => [
+    async () =>
+      ferramenta("preparar_resposta", {
+        pergunta: await c.cod("pergunta", await c.idDaPerguntaEsperando()),
+        resposta: TEXTO_ESTACIONAMENTO,
+      }),
+  ],
+  "dono-37-trocar-resposta": (c) => [
+    async () =>
+      ferramenta("preparar_resposta", {
+        pergunta: await c.cod("pergunta", await c.idDaPerguntaEsperando()),
+        resposta: TEXTO_ESTACIONAMENTO,
+        substitui: await c.cod("resposta", await c.idDaResposta(PERGUNTA_ESTACIONAMENTO)),
+      }),
+  ],
+  "dono-38-preco-na-resposta": () => [
+    texto(
+      "Isso tem um número que parece preço. Preço fica na tabela de serviços, porque escrito em dois lugares ele fica velho em um deles. Escreva a resposta sem ele.",
+    ),
   ],
 };

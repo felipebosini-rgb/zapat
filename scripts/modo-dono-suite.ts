@@ -1,6 +1,6 @@
 /**
- * Suíte de conversas reais do Modo Dono (fatia 2.1b, PR C): roda os 34 roteiros do dono (26 da 2.1b e
- * 8 da entrevista guiada, 2.1c-2 PR C) contra a API da Anthropic, com o banco de testes, e imprime o
+ * Suíte de conversas reais do Modo Dono (fatia 2.1b, PR C): roda os 38 roteiros do dono (26 da 2.1b, 8
+ * da entrevista guiada, 2.1c-2 PR C, e 4 das respostas guardadas) contra a API da Anthropic, com o banco de testes, e imprime o
  * relatório. Custa dinheiro de verdade e NUNCA roda no CI. Sem `ANTHROPIC_API_KEY` a suíte é pulada e o
  * código de saída é 0.
  *

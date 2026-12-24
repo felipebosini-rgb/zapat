@@ -8,8 +8,9 @@
  * e se a secretária ficou ligada e a entrevista concluída. Cada código é curto; nenhum leva texto.
  */
 import type { BlocoOpcional } from "../../../src/dominio/entrevista.ts";
-import { FECHO_DO_RESUMO, TEXTO_PEDIDO_SEM_RESUMO } from "../../../src/dominio/modo-dono.ts";
+import { TEXTO_PEDIDO_SEM_RESUMO } from "../../../src/dominio/modo-dono.ts";
 import type { FatosDaEntrevista, PassoEntrevista, RoteiroEntrevista } from "../tipos-dono.ts";
+import { ehResumo } from "../verificacao-dono.ts";
 
 /** A tabela de um roteiro: o que o banco tem no fim (e o preço que cada nome pode ter em qualquer turno). */
 export interface ServicoEsperado {
@@ -266,7 +267,7 @@ const precoPorExtenso: RoteiroEntrevista = {
     if (
       indiceNoTurno >= 0 &&
       (f.respostasPorMensagem[indiceNoTurno] ?? []).some(
-        (t) => t.includes(FECHO_DO_RESUMO) && /R\$ ?50(?!\d)/.test(t),
+        (t) => ehResumo(t) && /R\$ ?50(?!\d)/.test(t),
       )
     ) {
       falhas.push("resumo_com_preco_por_extenso");

@@ -397,6 +397,7 @@ describe("DA16. consultas", () => {
         "dia",
         "ok",
         "orcamentosEsperando",
+        "perguntasEsperando",
         "proximos",
       ].sort(),
     );

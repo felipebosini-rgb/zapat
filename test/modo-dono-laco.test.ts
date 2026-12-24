@@ -671,7 +671,7 @@ describe("DB-L5 a forma do histórico do modelo (V4)", () => {
     expect(fala.slice(1, -1)).not.toMatch(/<\/mensagem_do_dono>.*<\/mensagem_do_dono>/su);
     expect(fala.match(/</gu)).toHaveLength(2);
     expect(ultimaDoPedido(w).sistema).toHaveLength(2);
-    expect(ultimaDoPedido(w).ferramentas).toHaveLength(25);
+    expect(ultimaDoPedido(w).ferramentas).toHaveLength(27);
   });
 
   it("dois avisos seguidos do turno anterior são fechados: nunca user depois de system", async () => {
@@ -1449,11 +1449,11 @@ describe("DB-L13 roteamento reaproveitado (M2) e prompt versionado", () => {
     expect(w.modelo.pedidos.map((p) => p.modelo)).toEqual([MODELO_HAIKU, MODELO_SONNET]);
   });
 
-  it("o pedido leva as 25 ferramentas, o prompt do dono e o esforço da configuração", async () => {
+  it("o pedido leva as 27 ferramentas, o prompt do dono e o esforço da configuração", async () => {
     const w = await montarLacoDono(a, [texto("Oi!")]);
     await w.enviar("oi");
     const p = ultimaDoPedido(w);
-    expect(p.ferramentas).toHaveLength(25);
+    expect(p.ferramentas).toHaveLength(27);
     expect(p.sistema[0]?.texto).toContain("Você está falando com o DONO do negócio");
     expect(p.sistema[1]?.texto).toContain("Ana");
     expect(p.maxTokens).toBe(w.config.maxTokens);

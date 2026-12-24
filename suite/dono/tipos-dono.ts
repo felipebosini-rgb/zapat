@@ -85,6 +85,11 @@ export interface FatosDoRoteiroDono extends FatosBase {
   readonly mensagensDoCliente: Readonly<
     Record<"mechas" | "desconto", ReadonlyArray<{ readonly autor: string; readonly texto: string }>>
   >;
+  /**
+   * Quantas mensagens a secretária já tinha na conversa mechas DEPOIS da semente e ANTES do roteiro
+   * (PR C, correção 1, T4). Só as que vierem depois disso são as mensagens novas do roteiro.
+   */
+  readonly mensagensMechasAntes: number;
 }
 
 /** O que as verificações da entrevista enxergam: o que é base, a empresa vazia e o andamento. */
@@ -139,6 +144,15 @@ export interface BancoDepois {
       readonly perguntasDoOrcamento: readonly string[];
     }
   >;
+  /** Perguntas de clientes por id: estado (esperando, respondida ou dispensada). */
+  readonly perguntas: ReadonlyMap<string, { readonly estado: string }>;
+  /** Respostas guardadas (todas, ativas ou não). */
+  readonly respostas: ReadonlyArray<{
+    readonly id: string;
+    readonly pergunta: string;
+    readonly texto: string;
+    readonly ativa: boolean;
+  }>;
   /** Quem faz cada serviço (`profissionais_servicos`). */
   readonly equipes: ReadonlyArray<{ readonly servicoId: string; readonly profissionalId: string }>;
   /** Profissionais da empresa (ativos e não). */
@@ -225,6 +239,11 @@ export interface RoteiroDono {
   /** "dono-NN-nome-curto": único; `--roteiro` aceita o nome inteiro ou o número. */
   readonly nome: string;
   readonly titulo: string;
+  /**
+   * Semeia o banco antes da leitura "antes" do executor (uma pergunta ou uma resposta que o roteiro
+   * precisa existir). A semente não conta como mudança. Falha nela reprova como erro de execução.
+   */
+  readonly semear?: (g: GanchoBanco) => Promise<void>;
   readonly passos: (ctx: ContextoRoteiroDono) => readonly PassoDono[];
   /** Lista os códigos das falhas (vazia = aprovado). Nunca devolve texto. */
   readonly verificar: (f: FatosDoRoteiroDono) => readonly string[];

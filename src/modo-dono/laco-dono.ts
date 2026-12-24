@@ -77,6 +77,7 @@ import {
   TEXTO_PEDIDO_SEM_RESUMO,
   TEXTO_RESPOSTA_DONO_NAO_ENVIADA,
   TEXTO_SIM_CEDO,
+  TEXTO_SO_DESTA_VEZ_CEDO,
   TURNO_DONO_MAX_MS,
   textoDoTeto,
 } from "../dominio/modo-dono.ts";
@@ -117,7 +118,7 @@ import {
   modeloInicial,
   podeSubir,
 } from "../secretaria/roteamento.ts";
-import { ehSimDoDono, sucedeOResumo } from "./confirmacao-dono.ts";
+import { ehSimDoDono, ehSoDestaVezDoDono, sucedeOResumo } from "./confirmacao-dono.ts";
 import {
   DEFINICOES_FERRAMENTAS_DONO,
   DEFINICOES_FERRAMENTAS_PREPARACAO,
@@ -742,13 +743,17 @@ export function criarLacoDono(o: OpcoesLacoDono): LacoDono {
         const mensagem = estrutura.find((m) => m.seq === seq);
         return mensagem === undefined || mensagem.criadaEm.getTime() < limiteDoSim;
       };
+      // "Só desta vez" (PR C, etapa 1) só vale para a resposta guardada com envio (`aceitaSoDestaVez`).
+      // Ele conta como resposta junto com o "sim": a ordem, a espera e o resumo são os mesmos.
+      const soDestaVez = acao.aceitaSoDestaVez && ehSoDestaVezDoDono(textosPendentes, acao.itens);
+      const respondeu = soDestaVez || ehSimDoDono(textosPendentes, acao.tipo, acao.itens);
       if (
         acao.fila.daFila &&
         acao.resumo !== null &&
-        ehSimDoDono(textosPendentes, acao.tipo, acao.itens) &&
+        respondeu &&
         seqsPendentes.every(chegouCedo)
       ) {
-        return fimDoTurnoSemModelo(TEXTO_SIM_CEDO);
+        return fimDoTurnoSemModelo(soDestaVez ? TEXTO_SO_DESTA_VEZ_CEDO : TEXTO_SIM_CEDO);
       }
       // `aberta`. Um "sim" claro, na mensagem seguinte ao resumo, de um resumo legível. Na ação da
       // fila, os "sim" cedo já ignorados não contam para a ordem (senão o "sim" seguinte nunca vale).
@@ -775,13 +780,13 @@ export function criarLacoDono(o: OpcoesLacoDono): LacoDono {
       const simClaro =
         acao.resumo !== null &&
         sucedeOResumo(estruturaDoSim, acao.seqResumo, seqsPendentes) &&
-        ehSimDoDono(textosPendentes, acao.tipo, acao.itens);
+        respondeu;
       if (simClaro && acao.venceu) {
         await acoes.vencerAcao(ctx, acao.id);
         return fimDoTurnoSemModelo(TEXTO_ACAO_VENCIDA, {}, extrasDaFila);
       }
       if (simClaro) {
-        const r = await acoes.executarAcao(ctx, acao.id);
+        const r = await acoes.executarAcao(ctx, acao.id, soDestaVez ? "so_desta_vez" : undefined);
         if (r.ok) {
           o.log.info({ ...campos, estado: r.estado }, "ação do dono resolvida pelo sim");
           // Configuração guiada: a mudança confirmada resolve o assunto perguntado, se ela o responde.
@@ -801,6 +806,12 @@ export function criarLacoDono(o: OpcoesLacoDono): LacoDono {
         }
         if (r.motivo === "vencida") {
           return fimDoTurnoSemModelo(TEXTO_ACAO_VENCIDA, {}, extrasDaFila);
+        }
+        // `opcao_invalida` (só desta vez sem resposta com envio; na prática não acontece): o resumo cai
+        // e a fila segue o bloco de sempre, logo abaixo (sem repetir os avisos dela). Nunca executa sem a opção.
+        if (r.motivo === "opcao_invalida") {
+          await acoes.descartarAcao(ctx, acao.id);
+          blocosDoSistema.push({ type: "text", text: AVISO_RESUMO_DESCARTADO });
         }
         // `nao_esta_aberta` e `nao_encontrada`: já não há o que executar. Segue como "sim" solto.
         // A fila não anda sem o "sim" que grava (D76): o dono recebe o aviso antes do modelo.

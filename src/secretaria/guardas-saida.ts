@@ -620,7 +620,7 @@ const EH_COMODIDADE = /^(?:estacionamento|estacionar|wifi|internet|cafe|cafezinh
 // Vocabulário fechado da frase que diz que uma comodidade é grátis. Tudo o que não está aqui (corte,
 // avaliação, lavagem, número...) pode ser um serviço de graça, e barra.
 const PALAVRA_NEUTRA =
-  /^(?:oi|ola|sim|nao|claro|da|dar|pode|podem|deixar|temos|tem|gente|nos|ha|o|a|os|as|um|uma|e|que|nosso|nossa|servimos|oferecemos|oferece|confirmou|responsavel|paga|pagar|precisa|nada|fica|ficar|tranquil[oa]|pelo|pela|ao|na|no|em|do|de|aqui|la|ai|tambem|inclusive|voce|voces|para|pra|nem|ou|entao|sem|ali|tranquilamente|ele|proprio|privativo|coberto|perto|sao)$/u;
+  /^(?:oi|ola|sim|nao|claro|da|dar|pode|podem|deixar|temos|tem|gente|nos|ha|o|a|os|as|um|uma|e|que|nosso|nossa|servimos|oferecemos|oferece|confirmou|responsavel|paga|pagar|precisa|nada|fica|ficar|tranquil[oa]|pelo|pela|ao|na|no|em|do|de|aqui|la|ai|tambem|inclusive|voce|voces|para|pra|nem|ou|entao|sem|ali|tranquilamente|ele|proprio|privativo|coberto|perto|sao|agora)$/u;
 // Lugar: só depois de "ao/na/no/em/da/do/de" ("do salão") ou antes de "tem/oferece" ("o salão tem").
 const EH_LUGAR =
   /^(?:lado|frente|loja|rua|salao|barbearia|clinica|oficina|estudio|consultorio|estabelecimento|negocio|predio|local|espaco|recepcao|sala|espera)$/u;

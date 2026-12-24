@@ -986,7 +986,7 @@ Os modelos de ramo ficam em `src/dominio/ramos.ts`, no código, e `src/secretari
 
 Sem migração. Peças: `src/dominio/entrevista.ts` (textos, próximo passo, `linhaDaEntrevista`), `src/modo-dono/laco-dono.ts` (`seguirEntrevista`, oferta, "pular", teto), `src/web/rotas/secretaria-comecar.ts` (página "Começar"). Decisões: `decisoes.md`, seção 27, "PR C".
 
-- **Dois conjuntos de 25 ferramentas** e dois prompts, cada um com a sua versão. A conversa pode passar por ambos, por isso empresa com entrevista sempre pede à API que descarte o raciocínio antigo inválido.
+- **Dois conjuntos de 27 ferramentas** e dois prompts, cada um com a sua versão. A conversa pode passar por ambos, por isso empresa com entrevista sempre pede à API que descarte o raciocínio antigo inválido.
 - **Custo:** `custoDaEntrevista` (por empresa, contra o teto próprio) e `custoNaConversa` (descontado do teto e do alerta comuns). `conversas_dono` guarda o total cheio.
 - **A linha da entrevista** entra por último na mensagem do turno, só com rótulos e textos fixos: nunca texto escrito pelo dono. Ela diz também em que ferramenta cada resposta é gravada; sem isso, o modelo real perdia a forma de pagamento em 3 de 8 conversas.
 - **Sem linha em `entrevista_config`**, o Modo Dono é o de antes, com três ferramentas a mais.
@@ -1152,6 +1152,15 @@ A PR B não muda o banco. `src/db/respostas.ts` ganha quatro leituras, todas por
 
 Quem lê o quê: o painel (`src/web/rotas/secretaria-respostas.ts`) usa as quatro. O laço da conversa (`src/secretaria/laco.ts`) e o simulador (`src/web/rotas/secretaria-simulador.ts`) usam as leituras que já existiam: `respostasAtivas`, `novidadesDeRespostas`, `perguntasDoTelefone` e `entregasDaConversa`. As pendências do Modo Dono (`verPendencias`, em `src/db/modo-dono-acoes.ts`) usam `perguntasEsperando`.
 
+### Pelo Modo Dono (PR C)
+
+Sem migração nova: o Modo Dono só usa as tabelas e as travas da PR A e da PR B. Quem decide a pergunta é `executarGuardarResposta` (`src/db/modo-dono-acoes.ts`), chamada por `executarAcao` quando a ação é `guardar_resposta`. Ela chama `decidirPergunta` (`src/db/respostas.ts`), que trava a pergunta, entrega se for o caso e grava a decisão. Em "guardar", antes, `mudancas.aplicar` grava a resposta com o resumo próprio do histórico.
+
+- **"Só desta vez"** chega como `opcao = "so_desta_vez"` em `executarAcao`. Só vale para `guardar_resposta` com envio: `opcaoRecusada` confere a ação aberta antes de consumir o "sim", e devolve `opcao_invalida` sem mexer nela. Com a opção, `executarGuardarResposta` não chama `mudancas.aplicar`: não há linha em `mudancas_config` nem resposta para desfazer. A ação termina `confirmada` com `guardou = false`, e o alvo é a pergunta.
+- **`opcao_invalida`** é devolvido antes de a ação ser consumida (ela segue aberta). O laço (`src/modo-dono/laco-dono.ts`) só passa a opção quando `aceitaSoDestaVez` é verdadeiro, então na prática não chega ali; se chegasse, o laço descartaria o resumo.
+- **Ordem das travas**, a mesma da seção "Ordem das travas" abaixo: 7306 (`travarMudancasDaEmpresa`), depois a linha de `respostas_guardadas` (só em "guardar", dentro de `mudancas.aplicar`), depois a linha de `perguntas_ao_dono` (`FOR UPDATE`, em `decidirPergunta`), depois 7302 (`entregarMensagem`). No Modo Dono, "só desta vez" também toma a 7306, porque a transação é a mesma e a trava vem antes da opção; no painel, não toma.
+- **Recusas com a ação já consumida** (ex.: `janela_fechada`, `ja_decidido`) desfazem até o SAVEPOINT `resposta` e terminam a ação `falhou` na mesma transação.
+
 ### Ordem das travas
 
 Estende a D14:
@@ -1168,8 +1177,8 @@ No painel, "só desta vez" não toma 7306 nem a linha de resposta, porque não g
 ### Limites conhecidos
 
 - Os gatilhos recusam os atores 001 (link), 002 (secretária) e 004 (pagamento) para criar, alterar e decidir (achado 1 da revisão 1; antes o 004 passava). O ator 003 (aviso de mudança) continua passando: o banco não o conhece (D21), e o código também não o usa nessas funções. `exigirPessoa`, em `src/db/respostas.ts`, recusa 001, 002 e 004.
-- `criarPergunta` tem chamador desde a PR B: a ferramenta `perguntar_ao_dono` (`src/secretaria/ferramentas.ts`). O laço do dono ainda não passa `"so_desta_vez"` (PR C).
-- Para a PR C (resumo de janela fechada, plano 5.2): o resumo precisa mostrar a pergunta guardada e o texto por escrito, senão o preparo recusa com `dado_invalido`. A comparação entre a pergunta guardada e a original é exata, sem normalizar (achado 5 da revisão 2).
+- `criarPergunta` tem chamador desde a PR B: a ferramenta `perguntar_ao_dono` (`src/secretaria/ferramentas.ts`). O laço do dono passa `"so_desta_vez"` desde a PR C (ver "Pelo Modo Dono (PR C)", acima).
+- Na PR C, o resumo de janela fechada (plano 5.2) mostra a pergunta guardada e o texto por escrito: sem eles, o preparo recusa com `dado_invalido`. A comparação entre a pergunta guardada e a original é exata, sem normalizar (achado 5 da revisão 2).
 - `lerTextoObrigatorio` (`src/dominio/agenda.ts`) conta unidades UTF-16, e por isso recusa a partir de 101 emojis num campo de 200 letras. As respostas não passam por ele: usam a leitura por letras.
 
 ### Para testes

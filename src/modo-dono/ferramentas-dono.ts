@@ -37,6 +37,7 @@ import {
 } from "../dominio/modo-dono.ts";
 import type { DefinicaoFerramenta } from "../secretaria/modelo.ts";
 import { executarFerramentaDeConfig, type ResultadoDeConfig } from "./ferramentas-config.ts";
+import { executarFerramentaDeResposta, type ResultadoDeResposta } from "./ferramentas-respostas.ts";
 import { conferirValorDoDono, type MotivoValorDoDono } from "./valor-do-dono.ts";
 
 // ---------------------------------------------------------------------------------------------
@@ -75,7 +76,7 @@ function esquema(
 }
 
 /** O formato dos códigos curtos (igual ao `CHECK` do banco): uma letra e 1 a 3 dígitos. */
-export const PADRAO_DO_CODIGO = "^[PSABOC][1-9][0-9]{0,2}$";
+export const PADRAO_DO_CODIGO = "^[PSABOCQR][1-9][0-9]{0,2}$";
 
 const codigo = (descricao: string) => ({
   type: "string",
@@ -89,7 +90,7 @@ const hora = (descricao: string) => ({
   description: descricao,
 });
 
-/** Os nomes do conjunto normal (25). */
+/** Os nomes do conjunto normal (27). */
 export const NOMES_FERRAMENTAS_DONO = [
   "ver_agenda",
   "ver_horarios_livres",
@@ -116,6 +117,8 @@ export const NOMES_FERRAMENTAS_DONO = [
   "preparar_equipe",
   "preparar_perguntas_orcamento",
   "preparar_ligacao",
+  "preparar_resposta",
+  "preparar_mudar_resposta",
 ] as const;
 
 /** Os nomes do conjunto de preparação: o normal, com `preparar_servicos_iniciais` e `preparar_semana`. */
@@ -158,6 +161,8 @@ export const NOMES_QUE_PREPARAM = [
   "preparar_ligacao",
   "preparar_servicos_iniciais",
   "preparar_semana",
+  "preparar_resposta",
+  "preparar_mudar_resposta",
 ] as const satisfies readonly NomeFerramentaDono[];
 
 const DEFINICOES_BRUTAS: readonly DefinicaoFerramenta[] = [
@@ -195,7 +200,7 @@ const DEFINICOES_BRUTAS: readonly DefinicaoFerramenta[] = [
   {
     name: "ver_pendencias",
     description:
-      "Lista os orçamentos e pedidos de desconto esperando o dono (código O) e as conversas caladas esperando o dono (código C). Nunca mostra telefone de cliente.",
+      "Lista os orçamentos e pedidos de desconto esperando o dono (código O), as conversas caladas esperando o dono (código C) e as perguntas de clientes esperando resposta (código Q). Nunca mostra telefone de cliente.",
     input_schema: esquema({}, []),
   },
   {
@@ -333,12 +338,12 @@ const DEFINICOES_BRUTAS: readonly DefinicaoFerramenta[] = [
     name: "ver_configuracao",
     estrita: false,
     description:
-      "Mostra a configuração de um assunto: servicos (todos, ativos e desativados, com código S, duração, preço e forma de cobrança, mais os profissionais ativos com código P), horarios (o horário de funcionamento de cada dia da semana), descontos (desconto máximo geral e de cada serviço, e o valor acima do qual o dono decide), textos (o texto de informações do negócio) ou atendente (nome, tom, endereço e se diz quanto custa). Use antes de preparar uma mudança.",
+      "Mostra a configuração de um assunto: servicos (todos, ativos e desativados, com código S, duração, preço e forma de cobrança, mais os profissionais ativos com código P), horarios (o horário de funcionamento de cada dia da semana), descontos (desconto máximo geral e de cada serviço, e o valor acima do qual o dono decide), textos (o texto de informações do negócio), atendente (nome, tom, endereço e se diz quanto custa) ou respostas (as respostas guardadas para perguntas de clientes, com código R). Use antes de preparar uma mudança.",
     input_schema: esquema(
       {
         assunto: {
           type: "string",
-          enum: ["servicos", "horarios", "descontos", "textos", "atendente"],
+          enum: ["servicos", "horarios", "descontos", "textos", "atendente", "respostas"],
         },
       },
       ["assunto"],
@@ -580,6 +585,38 @@ const DEFINICOES_BRUTAS: readonly DefinicaoFerramenta[] = [
       ["ligar"],
     ),
   },
+  {
+    name: "preparar_resposta",
+    estrita: false,
+    description:
+      "Prepara responder a pergunta de um cliente com o que o dono disse (ainda NÃO envia nem grava). O sistema mostra ao dono o texto exato e pergunta se é para sempre ou só desta vez: não pergunte você. resposta: o que o dono disse, com a escrita arrumada, sem acrescentar nem mudar informação. pergunta_guardada: opcional, a mesma dúvida escrita de um jeito que sirva para qualquer cliente; sem ela, fica a pergunta do cliente. substitui: o código R da resposta guardada do mesmo assunto, de ver_configuracao (assunto respostas); mande sempre que já houver uma. Mande pergunta_guardada sempre que a pergunta do cliente tiver nome ou dado de alguém.",
+    input_schema: esquema(
+      {
+        pergunta: codigo("Código Q da pergunta do cliente, de ver_pendencias."),
+        resposta: { type: "string", description: "O que o dono disse, com a escrita arrumada." },
+        pergunta_guardada: {
+          type: "string",
+          description: "Opcional: a dúvida escrita de um jeito que sirva para qualquer cliente.",
+        },
+        substitui: codigo("Opcional: código R da resposta guardada do mesmo assunto."),
+      },
+      ["pergunta", "resposta"],
+    ),
+  },
+  {
+    name: "preparar_mudar_resposta",
+    estrita: false,
+    description:
+      "Prepara trocar o texto de uma resposta guardada ou desativá-la (ainda NÃO grava). Use o código R de ver_configuracao (assunto respostas). texto: só para trocar, o que o dono disse, sem acrescentar informação. Desativada, a secretária volta a consultar o dono quando perguntarem.",
+    input_schema: esquema(
+      {
+        resposta: codigo("Código R da resposta guardada, de ver_configuracao (assunto respostas)."),
+        acao: { type: "string", enum: ["trocar", "desativar"] },
+        texto: { type: "string", description: "Só para trocar: o texto novo, como o dono disse." },
+      },
+      ["resposta", "acao"],
+    ),
+  },
 ];
 
 /** Só no conjunto de preparação: cadastra de 1 a 10 serviços de uma vez (no lugar de `preparar_servico_novo`). */
@@ -747,7 +784,7 @@ const ESQUEMAS = {
   preparar_liberacao: z.strictObject({ conversa: zCodigo }),
   pedir_reforco: z.strictObject({ motivo: z.string().min(1).max(200) }),
   ver_configuracao: z.strictObject({
-    assunto: z.enum(["servicos", "horarios", "descontos", "textos", "atendente"]),
+    assunto: z.enum(["servicos", "horarios", "descontos", "textos", "atendente", "respostas"]),
   }),
   preparar_preco: z.strictObject({
     itens: z
@@ -817,6 +854,17 @@ const ESQUEMAS = {
     perguntas: z.array(z.string()),
   }),
   preparar_ligacao: z.strictObject({ ligar: z.boolean() }),
+  preparar_resposta: z.strictObject({
+    pergunta: zCodigo,
+    resposta: z.string(),
+    pergunta_guardada: z.string().optional(),
+    substitui: zCodigo.optional(),
+  }),
+  preparar_mudar_resposta: z.strictObject({
+    resposta: zCodigo,
+    acao: z.enum(["trocar", "desativar"]),
+    texto: z.string().optional(),
+  }),
   preparar_servicos_iniciais: z.strictObject({
     servicos: z
       .array(
@@ -1143,8 +1191,23 @@ async function executar(
     }
   };
 
+  /** As ferramentas de respostas guardadas (PR C, etapa 1): a entrada pronta vai ao banco, com o "sim". */
+  const deResposta = async (r: ResultadoDeResposta): Promise<ResultadoFerramentaDono> => {
+    switch (r.tipo) {
+      case "recusa":
+        return r.frase === undefined
+          ? recusa(r.codigo, r.orientacao)
+          : recusaNadaMuda(r.orientacao, r.frase);
+      case "motivo":
+        return recusaDoMotivo(r.motivo);
+      case "preparar_resposta":
+        return preparado(await acoes.prepararGuardarResposta(vez, r.entrada, amb.turno.fila));
+      case "preparar_mudanca":
+        return preparado(await acoes.prepararMudanca(vez, r.entrada, amb.turno.fila));
+    }
+  };
+
   switch (nome) {
-    case "ver_configuracao":
     case "preparar_preco":
     case "preparar_servico_novo":
     case "preparar_servico":
@@ -1158,6 +1221,17 @@ async function executar(
     case "preparar_servicos_iniciais":
     case "preparar_semana":
       return deConfig(await executarFerramentaDeConfig(amb, nome, e));
+
+    case "ver_configuracao":
+      // As respostas guardadas vêm do banco de respostas, não da configuração (PR C, etapa 1).
+      if (e.assunto === "respostas") {
+        return daConsulta(await acoes.verRespostas(ctx));
+      }
+      return deConfig(await executarFerramentaDeConfig(amb, nome, e));
+
+    case "preparar_resposta":
+    case "preparar_mudar_resposta":
+      return deResposta(await executarFerramentaDeResposta(acoes, ctx, nome, e));
 
     case "ver_agenda": {
       const r = await acoes.verAgenda(ctx, String(e.dia), texto("profissional"));

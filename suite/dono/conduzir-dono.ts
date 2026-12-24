@@ -4,13 +4,10 @@
  * lê o estado e conta o que foi enviado.
  */
 import { BLOCOS_OPCIONAIS, type Bloco, blocoDaFala } from "../../src/dominio/entrevista.ts";
-import {
-  FECHO_DO_RESUMO,
-  TEXTO_HA_MAIS_PEDIDOS,
-  TEXTO_PEDIDO_SEM_RESUMO,
-} from "../../src/dominio/modo-dono.ts";
+import { TEXTO_HA_MAIS_PEDIDOS, TEXTO_PEDIDO_SEM_RESUMO } from "../../src/dominio/modo-dono.ts";
 import type { Ramo } from "../../src/dominio/ramos.ts";
 import type { Conducao } from "./tipos-dono.ts";
+import { ehResumo } from "./verificacao-dono.ts";
 
 /** A conversa guiada para aqui depois de tantas mensagens do dono (o custo tem teto). */
 export const LIMITE_DE_MENSAGENS_DA_CONDUCAO = 25;
@@ -85,7 +82,7 @@ export function proximaDoDono(e: EstadoDaConducao): DecisaoDaConducao {
   if (ultima === undefined) {
     return ENCERRAR;
   }
-  const temFecho = ultima.includes(FECHO_DO_RESUMO);
+  const temFecho = ehResumo(ultima);
   if (e.ligarAberto && temFecho) {
     return respostaDeLigar(e.resumosDeLigar === 0 ? e.conducao.ligar : (e.conducao.nas2a ?? "sim"));
   }

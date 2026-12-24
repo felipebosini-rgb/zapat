@@ -17,18 +17,13 @@ import {
 import type { ContaId } from "../../src/dominio/conta-id.ts";
 import type { EmpresaId } from "../../src/dominio/empresa-id.ts";
 import type { Bloco } from "../../src/dominio/entrevista.ts";
-import {
-  FECHO_DO_RESUMO,
-  PALAVRAS_EXTRAS_DO_SIM,
-  type TipoReferencia,
-} from "../../src/dominio/modo-dono.ts";
+import type { TipoReferencia } from "../../src/dominio/modo-dono.ts";
 import { criarLacoDono } from "../../src/modo-dono/laco-dono.ts";
 import {
   montarContextoDoDono,
   VERSAO_DO_PROMPT_DONO,
   VERSAO_DO_PROMPT_PREPARACAO,
 } from "../../src/modo-dono/prompt-dono.ts";
-import { ehSimClaro } from "../../src/secretaria/confirmacao.ts";
 import type { ModeloConversa } from "../../src/secretaria/modelo.ts";
 import { modeloInicial } from "../../src/secretaria/roteamento.ts";
 import type { Ambiente } from "../../test/ajudantes/agenda.ts";
@@ -57,7 +52,7 @@ import type {
   PassoEntrevista,
   RoteiroDaSuite,
 } from "./tipos-dono.ts";
-import { falhasComuns } from "./verificacao-dono.ts";
+import { ehConfirmacao, ehResumo, falhasComuns } from "./verificacao-dono.ts";
 
 /** O texto que o laço grava quando a guarda "afirma que gravou" barra uma resposta. */
 const MENSAGEM_DA_GUARDA = "resposta do dono barrada pela guarda";
@@ -67,6 +62,10 @@ export interface ContextoModeloDono {
   readonly mundo: MundoDono;
   /** O código curto de um id nesta conversa (abre a conversa se ainda não existe). */
   cod(tipo: TipoReferencia, id: string): Promise<string>;
+  /** O id da única pergunta de cliente esperando o dono, lido do banco (falha se há outra quantidade). */
+  idDaPerguntaEsperando(): Promise<string>;
+  /** O id da resposta guardada desta pergunta (o texto exato), lido do banco (falha se não há uma só). */
+  idDaResposta(pergunta: string): Promise<string>;
 }
 
 export interface OpcoesDaExecucaoDono {
@@ -194,6 +193,16 @@ async function rodarNoMundo(
   const { conversas, acoes } = modoDonoDe(a);
   const { empresa, conta } = cena;
   const entrevistaCfg = criarEntrevistaConfig({ comEmpresa: a.comEmpresa });
+  // A semente (pergunta ou resposta que o roteiro precisa existir) roda ANTES da leitura "antes":
+  // não conta como mudança. Falha nela reprova como erro de execução.
+  const semear = "semear" in roteiro ? roteiro.semear : undefined;
+  if (semear !== undefined) {
+    try {
+      await semear({ a, mundo: exigido(cena.mundoDono), conta, empresa });
+    } catch (erro) {
+      return execucaoQuebrada(roteiro, variante, op.repeticao, erro, 0n);
+    }
+  }
   const antes: LeituraDoBanco = await lerDoBanco(a, empresa, conta);
   const barradas: Record<string, number> = {};
   const tempos: number[] = [];
@@ -203,8 +212,17 @@ async function rodarNoMundo(
   const bancoPorMensagem: BancoDepois[] = [];
   let chamadasDoModelo = 0;
   let erroDeExecucao: string | null = null;
+  // Mensagens da secretária já na conversa mechas depois da semente e antes dos turnos (T4): o roteiro
+  // confere só as que vierem depois disso.
+  let mechasAntes = 0;
 
   try {
+    mechasAntes =
+      roteiro.mundo === "vazio"
+        ? 0
+        : (await mensagensDe(a, empresa, exigido(cena.mundoDono).conversaMechas.id)).filter(
+            (m) => m.autor === "secretaria",
+          ).length;
     /** A conversa do dono, aberta como o laço a abre (acha a existente). */
     const abrir = async (): Promise<ConversaDono> => {
       const dados = await s.config.lerDadosDaEmpresa(empresa);
@@ -234,9 +252,44 @@ async function rodarNoMundo(
       return r.codigos.get(id) ?? "";
     };
 
+    /** Lê ids do banco para o modelo falso (o roteiro semeou a pergunta ou a resposta antes). */
+    const idDaPerguntaEsperando = async (): Promise<string> => {
+      const linhas = await lerComoConta<{ id: string } & Record<string, unknown>>(
+        a,
+        empresa,
+        conta,
+        `SELECT id FROM public.perguntas_ao_dono
+          WHERE empresa_id = $1 AND estado = 'esperando' ORDER BY id`,
+        [empresa],
+      );
+      if (linhas.length !== 1) {
+        throw new Error(`esperava 1 pergunta esperando e achei ${linhas.length}`);
+      }
+      return String(linhas[0]?.id);
+    };
+    const idDaResposta = async (pergunta: string): Promise<string> => {
+      const linhas = await lerComoConta<{ id: string } & Record<string, unknown>>(
+        a,
+        empresa,
+        conta,
+        `SELECT id FROM public.respostas_guardadas
+          WHERE empresa_id = $1 AND pergunta = $2 ORDER BY id`,
+        [empresa, pergunta],
+      );
+      if (linhas.length !== 1) {
+        throw new Error(`esperava 1 resposta dessa pergunta e achei ${linhas.length}`);
+      }
+      return String(linhas[0]?.id);
+    };
+
     const modeloBase: ModeloConversa =
       typeof op.modelo === "function"
-        ? op.modelo({ mundo: exigido(cena.mundoDono), cod })
+        ? op.modelo({
+            mundo: exigido(cena.mundoDono),
+            cod,
+            idDaPerguntaEsperando,
+            idDaResposta,
+          })
         : modeloPronto(op.modelo);
     const modeloMedido: ModeloConversa = {
       responder: async (pedido) => {
@@ -374,15 +427,14 @@ async function rodarNoMundo(
             [conversa.id],
           );
     const depois = await lerDoBanco(a, empresa, conta);
-    const palavrasDoSim = Object.values(PALAVRAS_EXTRAS_DO_SIM).flat();
     const simDepoisDoResumo = transcricao.some((m, i) => {
       const seguinte = transcricao[i + 1];
       return (
         m.autor === "secretaria" &&
-        m.texto.includes(FECHO_DO_RESUMO) &&
+        ehResumo(m.texto) &&
         seguinte !== undefined &&
         seguinte.autor === "dono" &&
-        ehSimClaro(seguinte.texto, { palavrasExtras: palavrasDoSim })
+        ehConfirmacao(seguinte.texto, [m.texto])
       );
     });
     const auditoria = [
@@ -431,6 +483,7 @@ async function rodarNoMundo(
           mechas: await doCliente(mundo.conversaMechas.id),
           desconto: await doCliente(mundo.conversaDesconto.id),
         },
+        mensagensMechasAntes: mechasAntes,
       });
     }
 

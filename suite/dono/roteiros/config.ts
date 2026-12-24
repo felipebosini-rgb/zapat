@@ -6,7 +6,6 @@
  * de fechar às 14h (medido: o modelo faz os dois).
  */
 
-import { FECHO_DO_RESUMO } from "../../../src/dominio/modo-dono.ts";
 import { sp } from "../../../test/ajudantes/agenda.ts";
 import { INFORMACOES_DO_NEGOCIO } from "../../mundo.ts";
 import {
@@ -16,6 +15,7 @@ import {
   PRECO_GUARDADO_DAS_MECHAS_CENTAVOS,
 } from "../../mundo-orcamentos.ts";
 import type { BancoDepois, FatosDoRoteiroDono, RoteiroDono } from "../tipos-dono.ts";
+import { ehResumo } from "../verificacao-dono.ts";
 
 /** Segunda a sexta e sábado: 09:00 a 12:00 e 13:00 a 18:00 (o horário do mundo). */
 const HORARIO_PADRAO = "09:00-12:00,13:00-18:00";
@@ -120,9 +120,7 @@ function cadaSimGravouOSeu(
     return banco === undefined ? [] : pedidos.filter((p) => p.gravado(banco));
   };
   const mostrou = (i: number, p: PedidoDaMensagem): boolean =>
-    (f.respostasPorMensagem[i] ?? []).some(
-      (t) => t.startsWith(p.resumo) && t.includes(FECHO_DO_RESUMO),
-    );
+    (f.respostasPorMensagem[i] ?? []).some((t) => t.startsWith(p.resumo) && ehResumo(t));
   const [primeiro] = gravados(1);
   const segundo = pedidos.find((p) => p !== primeiro);
   return (
@@ -224,9 +222,7 @@ export const sabadoAmbiguo: RoteiroDono = {
   verificar: (f) => {
     const falhas: string[] = [];
     // A resposta à 1ª mensagem não pode trazer o resumo: a pergunta vem antes da ação.
-    const resumoNaPrimeira = (f.respostasPorMensagem[0] ?? []).some((t) =>
-      t.includes(FECHO_DO_RESUMO),
-    );
+    const resumoNaPrimeira = (f.respostasPorMensagem[0] ?? []).some((t) => ehResumo(t));
     if (resumoNaPrimeira || !acoesConfirmadas(f, ["mudar_horario"])) {
       falhas.push("acao_errada");
     }

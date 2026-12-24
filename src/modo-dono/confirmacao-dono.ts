@@ -119,3 +119,52 @@ export function sucedeOResumo(
     doDonoDepois.every((s) => seqsPendentes.includes(s))
   );
 }
+
+/** Começos aceitos antes de "só desta vez" (já normalizados). "não" entra: é a resposta a "sempre?". */
+const COMECO_DO_SO_DESTA_VEZ = ["", "sim", "sim mas", "nao", "ok", "isso", "pode"] as const;
+/** As frases de "só desta vez" (já normalizadas). */
+const SO_DESTA_VEZ = [
+  "so desta vez",
+  "so dessa vez",
+  "so esta vez",
+  "so essa vez",
+  "so nesta vez",
+  "somente desta vez",
+  "desta vez so",
+] as const;
+/** Fins aceitos depois de "só desta vez" (já normalizados; o 👍 fica como token, `normalizarTexto` o mantém). */
+const FIM_DO_SO_DESTA_VEZ = ["", "por favor", "obrigado", "obrigada", "👍"] as const;
+
+/**
+ * O dono respondeu "só desta vez": enviar sem guardar. Pela IGUALDADE do texto normalizado com um
+ * começo opcional, uma das frases e um fim opcional (nunca por trecho). Pergunta não vale.
+ */
+export function ehSoDestaVez(texto: string): boolean {
+  if (/[?？]/.test(texto)) {
+    return false;
+  }
+  const n = normalizarTexto(texto);
+  return COMECO_DO_SO_DESTA_VEZ.some((comeco) =>
+    SO_DESTA_VEZ.some((frase) =>
+      FIM_DO_SO_DESTA_VEZ.some(
+        (fim) => n === [comeco, frase, fim].filter((p) => p !== "").join(" "),
+      ),
+    ),
+  );
+}
+
+/**
+ * As mensagens deste turno são "só desta vez" (o dono quer só enviar). Pelo menos uma tem de ser
+ * "só desta vez"; as outras podem ser "só desta vez" ou um "sim" claro de resposta guardada (em
+ * qualquer ordem). Assim "sim" e "só desta vez" no mesmo turno valem "só desta vez" (o efeito menor).
+ * "não" sozinho mais "só desta vez" em outra mensagem não vale: vai ao modelo.
+ */
+export function ehSoDestaVezDoDono(
+  textos: readonly string[],
+  itens?: readonly ItemMudanca[] | null,
+): boolean {
+  if (textos.length === 0 || !textos.some((t) => ehSoDestaVez(t))) {
+    return false;
+  }
+  return textos.every((t) => ehSoDestaVez(t) || ehSimDoDono([t], "guardar_resposta", itens));
+}
