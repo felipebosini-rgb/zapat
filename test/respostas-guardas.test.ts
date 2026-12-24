@@ -494,3 +494,66 @@ describe("GR-9 correção 4 (23/12/2026): abertura com 'não' e resposta direta 
     expect(passaNasDuas(texto)).toEqual([false, false]);
   });
 });
+
+/**
+ * Correção 6 (24/12/2026, achado 1 da revisão 3): a comodidade tem de vir antes do "grátis" na frase, ou
+ * colada depois dele sem vírgula; dois-pontos não fecham a frase; "sala", "espaço" e "local" só valem
+ * depois de preposição. Frases que barram valem com orçamentos desligados e ligados.
+ */
+describe("GR-12 correção 6: serviço de graça com comodidade em outra posição ou frase barra", () => {
+  it.each([
+    // 1a: a comodidade está numa frase e o "grátis" é de outro serviço
+    "Não, é grátis, e temos estacionamento ao lado!",
+    "Não cobramos, e tem café na recepção.",
+    "Sim, é cortesia, e tem café.",
+    "A avaliação é na clínica. É gratuito, e tem estacionamento.",
+    "Avaliação: sem custo, e tem estacionamento ao lado.",
+    "Avaliação: grátis, e o estacionamento também.",
+    "Corte 💇 grátis para clientes, e tem café.",
+    "Fica gratuito para você, e tem estacionamento.",
+    // 1b: os dois-pontos não escondem a lista do que é grátis
+    "Temos estacionamento e também grátis: avaliação capilar e corte.",
+    "Temos estacionamento ao lado e não cobramos: avaliação, corte e barba.",
+    "Temos estacionamento, e de graça:\n- avaliação\n- corte",
+    // 1c: "sala", "espaço" e "local" antes de "tem" são o serviço de quem aluga
+    "A sala tem internet e é gratuita.",
+    "O espaço tem wi-fi e é gratuito.",
+    "O local tem café e água, e é gratuito.",
+    // Custo: a regra nova barra estas, e a secretária reescreve
+    "Sem custo, tem estacionamento ao lado.",
+    "É gratuito deixar o carro no estacionamento.",
+    "Sobre a sua pergunta: temos estacionamento ao lado, e é gratuito.",
+    // A comodidade de uma frase anterior não vale para o "grátis" da frase seguinte; número na frase barra
+    "Temos estacionamento. É grátis.",
+    "Temos café, 2 grátis.",
+  ])("%j barra nas duas configurações", (texto) => {
+    expect(passaNasDuas(texto)).toEqual([false, false]);
+  });
+
+  it.each([
+    "É grátis o estacionamento.",
+    "Não cobramos nada pelo estacionamento.",
+    "O salão tem estacionamento ao lado, gratuito para clientes.",
+    "Temos wi-fi na sala de espera, grátis.",
+    // Dois-pontos depois da comodidade não fecham a frase: "grátis" vem na mesma frase, e dois-pontos no
+    // meio da frase não barram sozinhos (só o que termina em ":").
+    "Temos estacionamento: grátis.",
+    "Temos estacionamento, grátis: sim, ao lado.",
+    // "ele" faz parte do vocabulário fechado, como "ela"
+    "Ele tem estacionamento ao lado, e é gratuito para clientes.",
+  ])("%j passa nas duas configurações", (texto) => {
+    expect(passaNasDuas(texto)).toEqual([true, true]);
+  });
+
+  // Limites conhecidos (correção 6): a guarda lê uma frase por vez. Nestas, a comodidade e o "grátis" estão
+  // em frases diferentes ou a frase do "grátis" tem só a comodidade. Ficam registradas em `decisoes.md`.
+  it.each([
+    "O corte infantil? Tem café, e é gratuito.",
+    "A avaliação é ótima. Tem café, e é gratuito.",
+    "Ele tem café e é gratuito.",
+    "O consultório tem internet e é gratuito.",
+    "Temos café, e para moto não cobramos.",
+  ])("%j continua passando (limite conhecido da correção 6)", (texto) => {
+    expect(passaNasDuas(texto)).toEqual([true, true]);
+  });
+});

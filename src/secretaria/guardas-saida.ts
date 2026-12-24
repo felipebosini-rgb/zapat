@@ -624,14 +624,21 @@ const PALAVRA_NEUTRA =
 // Lugar: só depois de "ao/na/no/em/da/do/de" ("do salão") ou antes de "tem/oferece" ("o salão tem").
 const EH_LUGAR =
   /^(?:lado|frente|loja|rua|salao|barbearia|clinica|oficina|estudio|consultorio|estabelecimento|negocio|predio|local|espaco|recepcao|sala|espera)$/u;
+// "Sala", "espaço" e "local" também podem ser o serviço de quem aluga ("a sala tem internet"): só depois de preposição.
+const LUGAR_QUE_PODE_SER_SERVICO = /^(?:sala|espaco|local)$/u;
 const PREPOSICAO_DE_LUGAR = /^(?:ao|na|no|em|da|do|de)$/u;
 const ARTIGO = /^(?:o|a|os|as|nosso|nossa|nossos|nossas)$/u;
 const TEM = /^(?:tem|oferece)$/u;
 // Para quem ou para quê: só depois de "para/pra" ou de "deixar" ("deixar o carro").
 const PARA_QUEM = /^(?:clientes?|carros?|motos?)$/u;
 const ANTES_DE_PARA_QUEM = /^(?:para|pra|deixar)$/u;
-// Emoji conta como fim de frase (e o seletor U+FE0F).
-const FIM_DE_FRASE = /[.!?;:\n\r]|\p{Extended_Pictographic}|\uFE0F/gu;
+// "wi-fi" e "wi fi" lidos como uma palavra só ("wifi"): uma troca só, nas duas pontas do "grátis".
+const WI_FI = /(?<![a-z])wi[- ]fi(?![a-z])/gu;
+// Comodidade colada depois do "grátis", sem vírgula: "é grátis o estacionamento", "não cobramos pelo café".
+const COMODIDADE_COLADA_DEPOIS =
+  /^ +(?:nada +)?(?:(?:o|a|pelo|pela|de) +)?(?:estacionamento|estacionar|wifi|internet|cafe|cafezinho|agua)(?![a-z])/u;
+// Emoji conta como fim de frase (e o seletor U+FE0F). Dois-pontos não fecham a frase.
+const FIM_DE_FRASE = /[.!?;\n\r]|\p{Extended_Pictographic}|\uFE0F/gu;
 
 /** A frase em volta de `inicio..fim`, sem os sinais que a fecham. */
 function limitesDaFrase(s: string, inicio: number, fim: number): readonly [number, number] {
@@ -647,15 +654,25 @@ function limitesDaFrase(s: string, inicio: number, fim: number): readonly [numbe
   return [de, s.length];
 }
 
+/** As palavras de um trecho, com as gratuidades trocadas por espaço (o "grátis" não conta como palavra). */
+function palavrasDe(trecho: string): string[] {
+  return trecho.replace(GRATUIDADE, " ").match(/[\p{L}\p{N}]+/gu) ?? [];
+}
+
 /**
- * O "grátis" é de uma comodidade: a frase inteira (antes e depois dele) tem uma comodidade e nenhuma
- * palavra fora do vocabulário fechado. Lê palavra por palavra, em tempo proporcional ao texto.
+ * O "grátis" é de uma comodidade: a comodidade vem antes dele na frase ou colada depois ("não cobramos
+ * pelo estacionamento"), e a frase inteira não tem palavra fora do vocabulário fechado. Dois-pontos não
+ * fecham a frase, e a frase que termina em ":" barra. Lê palavra por palavra, em tempo proporcional ao texto.
  */
 function gratuidadeDeComodidade(s: string, inicio: number, fim: number, achado: string): boolean {
   const [de, ate] = limitesDaFrase(s, inicio, fim);
-  const frase = `${s.slice(de, inicio)} ${s.slice(fim, ate)}`.replace(GRATUIDADE, " ");
-  const palavras =
-    frase.replace(/(?<![a-z])wi[- ]fi(?![a-z])/gu, "wifi").match(/[\p{L}\p{N}]+/gu) ?? [];
+  const trechoAntes = s.slice(de, inicio).replace(WI_FI, "wifi");
+  const trechoDepois = s.slice(fim, ate).replace(WI_FI, "wifi");
+  if (/:\s*$/u.test(trechoDepois)) {
+    return false;
+  }
+  const palavrasAntes = palavrasDe(trechoAntes);
+  const palavras = [...palavrasAntes, ...palavrasDe(trechoDepois)];
   // "gratuita" só concorda com internet e água: com as outras, o "grátis" é de outra coisa.
   if (achado.startsWith("gratuita") && !palavras.some((p) => p === "internet" || p === "agua")) {
     return false;
@@ -663,13 +680,15 @@ function gratuidadeDeComodidade(s: string, inicio: number, fim: number, achado: 
   const antesDoArtigo = (i: number): string =>
     (ARTIGO.test(palavras[i - 1] ?? "") ? palavras[i - 2] : palavras[i - 1]) ?? "";
   return (
-    palavras.some((p) => EH_COMODIDADE.test(p)) &&
+    (palavrasAntes.some((p) => EH_COMODIDADE.test(p)) ||
+      COMODIDADE_COLADA_DEPOIS.test(trechoDepois)) &&
     palavras.every(
       (p, i) =>
         EH_COMODIDADE.test(p) ||
         PALAVRA_NEUTRA.test(p) ||
         (EH_LUGAR.test(p) &&
-          (PREPOSICAO_DE_LUGAR.test(antesDoArtigo(i)) || TEM.test(palavras[i + 1] ?? ""))) ||
+          (PREPOSICAO_DE_LUGAR.test(antesDoArtigo(i)) ||
+            (!LUGAR_QUE_PODE_SER_SERVICO.test(p) && TEM.test(palavras[i + 1] ?? "")))) ||
         (PARA_QUEM.test(p) && ANTES_DE_PARA_QUEM.test(antesDoArtigo(i))),
     )
   );

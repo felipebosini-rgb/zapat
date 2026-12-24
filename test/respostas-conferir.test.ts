@@ -616,4 +616,22 @@ describe("RC-11 correção 3A: a conferência da resposta usa a mesma guarda de 
       false,
     );
   });
+
+  // Correção 6 (achado 1 da revisão 3): a comodidade numa frase e o "grátis" de outro serviço, ou a
+  // comodidade depois de "sala" sem preposição: a conferência recusa; a comodidade na frase do "grátis" passa.
+  it.each(["Não, é grátis, e temos estacionamento ao lado!", "A sala tem internet e é gratuita."])(
+    "recusa guardar '%s' (correção 6)",
+    (texto) => {
+      expect(conferir(texto).ok).toBe(false);
+    },
+  );
+
+  it.each([
+    "É grátis o estacionamento.",
+    "Não cobramos nada pelo estacionamento.",
+    "O salão tem estacionamento ao lado, gratuito para clientes.",
+    "Temos wi-fi na sala de espera, grátis.",
+  ])("aceita guardar '%s' (correção 6)", (texto) => {
+    expect(conferir(texto).ok).toBe(true);
+  });
 });

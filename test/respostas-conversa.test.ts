@@ -1240,6 +1240,17 @@ describe("RV-15 horário com ponto barrado como valor: o aviso diz como escrever
     },
   );
 
+  // Correção 6: 27 não é hora (a forma de hora vai até 23), então "27.50" não ganha a frase do horário.
+  it.each(["Custa 27.50 hoje.", "Custa 27.50."])(
+    "'%s' barrada não ganha a frase do horário (27 não é hora)",
+    async (frase) => {
+      const w = await montar(() => [texto(frase), texto("Posso ajudar com o corte?")]);
+      await w.enviar("Quanto custa?");
+      expect(w.modelo.pedidos).toHaveLength(2);
+      expect(JSON.stringify(w.modelo.pedidos[1])).not.toContain(FRASE_DO_HORARIO);
+    },
+  );
+
   // O aviso da estimativa sem moeda já diz "escreva com h": a frase do horário não se repete.
   it("com a estimativa sem moeda já no aviso, a frase do horário aparece uma vez só", async () => {
     const w = await montarLacoOrcComRespostas(() => [
