@@ -570,7 +570,47 @@ Rulings do diretor na PR B, a informar ao Felipe:
 | Devolução de conta já desligada espera e tenta uma vez por dia, em vez de falhar logo | Religar a conta resolve sozinho. Custo: o cliente vê "devolução em andamento" por mais tempo |
 | A 1ª tentativa de devolver não consulta o pagamento antes | Poupa uma chamada no caso comum. Se o dono devolveu à mão, o Mercado Pago recusa, e a 2ª tentativa consulta e dá por feita |
 | A página de ligar a conta é mínima e fica fora do menu | A tela de verdade, com a senha de novo e o e-mail ao dono, é da B2 |
-| A volta do pagamento aponta para `/pagamento/<referência>`, que ainda não existe (404) | A página é da B2; o cliente já tem a de gestão. Custo: nenhum enquanto for simulado |
+| A volta do pagamento aponta para `/pagamento/<referência>`, que ainda não existia na PR B | A página entrou na PR C1 (24/12/2026) |
+
+### PR C1 (24/12/2026)
+
+O Felipe aprovou o plano técnico em 24/12/2026, 8:13 (Brasília), por cartão, com as três recomendações da revisão (`secretaria-link-pagamento-plano-tecnico.md`, v2). A C1 é o banco, a reserva pela secretária e a página `/pagamento/:referencia`. A C2 (a conversa e a suíte real) vem depois. Entre as duas, a conversa segue igual a hoje: a secretária recusa serviço pago.
+
+| Tema | Decisão | Motivo e custo |
+| --- | --- | --- |
+| Pix antigo com desconto já usado em outra reserva | **Decidido pelo Felipe.** Devolve o pagamento, com motivo `orcamento_usado` | Um orçamento vale para um atendimento só. Descartado: confirmar o Pix e deixar o orçamento em dois atendimentos |
+| Pix antigo e reserva nova no mesmo horário | **Decidido pelo Felipe.** Devolve o pagamento antigo (`horario_ocupado`); a reserva nova segue esperando | Descartado: confirmar o antigo e desfazer a reserva nova. Custo: quem pagou primeiro perde o horário, e o dinheiro volta |
+| Segunda recusa da secretária (pagamento confirmado ou endereço inventado) | **Decidido pelo Felipe.** Na C2: sai um texto pronto e a conversa segue | Guarda larga barra frase boa; estreita deixa passar (plano, §10). Este texto é da C2 |
+| Orçamento que volta | Um gatilho em `agendamentos` solta e prende o orçamento; o banco confere cada troca em `propostas_transicao` | Quatro caminhos tiram a reserva de `proposto` (liberar, desistir do checkout, secretária e painel); um gatilho não esquece nenhum. Descartado: devolver em cada função. Ver `banco.md`, "Orçamento que volta" |
+| Quem altera `orcamento_liberado_em` | Só essa coluna tem `GRANT UPDATE`, e só nos dois sentidos permitidos | Descartado: `UPDATE` na proposta inteira. Custo: a regra fica no banco, não no código de quem chama |
+| Limite de reservas aguardando pagamento | Dois `proposto` por cliente, de qualquer origem (link ou secretária), contados sob a trava do cliente. A secretária recusa com `limite_reservas`; o link, com a recusa genérica | Senão um cliente segurava a agenda sem pagar. O limite de 2 pedidos do link e de 4 futuros da secretária continua |
+| "Sim" repetido | Lê o estado atual da reserva e responde conforme a tabela de situações (`pagamento`), sem travar nada além da proposta | Descartado: travar o agendamento antes da proposta. O gatilho trava nessa ordem; a inversão daria impasse |
+| Forma de pagamento mudou entre a proposta e o "sim" | Recusa com `pagamento_mudou` ("refaça a proposta"), e pede novo "sim" | Ruling do diretor (abaixo). Descartado: aceitar o "sim" com o preço congelado, que quebraria a cobrança |
+| Orçamento em uso no "sim" | Recusa com `orcamento_usado` ("refaça a proposta") | A mensagem diz a verdade: o orçamento está em outro atendimento |
+| Validade do orçamento no "sim" | Não é reconferida na confirmação: o cliente disse sim a um valor mostrado há, no máximo, 15 minutos | Descartado: reconferir a validade. Custo: uma proposta de 15 minutos pode ser confirmada depois de o orçamento vencer (ver `banco.md`, limites) |
+| Valor de atendimento já marcado | `valoresLiberados` tira só o aceito vencido na volta, nunca o que está em uso | Descartado: tirar tudo o que está em uso. Motivo: o valor de um atendimento já marcado com desconto tem de continuar podendo ser dito |
+| Desistir de reserva ainda não paga | Qualquer origem, sem antecedência mínima. Na confirmação, o status lido sob `FOR UPDATE` decide; se já foi pago, `pago_fale_com_a_empresa`; se o horário já foi solto, `ja_alterado` | Descartado: lista de status no `UPDATE` (cancelaria a reserva que acabara de ser paga). O dinheiro que chegar depois volta como `reserva_cancelada` |
+| Conversa de teste com conta real | A barreira fica em `dadosDoCheckout`, a porta de toda abertura de pagamento: nada de chamada de rede | Descartado: confiar só na situação `teste`. Custo se um defeito chamar: solta a reserva de teste antes da hora, sem cobrar ninguém |
+| Página `/pagamento/:referencia` | Mostra empresa, serviço, dia, hora, valor e situação. Nunca nome do cliente, telefone, profissional ou observação. Formato errado e referência inexistente dão o mesmo 404. Limite de 60 acessos por IP em 5 minutos. Sem script: "Atualizar" é um link | A referência de 22 caracteres (128 bits) é o acesso; a página não tem o que vazar. Descartado: script de atualização, que mudaria a política de segurança |
+| Simular pagamento | Só com `MERCADO_PAGO_MODO=falso`. O botão passa pelo caminho normal do aviso. A rota só existe com o simulador | Motivo: testar o fluxo inteiro antes da B2. Custo: depois de reiniciar o servidor, é preciso ligar a conta de novo em `/painel/pagamento` |
+| Referência na auditoria | Fica inteira | **Ruling do diretor** (abaixo). Mascarar exigiria mexer em `app.auditar`, que serve a todas as tabelas |
+| Aviso de devolução em reserva ainda `proposto` | Pagamento de valor errado (`valor_diferente`): a página mostra o aviso e segue com **Pagar**, porque o cliente ainda pode pagar o valor certo | A revisão 1 concordou (desvio aceito). Descartado: esconder o Pagar |
+| `POST /pagamento/:referencia/simular` fora do modo falso | Responde 403 (a guarda de CSRF roda antes da rota), e não 404 | A revisão 1 concordou: não expõe nada. Se o dono quiser 404, a ordem dos guardas em `protecao.ts` muda (fora da C1) |
+
+Rulings do diretor, a informar ao Felipe (decisão, motivo e custo se eu estiver errado):
+
+- Ruling: o plano foi escrito em sessão Opus, não Fable: é o modelo desta sessão, e o revisor é outro agente. Custo: menos variedade de olhar; a revisão cobre.
+- Ruling: a referência fica inteira na auditoria, porque só abre página sem dado pessoal. Custo: mascarar depois pede migração.
+- Ruling: a devolução do orçamento mora num gatilho, porque quatro caminhos soltam a reserva. Custo: lógica a mais no banco, documentada em `banco.md`.
+- Ruling: a conversa fica com desfecho "resolvido" mesmo se a reserva vencer, porque o desfecho mede o atendimento, não a venda. Custo: o relatório não separa reservas perdidas.
+- Ruling: "sim" com a forma de pagamento mudada pede proposta nova, porque o cliente aceitou outra condição. Custo: uma mensagem a mais num caso raro.
+
+Correções da revisão 1 do código (Opus, 24/12/2026: achados 1 e 8, e os desvios do `main.ts` e da fronteira da página), na mesma PR, antes da C2:
+
+- Índice `propostas_orcamento_liberado_idx`, para as buscas de orçamento devolvido. Com 50 mil propostas, a lista de orçamentos ia de 99 ms para 7 ms (achado 1).
+- Cancelar e remarcar reserva ainda não paga só com a cobrança ligada. Sem ela, o pedido não acha a reserva (`nao_encontrado`), como na `main`. Motivo: a conversa de hoje tem de ficar igual (plano, §1.5). Custo: nenhum na prática, porque `meus_agendamentos` ainda não mostra reservas.
+- O falso (`criarMercadoPagoFalso`) só é criado com `MERCADO_PAGO_MODO=falso`. Em produção não há controle de simulação nem botão, e a rota `POST .../simular` não existe. Antes, o falso ficava sempre criado, como objeto a mais.
+- A fronteira das rotas e da leitura da página de pagamento (sem `pg`, sem `db/agenda` e sem `db/configuracao`) está na configuração do Biome: `biome.json`, seção `overrides`. O teste de fronteira confere a regra.
 
 ## 27. Decisões da fatia 2.1c-2 (entrevista guiada e ligar a secretária, 22/12/2026)
 

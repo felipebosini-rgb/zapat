@@ -3,6 +3,7 @@ import { obterCofre } from "../src/db/chaves.ts";
 import { criarConferencias } from "../src/db/conferencias.ts";
 import { criarPagamentos } from "../src/db/pagamentos.ts";
 import { criarSecretariaAgenda } from "../src/db/secretaria-agenda.ts";
+import { criarMercadoPagoFalso } from "../src/pagamento/falso.ts";
 import {
   type Ambiente,
   abrirAmbiente,
@@ -16,12 +17,18 @@ import { fone } from "./ajudantes/link-marcacao.ts";
 import {
   aprovado,
   cobrancaDoAgendamento,
+  donoQuery,
   ligarConexao,
   type Mundo,
   mundoPagamento,
   semearReserva,
   statusDoAgendamento,
 } from "./ajudantes/pagamento.ts";
+import {
+  ligarComChave,
+  logCapturado,
+  pagamentoOnlineDeTeste,
+} from "./ajudantes/pagamento-online.ts";
 import {
   abrirConversa,
   ctxDe,
@@ -66,6 +73,16 @@ async function pararHa61s(m: Mundo, cobrancaId: string): Promise<void> {
     );
     await c.query("ALTER TABLE public.cobrancas ENABLE TRIGGER cobrancas_2_atualizado_em");
   });
+}
+
+async function conferirEm(m: Mundo, cobrancaId: string): Promise<Date | null> {
+  const linhas = await donoQuery<{ c: Date | null }>(
+    a,
+    "SELECT conferir_em AS c FROM public.cobrancas WHERE id = $1",
+    [cobrancaId],
+    m.empresa,
+  );
+  return linhas[0]?.c ?? null;
 }
 
 describe("PG64a. 'já paguei' com cobrança aguardando", () => {
@@ -122,6 +139,21 @@ describe("C1-14. 'já paguei' que não adianta nada", () => {
     await pararHa61s(outra, aguardando.cobrancaId);
     expect(await conferencias().adiantar(m.empresa, aguardando.cobrancaId)).toBe(false);
     expect(await conferencias().adiantar(outra.empresa, aguardando.cobrancaId)).toBe(true);
+  });
+  it("com a conferência já na fila (conferir_em no passado), adiantar é falso e a data fica", async () => {
+    const m = await mundoPagamento(a);
+    const r = await semearReserva(a, m, {
+      inicio: sp(DIA, "10:00"),
+      telefone: fone(1),
+      checkout: true,
+    });
+    await pararHa61s(m, r.cobrancaId);
+    expect(await conferencias().adiantar(m.empresa, r.cobrancaId)).toBe(true);
+    const naFila = await conferirEm(m, r.cobrancaId);
+    expect(naFila).not.toBeNull();
+    await pararHa61s(m, r.cobrancaId);
+    expect(await conferencias().adiantar(m.empresa, r.cobrancaId)).toBe(false);
+    expect(await conferirEm(m, r.cobrancaId)).toEqual(naFila);
   });
 });
 
@@ -194,6 +226,34 @@ describe("C1-12 e C1-13. conversa de teste: a conta de produção nunca abre che
     const dados = await pagamentos().dadosDoCheckout(m.empresa, cobranca?.id ?? "");
     expect(dados).not.toBeNull();
     expect(dados?.valorCentavos).toBe(8000);
+  });
+
+  it("a fachada não chama o provedor em nenhuma função (0 em todos os contadores); a conta de teste abre (controle)", async () => {
+    for (const ambiente of ["producao", "teste"] as const) {
+      const mp = criarMercadoPagoFalso({ ambiente });
+      const sem = await mundoPagamento(a, { conexao: false });
+      const { conexaoId } = await ligarComChave(a, mp, sem.empresa);
+      const m: Mundo = { ...sem, conexao: conexaoId };
+      const r = await reservaDeTeste(m, "simulador", ambiente);
+      const cobranca = await cobrancaDoAgendamento(a, m.empresa, r.agendamentoId);
+      const ab = await pagamentoOnlineDeTeste(
+        a,
+        mp,
+        logCapturado(),
+        undefined,
+        undefined,
+        ambiente,
+      ).abrirPagamento(m.empresa, cobranca?.id ?? "");
+      expect(ab.ok, ambiente).toBe(ambiente === "teste");
+      const chamadas = Object.entries(mp.controle.chamadas);
+      if (ambiente === "producao") {
+        for (const [nome, n] of chamadas) {
+          expect(n, nome).toBe(0);
+        }
+      } else {
+        expect(chamadas.some(([, n]) => n > 0)).toBe(true);
+      }
+    }
   });
 
   it("whatsapp com conta de produção: abre o checkout (a barreira é só para conversa de teste)", async () => {

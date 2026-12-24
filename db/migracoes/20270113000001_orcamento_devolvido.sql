@@ -41,6 +41,12 @@ CREATE UNIQUE INDEX propostas_orcamento_usado_idx
 CREATE INDEX propostas_agendamento_resultado_idx ON public.propostas_agendamento (empresa_id, agendamento_id)
   WHERE agendamento_id IS NOT NULL;
 
+-- As buscas de "orcamento devolvido" (orcamento_vencido_na_volta e as listas da secretaria) acham as
+-- propostas com orcamento_liberado_em preenchido por este indice; sem ele, cada orcamento antigo le a
+-- empresa inteira (medido na revisao 1 da C1: 50 mil propostas levavam ~100 ms por consulta).
+CREATE INDEX propostas_orcamento_liberado_idx ON public.propostas_agendamento (empresa_id, orcamento_id)
+  WHERE orcamento_liberado_em IS NOT NULL;
+
 -- ---------------------------------------------------------------------------------------------
 -- 3. Transicao da proposta: o ramo novo vem ANTES de "ja resolvida"
 -- ---------------------------------------------------------------------------------------------

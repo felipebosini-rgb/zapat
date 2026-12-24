@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { cancelar } from "../src/db/agenda.ts";
 import { criarPagamentos } from "../src/db/pagamentos.ts";
 import { ATOR_PAGAMENTO, ATOR_SECRETARIA } from "../src/dominio/atores.ts";
 import {
@@ -27,6 +28,7 @@ import {
   semearPropostaComOrcamento,
   statusDoAgendamento,
 } from "./ajudantes/pagamento.ts";
+import { ctxDe, secretariaDe, vezDe } from "./ajudantes/secretaria.ts";
 
 /**
  * O orçamento que volta (fatia C1 do link de pagamento, etapa 1, banco): a devolução de
@@ -411,6 +413,107 @@ describe("OD-9. o app não mexe em orcamento_liberado_em por fora das duas trans
     expect(outraData.code).toBe("23514");
   });
 
+  it("atendimento pago e depois cancelado pelo dono: SQL do app não solta o orçamento (23514)", async () => {
+    const m = await mundoPagamento(a);
+    const r = await semearPropostaComOrcamento(a, m, {
+      inicio: sp(DIA, "10:00"),
+      telefone: fone(1),
+    });
+    const pago = await pagamentos().resolver(
+      m.empresa,
+      r.cobrancaId,
+      aprovado(r.referencia, "77", 6400),
+    );
+    expect(pago.efeito).toBe("confirmado");
+    expect(await cancelar(m.empresa, a.ator, r.agendamentoId, null)).toBe("ok");
+    expect(await liberacaoDa(m.empresa, r.propostaId)).toBeNull();
+    const erro = await erroDoBanco(
+      atualizarComoApp(
+        m,
+        "UPDATE public.propostas_agendamento SET orcamento_liberado_em = now() WHERE id = $1",
+        [r.propostaId],
+      ),
+    );
+    expect(erro.code).toBe("23514");
+    expect(await liberacaoDa(m.empresa, r.propostaId)).toBeNull();
+  });
+
+  it("atendimento comum (sem cobrança) com orçamento, cancelado: SQL do app não solta (23514)", async () => {
+    const m = await mundoPagamento(a, { semCobrar: true });
+    const o = await semearOrcamentoAceito(a, m, { telefone: fone(1), servico: "livre" });
+    const s = secretariaDe(a);
+    const c = o.conversa;
+    const p = await s.agenda.proporMarcacao(
+      ctxDe(c),
+      await vezDe(s, c),
+      {
+        servicoId: m.servicoLivre,
+        profissionalId: m.profissional,
+        inicio: sp(DIA, "10:00"),
+        nomeCliente: "Cli",
+      },
+      1,
+    );
+    if (!p.ok) {
+      throw new Error(p.motivo);
+    }
+    const r = await s.agenda.confirmarProposta(ctxDe(c), await vezDe(s, c), p.propostaId);
+    if (!r.ok) {
+      throw new Error(r.motivo);
+    }
+    expect(await cancelar(m.empresa, a.ator, r.agendamentoId, null)).toBe("ok");
+    const erro = await erroDoBanco(
+      atualizarComoApp(
+        m,
+        "UPDATE public.propostas_agendamento SET orcamento_liberado_em = now() WHERE id = $1",
+        [p.propostaId],
+      ),
+    );
+    expect(erro.code).toBe("23514");
+    expect(await liberacaoDa(m.empresa, p.propostaId)).toBeNull();
+  });
+
+  it("o CHECK recusa a data de devolução em proposta sem orçamento (gatilho desligado, ROLLBACK no fim)", async () => {
+    const m = await mundoPagamento(a);
+    const o = await semearOrcamentoAceito(a, m, { telefone: fone(1) });
+    const semOrcamento = await a.comEmpresa(
+      m.empresa,
+      async (tx) => {
+        const { rows } = await tx.query<{ id: string }>(
+          `INSERT INTO public.propostas_agendamento
+             (empresa_id, conversa_id, tipo, servico_id, profissional_id, inicio, duracao_min,
+              preco_centavos, cliente_nome, seq_mensagem_cliente)
+           VALUES ($1, $2, 'marcar', $3, $4, $5, 30, 8000, $6, 1)
+           RETURNING id`,
+          [
+            m.empresa,
+            o.conversa.id,
+            m.servicoPago,
+            m.profissional,
+            sp(DIA, "12:00"),
+            Buffer.concat([Buffer.from([1]), Buffer.alloc(40, 7)]),
+          ],
+        );
+        return rows[0]?.id ?? "";
+      },
+      { atorId: ATOR_SECRETARIA },
+    );
+    await a.dono.query("BEGIN");
+    try {
+      await a.dono.query("SELECT set_config('app.empresa_id', $1, true)", [m.empresa]);
+      await a.dono.query("ALTER TABLE public.propostas_agendamento DISABLE TRIGGER USER");
+      const erro = await erroDoBanco(
+        a.dono.query(
+          "UPDATE public.propostas_agendamento SET orcamento_liberado_em = now() WHERE id = $1",
+          [semOrcamento],
+        ),
+      );
+      expect(erro).toEqual({ code: "23514", constraint: "propostas_orcamento_liberado_valido" });
+    } finally {
+      await a.dono.query("ROLLBACK");
+    }
+  });
+
   it("junto com outra coluna, e em proposta aberta, e em proposta sem orçamento: 23514", async () => {
     const m = await mundoPagamento(a);
     const r = await semearPropostaComOrcamento(a, m, {
@@ -596,6 +699,7 @@ describe("OD-13. a migração sobre uma base com linhas (desfeita no fim da tran
         DROP FUNCTION app.orcamento_livre(uuid);
         DROP FUNCTION app.orcamento_vencido_na_volta(uuid);
         DROP INDEX public.propostas_agendamento_resultado_idx;
+        DROP INDEX public.propostas_orcamento_liberado_idx;
         DROP INDEX public.propostas_orcamento_usado_idx;
         CREATE UNIQUE INDEX propostas_orcamento_usado_idx
           ON public.propostas_agendamento (empresa_id, orcamento_id)
@@ -637,5 +741,19 @@ describe("OD-13. a migração sobre uma base com linhas (desfeita no fim da tran
     } finally {
       await a.dono.query("ROLLBACK");
     }
+  });
+});
+
+describe("OD-14. o índice das propostas com orçamento devolvido existe, com o predicado da migração", () => {
+  it("propostas_orcamento_liberado_idx: (empresa_id, orcamento_id) WHERE orcamento_liberado_em IS NOT NULL", async () => {
+    const indice = await donoQuery<{ definicao: string }>(
+      a,
+      `SELECT indexdef AS definicao FROM pg_indexes
+        WHERE schemaname = 'public' AND indexname = 'propostas_orcamento_liberado_idx'`,
+    );
+    expect(indice).toHaveLength(1);
+    expect(indice[0]?.definicao).toContain("(empresa_id, orcamento_id)");
+    expect(indice[0]?.definicao).toContain("WHERE (orcamento_liberado_em IS NOT NULL)");
+    expect(indice[0]?.definicao).not.toContain("UNIQUE");
   });
 });

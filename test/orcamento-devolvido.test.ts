@@ -2,6 +2,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { criarPagamentos } from "../src/db/pagamentos.ts";
 import { criarPlataforma } from "../src/db/plataforma.ts";
 import { ATOR_PAGAMENTO, ATOR_SECRETARIA } from "../src/dominio/atores.ts";
+import { aplicarGuardas } from "../src/secretaria/guardas-saida.ts";
 import { criarLimiteIp } from "../src/web/limite-ip.ts";
 import {
   type Ambiente,
@@ -176,10 +177,21 @@ describe("OD-4. em uso num atendimento marcado: o valor continua dito", () => {
     const linha = await linhaDo(r.conversa, r.orcamentoId);
     expect(linha?.estado).toBe("aceito");
     expect(linha?.usado).toBe(true);
-    expect((await orc.sec.valoresLiberados(ctxDe(r.conversa))).valoresCentavos).toContain(
-      VALOR_COM_DESCONTO,
-    );
+    const valores = (await orc.sec.valoresLiberados(ctxDe(r.conversa))).valoresCentavos;
+    expect(valores).toContain(VALOR_COM_DESCONTO);
     expect(await livre(m.empresa, r.orcamentoId)).toBe(false);
+
+    // C1-22: a frase com o valor passa na guarda de saída, com preços desligados, pelo valor liberado;
+    // sem ele, a mesma frase é barrada.
+    const frase = "Fica por R$ 64,00 com o desconto, para este atendimento.";
+    const entrada = {
+      texto: frase,
+      informarPrecos: false,
+      precosCentavos: [],
+      resumoDaProposta: null,
+    };
+    expect(aplicarGuardas({ ...entrada, valoresLiberadosCentavos: valores }).ok).toBe(true);
+    expect(aplicarGuardas({ ...entrada, valoresLiberadosCentavos: [] }).ok).toBe(false);
   });
 });
 

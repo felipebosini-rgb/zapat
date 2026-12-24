@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { cancelar as cancelarNaAgenda } from "../src/db/agenda.ts";
 import { obterCofre } from "../src/db/chaves.ts";
 import { gestaoPorToken, remarcarPeloLink } from "../src/db/link-marcacao.ts";
@@ -27,6 +27,7 @@ import {
 import {
   type Ambiente,
   abrirAmbiente,
+  comoDonoAtor,
   diaDeHoje,
   fecharAmbiente,
   limparTudo,
@@ -68,6 +69,20 @@ import {
   vezDe,
 } from "./ajudantes/secretaria.ts";
 import { criarServidorDeTeste, obter, postarForm, type ServidorDeTeste } from "./ajudantes/web.ts";
+
+// A leitura da página pode falhar (erro inesperado no banco): o teste de 500 liga o aviso. Fora dele,
+// a função é a real.
+const { falhar } = vi.hoisted(() => ({ falhar: { ativo: false } }));
+vi.mock("../src/db/pagina-pagamento.ts", async (original) => {
+  const real = await original<typeof import("../src/db/pagina-pagamento.ts")>();
+  return {
+    ...real,
+    lerPaginaPagamento: (referencia: string) =>
+      falhar.ativo
+        ? Promise.reject(new Error("banco indisponível (teste)"))
+        : real.lerPaginaPagamento(referencia),
+  };
+});
 
 /**
  * A página de pagamento da reserva (fatia C1, etapa 3): `/pagamento/:referencia` e o "Simular
@@ -580,6 +595,23 @@ describe("C1-17. a página em cada situação do §5.2", () => {
     expect(sAnalise.body).not.toContain("ax-botao");
   });
 
+  it("C1-25b. pagamento authorized (autorizado, ainda em análise) também é 'analisando' sem botão", async () => {
+    const m = await mundoComCheckout();
+    const r = await reservaComCheckout(
+      a,
+      pagamentoFalso(a, mp, logCapturado()),
+      m,
+      sp(DIA, "14:00"),
+      fone(3),
+    );
+    await pagamentoEmSituacao(a, m, r, "authorized");
+    const s = await pagina(await montar("real"), r.referencia);
+    expect(s.body).toContain(
+      "O Mercado Pago está analisando o pagamento. Esta página mostra o resultado.",
+    );
+    expect(s.body).not.toContain("ax-botao");
+  });
+
   it("P3-2. proposto com devolução de valor diferente: o aviso e o botão Pagar juntos", async () => {
     const m = await mundoComCheckout();
     const r = await reservaComCheckout(
@@ -787,6 +819,26 @@ describe("C1-18. referência inválida, de outra empresa e o limite por IP", () 
     expect((await pagina(s, r2.referencia)).body).not.toContain("Primeira Barbearia");
   });
 
+  it("erro inesperado na leitura da página: 500 com a página de erro e no-store, nunca 200", async () => {
+    const m = await mundoComCheckout();
+    const r = await reservaComCheckout(
+      a,
+      pagamentoFalso(a, mp, logCapturado()),
+      m,
+      sp(DIA, "10:00"),
+    );
+    const s = await montar("real");
+    falhar.ativo = true;
+    try {
+      const resposta = await pagina(s, r.referencia);
+      expect(resposta.statusCode).toBe(500);
+      expect(resposta.headers["cache-control"]).toBe("no-store");
+      expect(resposta.body).toContain("Algo deu errado");
+    } finally {
+      falhar.ativo = false;
+    }
+  });
+
   it("61º acesso em 5 minutos: 429 com Retry-After; a página e o 404 contam no mesmo limite", async () => {
     const s = await montar("real", { limite: criarLimiteIp({ maximo: 60 }) });
     for (let i = 0; i < 60; i += 1) {
@@ -810,6 +862,37 @@ describe("C1-18. referência inválida, de outra empresa e o limite por IP", () 
 });
 
 describe("C1-19. Simular pagamento (falso) e a rota com modo real", () => {
+  it("o simular conta no mesmo limite por IP da página: com o limite gasto, 429 com Retry-After e nada é simulado", async () => {
+    const m = await mundoComCheckout();
+    const pagamento = pagamentoFalso(a, mp, logCapturado());
+    const r = await reservaComCheckout(a, pagamento, m, sp(DIA, "10:00"));
+    const s = await montar("falso", { pagamento, limite: criarLimiteIp({ maximo: 1 }) });
+    expect((await pagina(s, r.referencia)).statusCode).toBe(200);
+    const recusado = await postarForm(s, `/pagamento/${r.referencia}/simular`, {});
+    expect(recusado.statusCode).toBe(429);
+    expect(Number(recusado.headers["retry-after"])).toBeGreaterThan(0);
+    expect(await pagamentosDaCobranca(a, m.empresa, r.cobrancaId)).toEqual([]);
+  });
+
+  it("'já paguei' pela fachada: adianta a conferência e acorda o laço só quando adianta", async () => {
+    const m = await mundoComCheckout();
+    const pagamento = pagamentoFalso(a, mp, logCapturado());
+    const r = await reservaComCheckout(a, pagamento, m, sp(DIA, "10:00"));
+    await comoDonoAtor(a.dono, m.empresa, a.ator, async (c) => {
+      await c.query("ALTER TABLE public.cobrancas DISABLE TRIGGER cobrancas_2_atualizado_em");
+      await c.query(
+        "UPDATE public.cobrancas SET atualizado_em = clock_timestamp() - interval '61 seconds' WHERE id = $1",
+        [r.cobrancaId],
+      );
+      await c.query("ALTER TABLE public.cobrancas ENABLE TRIGGER cobrancas_2_atualizado_em");
+    });
+    const acordar = vi.spyOn(pagamento.laco, "acordar");
+    expect(await pagamento.adiantarConferencia(m.empresa, r.cobrancaId)).toBe(true);
+    expect(acordar).toHaveBeenCalledTimes(1);
+    expect(await pagamento.adiantarConferencia(m.empresa, r.cobrancaId)).toBe(false);
+    expect(acordar).toHaveBeenCalledTimes(1);
+  });
+
   it("P3-6. ponta a ponta no falso: simular, uma rodada de rede, 'Horário confirmado.'; simular de novo não cria pagamento", async () => {
     const m = await mundoComCheckout();
     const pagamento = pagamentoFalso(a, mp, logCapturado());

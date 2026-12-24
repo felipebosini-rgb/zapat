@@ -87,13 +87,61 @@
       }
     },
     {
-      "includes": ["src/web/rotas/pagamento-publico.ts", "src/db/pagina-pagamento.ts"],
+      "includes": ["src/web/rotas/pagamento-publico.ts"],
       "linter": {
         "rules": {
           "style": {
             "noRestrictedImports": {
               "level": "error",
               "options": {
+                "paths": {
+                  "pg": "Importar 'pg' so dentro de src/db (use comEmpresa de src/db)."
+                },
+                "patterns": [
+                  {
+                    "group": ["**/db/pool", "**/db/pool.ts", "**/db/pool.js"],
+                    "message": "Importar o pool so dentro de src/db (use comEmpresa de src/db)."
+                  },
+                  {
+                    "group": [
+                      "**/db/agenda",
+                      "**/db/agenda.ts",
+                      "**/db/agenda.js",
+                      "./agenda",
+                      "./agenda.ts",
+                      "./agenda.js"
+                    ],
+                    "message": "A página de pagamento nunca importa db/agenda (R12)."
+                  },
+                  {
+                    "group": [
+                      "**/db/configuracao",
+                      "**/db/configuracao.ts",
+                      "**/db/configuracao.js",
+                      "./configuracao",
+                      "./configuracao.ts",
+                      "./configuracao.js"
+                    ],
+                    "message": "A página de pagamento nunca importa db/configuracao."
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "includes": ["src/db/pagina-pagamento.ts"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "paths": {
+                  "pg": "A leitura da página usa só comEmpresa (o 'pg' fica dentro de src/db)."
+                },
                 "patterns": [
                   {
                     "group": [

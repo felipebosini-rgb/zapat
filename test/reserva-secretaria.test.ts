@@ -4,6 +4,7 @@ import { criarPagamentos } from "../src/db/pagamentos.ts";
 import { criarSecretariaAgenda } from "../src/db/secretaria-agenda.ts";
 import { ATOR_PAGAMENTO } from "../src/dominio/atores.ts";
 import type { EmpresaId } from "../src/dominio/empresa-id.ts";
+import { criarMercadoPagoFalso } from "../src/pagamento/falso.ts";
 import { type AmbienteFerramentas, executarFerramenta } from "../src/secretaria/ferramentas.ts";
 import {
   type Ambiente,
@@ -30,6 +31,11 @@ import {
   statusDoAgendamento,
   vencida,
 } from "./ajudantes/pagamento.ts";
+import {
+  ligarComChave,
+  logCapturado,
+  pagamentoOnlineDeTeste,
+} from "./ajudantes/pagamento-online.ts";
 import {
   abrirConversa,
   contar,
@@ -307,6 +313,55 @@ describe("PG66. sem conta, ou conta de outro ambiente: pagamento indisponível n
     );
     expect(p).toEqual({ ok: false, motivo: "pagamento_indisponivel" });
   });
+
+  it("conta trocada para o teste entre a proposta e o 'sim': pagamento_indisponivel, nada gravado", async () => {
+    const m = await mundoPagamento(a);
+    const c = await conversaDe(m, 1);
+    const p = await proporCobrando(c, m, m.servicoPago, "10:00");
+    expect(p.ok).toBe(true);
+    if (!p.ok) {
+      return;
+    }
+    await comoDonoAtor(a.dono, m.empresa, a.ator, (d) =>
+      d.query("UPDATE public.mp_conexoes SET estado = 'desligada' WHERE empresa_id = $1", [
+        m.empresa,
+      ]),
+    );
+    await ligarConexao(a, m.empresa, { ambiente: "teste", mpUsuario: "999" });
+    const r = await confirmarCobrando(c, p.propostaId);
+    expect(r).toEqual({ ok: false, motivo: "pagamento_indisponivel" });
+    expect(await contar(a, m.empresa, "agendamentos")).toBe(0);
+    expect(await contar(a, m.empresa, "cobrancas")).toBe(0);
+  });
+
+  it("abertura do checkout falha numa reserva da secretária com orçamento: expirado, orçamento solto, a nova sai a 6400", async () => {
+    const mp = criarMercadoPagoFalso({ ambiente: "producao" });
+    const sem = await mundoPagamento(a, { conexao: false });
+    const { conexaoId } = await ligarComChave(a, mp, sem.empresa);
+    const m: Mundo = { ...sem, conexao: conexaoId };
+    const o = await semearOrcamentoAceito(a, m, { telefone: fone(1) });
+    const r1 = await marcarCobrando(o.conversa, m, m.servicoPago, "10:00");
+    if (!r1.ok || r1.pagamento === undefined) {
+      throw new Error("reserva com cobrança não criada");
+    }
+    mp.controle.fora = true;
+    const ab = await pagamentoOnlineDeTeste(a, mp, logCapturado()).abrirPagamento(
+      m.empresa,
+      r1.pagamento.cobrancaId,
+    );
+    expect(ab.ok).toBe(false);
+    expect(await statusDoAgendamento(a, m.empresa, r1.agendamentoId)).toBe("expirado");
+    const liberadas = await donoQuery<{ l: boolean }>(
+      a,
+      "SELECT orcamento_liberado_em IS NOT NULL AS l FROM public.propostas_agendamento WHERE orcamento_id IS NOT NULL",
+      [],
+      m.empresa,
+    );
+    expect(liberadas).toEqual([{ l: true }]);
+    mp.controle.fora = false;
+    const r2 = await marcarCobrando(o.conversa, m, m.servicoPago, "10:00");
+    expect(r2.ok && r2.pagamento?.valorCentavos).toBe(6400);
+  });
 });
 
 describe("PG67 e C1-20. limite de duas reservas aguardando pagamento, e a secretária sem a opção", () => {
@@ -352,6 +407,59 @@ describe("PG67 e C1-20. limite de duas reservas aguardando pagamento, e a secret
     );
     expect(l3.ok).toBe(false);
   });
+
+  it("2 da secretária + o link: o link recusa o 3º, e a secretária recusa o 3º depois dele", async () => {
+    const m = await mundoPagamento(a);
+    const c = await conversaDe(m, 1);
+    await marcarCobrando(c, m, m.servicoPago, "10:00");
+    await marcarCobrando(c, m, m.servicoPago, "11:00");
+    const l = await linkCobra.marcarPeloLink(
+      m.empresa,
+      {
+        servicoId: m.servicoPago,
+        profissionalId: m.profissional,
+        inicio: sp(DIA, "14:00"),
+        nome: NOME,
+        telefone: fone(1),
+      },
+      tokenNovo(),
+    );
+    expect(l.ok).toBe(false);
+    expect(await contar(a, m.empresa, "agendamentos", "status = 'proposto'")).toBe(2);
+  });
+
+  it("1 da secretária, e a 2ª proposta dela e o link disputando a última vaga, 20 rodadas: sempre 2, nunca 3", async () => {
+    for (let i = 0; i < 20; i += 1) {
+      await limparTudo(a);
+      const m = await mundoPagamento(a);
+      const c = await conversaDe(m, 1);
+      await marcarCobrando(c, m, m.servicoPago, "10:00");
+      const p = await proporCobrando(c, m, m.servicoPago, "11:00", 2);
+      if (!p.ok) {
+        throw new Error(`proposta recusada: ${p.motivo}`);
+      }
+      const esperar = (ms: number) => new Promise((x) => setTimeout(x, ms));
+      await Promise.all([
+        confirmarCobrando(c, p.propostaId),
+        esperar(i % 8).then(() =>
+          linkCobra.marcarPeloLink(
+            m.empresa,
+            {
+              servicoId: m.servicoPago,
+              profissionalId: m.profissional,
+              inicio: sp(DIA, "14:00"),
+              nome: NOME,
+              telefone: fone(1),
+            },
+            tokenNovo(),
+          ),
+        ),
+      ]);
+      expect(await contar(a, m.empresa, "agendamentos", "status = 'proposto'"), `rodada ${i}`).toBe(
+        2,
+      );
+    }
+  }, 240_000);
 
   it("C1-20: sem a opção de cobrança, a secretária recusa serviço pago com exige_pagamento", async () => {
     const m = await mundoPagamento(a);
@@ -599,6 +707,18 @@ describe("R2-2. reservasDoCliente: o que a conversa pode ver", () => {
     // A mais nova é a última criada (a de 14:00); a mais antiga (09:00) fica de fora.
     expect(lista[0]?.agendamentoId).toBe(ids[5]);
     expect(lista.map((r) => r.agendamentoId)).not.toContain(ids[0]);
+  });
+});
+
+describe("R2-2 (contexto trocado). reservasDoCliente lê só o telefone do contexto", () => {
+  it("conversa de um cliente com reserva, e o telefone de outro sem reserva no contexto: nada; sem o troque, a reserva", async () => {
+    const m = await mundoPagamento(a);
+    await semearReserva(a, m, { inicio: sp(DIA, "10:00"), telefone: fone(7), checkout: true });
+    const doCliente = await conversaDe(m, 7);
+    const doOutro = await conversaDe(m, 8);
+    const trocado = { ...ctxDe(doCliente), telefoneIndice: ctxDe(doOutro).telefoneIndice };
+    expect(await s.agenda.reservasDoCliente(trocado)).toEqual([]);
+    expect(await s.agenda.reservasDoCliente(ctxDe(doCliente))).toHaveLength(1);
   });
 });
 

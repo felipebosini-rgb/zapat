@@ -93,21 +93,30 @@ describe("C1-3. fronteira da página de pagamento (fonte e lint)", () => {
     }
   });
 
-  it("biome.json restringe db/agenda e db/configuracao nos dois arquivos novos", () => {
+  it("biome.json: a rota proíbe pg, o pool, db/agenda e db/configuracao; a leitura proíbe pg, db/agenda e db/configuracao", () => {
+    type Opcoes = {
+      paths?: Record<string, string>;
+      patterns?: { group: string[] }[];
+    };
     const config = JSON.parse(ler("biome.json")) as {
       overrides: {
         includes: string[];
-        linter?: { rules?: { style?: { noRestrictedImports?: { options?: unknown } } } };
+        linter?: { rules?: { style?: { noRestrictedImports?: { options?: Opcoes } } } };
       }[];
     };
-    for (const arquivo of [LEITURA, ROTA]) {
+    const opcoesDe = (arquivo: string): Opcoes => {
       const regras = config.overrides.filter((o) => o.includes.includes(arquivo));
-      const ultima = regras.at(-1);
-      const texto = JSON.stringify(
-        ultima?.linter?.rules?.style?.noRestrictedImports?.options ?? {},
-      );
-      expect(texto, arquivo).toContain("**/db/agenda.ts");
-      expect(texto, arquivo).toContain("**/db/configuracao.ts");
-    }
+      return regras.at(-1)?.linter?.rules?.style?.noRestrictedImports?.options ?? {};
+    };
+    const grupos = (o: Opcoes): string[] => (o.patterns ?? []).flatMap((p) => p.group);
+    const rota = opcoesDe(ROTA);
+    expect(rota.paths?.pg, ROTA).toBeDefined();
+    expect(grupos(rota), ROTA).toContain("**/db/pool.ts");
+    expect(grupos(rota), ROTA).toContain("**/db/agenda.ts");
+    expect(grupos(rota), ROTA).toContain("**/db/configuracao.ts");
+    const leitura = opcoesDe(LEITURA);
+    expect(leitura.paths?.pg, LEITURA).toBeDefined();
+    expect(grupos(leitura), LEITURA).toContain("**/db/agenda.ts");
+    expect(grupos(leitura), LEITURA).toContain("**/db/configuracao.ts");
   });
 });

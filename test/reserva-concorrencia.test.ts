@@ -277,7 +277,8 @@ describe("C1-10 em paralelo. 'desisti' e pagamento da mesma reserva, 20 rodadas"
         checkout: true,
       });
       const c = await abrirConversa(s, m.empresa, { canal: "whatsapp", telefone: telefoneReal(1) });
-      const proposta = await s.agenda.proporCancelamento(
+      // Com a opção de cobrança: sem ela a reserva `proposto` não é achada (nao_encontrado).
+      const proposta = await sCobra.proporCancelamento(
         ctxDe(c),
         await vezDe(s, c),
         reserva.agendamentoId,

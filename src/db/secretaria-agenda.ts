@@ -887,10 +887,17 @@ export function criarSecretariaAgenda({
         if (conversa.clienteId === null) {
           return { ok: false, motivo: "nao_encontrado" };
         }
-        const alvo = await alvoDoCliente(tx, ctx.empresaId, conversa.clienteId, agendamentoId, [
-          "confirmado",
-          "proposto",
-        ]);
+        // Reserva ainda não paga só aparece para a secretária com a cobrança ligada (como na main, sem
+        // ela, o pedido é do atendimento confirmado e o id de uma reserva é "nao_encontrado").
+        const statusPedidos: ("confirmado" | "proposto")[] =
+          cobranca === undefined ? ["confirmado"] : ["confirmado", "proposto"];
+        const alvo = await alvoDoCliente(
+          tx,
+          ctx.empresaId,
+          conversa.clienteId,
+          agendamentoId,
+          statusPedidos,
+        );
         if (alvo === null) {
           return { ok: false, motivo: "nao_encontrado" };
         }

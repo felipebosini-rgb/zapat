@@ -716,7 +716,7 @@ Preguiçosos: nada roda em segundo plano. `enviado` com `valido_ate <= clock_tim
 ### Limites conhecidos
 
 - A foto de 12 meses atrás deixa de ser servida, mas o arquivo só sai do armazenamento na rotina de limpeza (1.6).
-- Orçamento aceito é usado por uma marcação confirmada só (índice único `propostas_orcamento_usado_idx`); duas confirmações simultâneas do mesmo orçamento em conversas diferentes do mesmo telefone bateriam nesse índice (`23505`) sem tratamento próprio; a conversa por telefone é única enquanto a janela está aberta, então só SQL arbitrário chega aqui.
+- Orçamento aceito é usado por uma marcação confirmada só (índice único `propostas_orcamento_usado_idx`); duas confirmações simultâneas do mesmo orçamento em conversas diferentes do mesmo telefone batem nesse índice (`23505`). Desde a B1 PR C1 isso tem tratamento: a confirmação da secretária recusa com `orcamento_usado`, e a volta de uma reserva pelo `resolver` devolve o pagamento com motivo `orcamento_usado` (ver "Orçamento que volta e reserva da secretária"). A conversa por telefone é única enquanto a janela está aberta, então só SQL arbitrário chega aqui.
 - `servicosDaSecretaria` ainda devolve o preço interno de serviço "sob orçamento"; a tela e o modelo devem usar `regrasDePreco`, que nunca o expõe.
 - O dono do banco pode desligar o trigger de transição (como nas fatias anteriores); os testes só o fazem para envelhecer um orçamento.
 
@@ -1086,6 +1086,95 @@ Migração `20270110000002_ligar_mercado_pago.sql` (só `mp_autorizacoes`). A re
 Aplique a migração com a aplicação parada: ela troca restrições de `agendamentos` e, com marcações entrando, pode dar `40P01`; nesse caso nada foi gravado, basta repetir.
 
 A migração só soma e alarga. Depois do primeiro `proposto`, o código anterior não conhece o status: não reverta o código mantendo reservas abertas.
+
+## Orçamento que volta e reserva da secretária (fatia B1, PR C1)
+
+Migração `db/migracoes/20270113000001_orcamento_devolvido.sql` (depois de `20270112000001_respostas_guardadas.sql`). Só acrescenta, e recria `propostas_orcamento_usado_idx` com o mesmo nome. Com o código anterior ela continua funcionando (na revisão 1, 1.803 de 1.804 testes passaram; o que falhou foi o de catálogo, que lista as colunas com `UPDATE`). Código: `src/db/secretaria-agenda.ts` (propor, confirmar, desistir, remarcar, `reservasDoCliente`), `src/db/link-marcacao.ts` (o mesmo limite), `src/db/cobrancas.ts` (contagem e barreira de teste), `src/db/pagamentos.ts` (`resolver`, `dadosDoCheckout`), `src/db/conferencias.ts` (`adiantar`), `src/db/pagina-pagamento.ts` e `src/web/rotas/pagamento-publico.ts` (página). Decisões: `decisoes.md`, seção 26, "PR C1".
+
+### Colunas, CHECK e privilégios
+
+Em `propostas_agendamento`:
+
+| Coluna | Tipo | Quem grava |
+| --- | --- | --- |
+| `orcamento_liberado_em` | `timestamptz`, nula | o app, com `GRANT UPDATE` só nesta coluna; o gatilho de `agendamentos` a grava, e o gatilho de transição confere cada troca |
+| `paga_ao_reservar` | `boolean NOT NULL DEFAULT false` | só no `INSERT` (sem `UPDATE`); guarda a forma de pagamento que o resumo disse ao cliente |
+
+- `propostas_orcamento_liberado_valido` (CHECK): `orcamento_liberado_em` nulo, ou `estado = 'confirmada'` com `orcamento_id` preenchido. Só proposta confirmada com orçamento pode ter orçamento devolvido.
+- `devolucoes_motivo_valido` ganha `orcamento_usado` (os outros quatro ficam como estavam).
+
+### Índices de `propostas_agendamento`
+
+| Nome | Colunas e predicado | Para quê |
+| --- | --- | --- |
+| `propostas_orcamento_usado_idx` (único, recriado) | `(empresa_id, orcamento_id)` `WHERE estado = 'confirmada' AND orcamento_id IS NOT NULL AND orcamento_liberado_em IS NULL` | um orçamento, um atendimento: a proposta que já devolveu o orçamento não conta |
+| `propostas_agendamento_resultado_idx` (novo) | `(empresa_id, agendamento_id)` `WHERE agendamento_id IS NOT NULL` | o gatilho de `agendamentos` (`app.agendamento_orcamento`) procura a proposta pelo agendamento; antes não havia índice |
+| `propostas_orcamento_liberado_idx` (novo, correção 1 da revisão) | `(empresa_id, orcamento_id)` `WHERE orcamento_liberado_em IS NOT NULL` | as funções de "vencido na volta" olham as propostas devolvidas do orçamento; sem ele, a busca varre a tabela (medido na revisão 1, 24/12/2026: ver `fatos-da-base.md`) |
+
+### Gatilho `agendamentos_5_orcamento`
+
+`AFTER UPDATE` em `agendamentos`, com `WHEN` só nas transições abaixo. Função `app.agendamento_orcamento()` (`SECURITY INVOKER`, `search_path = pg_catalog`, `REVOKE ... FROM PUBLIC`).
+
+| Transição de `agendamentos` | O que faz com a proposta `confirmada` do agendamento (com `orcamento_id`) |
+| --- | --- |
+| `proposto` → `expirado` ou `cancelado` | solta: `orcamento_liberado_em = clock_timestamp()`, se ainda nulo |
+| `expirado` → `confirmado` | prende: volta a nula. Se outra proposta já usa o orçamento, o índice único recusa (`23505`, constraint `propostas_orcamento_usado_idx`) e a confirmação inteira falha |
+| `confirmado` → `cancelado` | nada: o atendimento aconteceu e o orçamento segue em uso, como antes |
+
+Por que no banco: a reserva sai de `proposto` por quatro caminhos (`liberar`, `desistirDoCheckout`, a secretária e o painel). Com o gatilho, nenhum deles precisa lembrar de devolver o orçamento. O link não entra nesses caminhos, porque o ator dele não altera agendamento de outra origem.
+
+### Ramo novo de `app.propostas_transicao`
+
+Antes do "proposta já resolvida". Vale só quando `OLD.estado = NEW.estado = 'confirmada'` e o único campo que muda é `orcamento_liberado_em`:
+
+| Sentido | Só passa se |
+| --- | --- |
+| nula → preenchida (soltar) | o agendamento está `expirado` ou `cancelado`, tem cobrança e nenhum pagamento com destino `confirmou` |
+| preenchida → nula (prender) | o agendamento está `confirmado` |
+
+Fora disso, segue o erro de sempre (`proposta_ja_resolvida`, `23514`). A checagem de "nenhum pagamento confirmou" é defensiva: `app.pagamento_destino_cumprido` (diferido, no COMMIT) já impede esse estado (ver "Limites conhecidos").
+
+### Duas funções (`STABLE`, `SECURITY INVOKER`, `GRANT EXECUTE` a `zapat_app`)
+
+A definição única para todas as consultas: a RLS da empresa atual vale dentro delas.
+
+| Função | Verdadeira quando |
+| --- | --- |
+| `app.orcamento_vencido_na_volta(p_orcamento)` | o orçamento está `aceito`, com `valido_ate <= clock_timestamp()`, já foi devolvido por uma reserva (há proposta `confirmada` com `orcamento_liberado_em` preenchido) e nenhuma proposta `confirmada` o usa agora |
+| `app.orcamento_livre(p_orcamento)` | o orçamento existe para a empresa, nenhuma proposta `confirmada` o usa agora, e ele não está vencido na volta. Aceito que nunca foi usado não vence, como antes |
+
+Quem usa (`src/db/secretaria-orcamentos.ts` e `src/db/secretaria-agenda.ts`): `app.orcamento_livre` no filtro `naoUsado` de `orcamentosDoCliente` e em `lerOrcamentoAceito`, que a confirmação usa. `app.orcamento_vencido_na_volta` em `ESTADO_EFETIVO`, que o `orcamentosDoCliente` e `novidadesParaOModelo` usam: o aceito devolvido e vencido sai como `vencido`, e não vira novidade de desconto. `valoresLiberados` chama a função direto e tira só esse caso. A coluna `usado` de `orcamentosDoCliente` tem o mesmo critério de "em uso", escrito à mão (`EXISTS` com `orcamento_liberado_em IS NULL`).
+
+### Motivo `orcamento_usado`
+
+- Tabela de motivos: `MotivoDevolucao` (`src/dominio/pagamento.ts`) e `devolucoes_motivo_valido`. Textos em `TEXTO_DA_DEVOLUCAO` (`src/web/textos-devolucao.ts`, movido de `link-marcacao.ts` sem mudar o texto), com os três estados: pendente "O desconto desta reserva já foi usado em outra. O valor será devolvido."; feita "O valor pago foi devolvido."; falhou "Não conseguimos devolver o valor ainda. Fale com o estabelecimento.".
+- Quem grava: o `resolver` (`src/db/pagamentos.ts`). Na volta de `expirado`, roda em `SAVEPOINT resolver_confirmar`. Se o `23505` veio de `propostas_orcamento_usado_idx`, desfaz até o savepoint e devolve com `orcamento_usado` (`ehOrcamentoJaUsado`). `23P01` (horário) continua `horario_ocupado`. Qualquer outro `23505` sobe como `erro_interno` (o erro original fica em `cause`).
+- Na confirmação da secretária, `motivoDaRecusaDoBanco` devolve `orcamento_usado` para o mesmo índice; a proposta vira `indisponivel`, e o cliente e o agendamento não ficam.
+
+### Ordem das travas (secretária e link)
+
+Na confirmação da secretária (`confirmarProposta`): conversa (`comVez`, primeiro de tudo) → proposta → empresa (`FOR SHARE`) → cliente (trava consultiva 7301) → conta do Mercado Pago (`FOR SHARE`, só se o serviço cobra online) → profissional (`FOR UPDATE`) → orçamento (`FOR SHARE`, se houver) → `INSERT` do agendamento e da cobrança (o gatilho `agendamentos_3_pagamento` confere o valor e a forma) → `UPDATE` da proposta para `confirmada`, com o `agendamento_id`.
+
+No link (`gravarMarcacao`): cliente (7301) → conta (só se cobra online) → profissional → agendamento. A ordem é a mesma nas duas, então não há ciclo.
+
+O "sim" repetido (proposta já `confirmada`) só lê a proposta e o agendamento. Não toma trava além da proposta, porque o gatilho trava agendamento e depois proposta: travar ao contrário criaria um impasse.
+
+A chamada ao Mercado Pago (abrir o pagamento) nunca roda dentro de uma transação: a reserva é gravada, a transação fecha, e só depois a rede é usada.
+
+### Barreira de conta de produção em conversa de teste
+
+`NASCEU_EM_TESTE_COM_CONTA_REAL` (`src/db/cobrancas.ts`): a reserva nasceu de proposta `confirmada` numa conversa `teste` e a conta é de `producao`. `dadosDoCheckout` (`src/db/pagamentos.ts`) é a porta de toda abertura de pagamento: nesse caso devolve nulo, e `criarAbrirPagamento` solta o horário sem chamar o Mercado Pago. A situação `teste` da reserva (e a página, que não mostra o botão) já evitam a abertura; esta barreira é a que segura um defeito.
+
+### Limites conhecidos
+
+- A checagem "nenhum pagamento `confirmou`" da transição de devolução nunca muda o resultado: um pagamento com destino `confirmou` só existe com o agendamento `confirmado` no COMMIT (`app.pagamento_destino_cumprido`, gatilho diferido). O mutante que a tira sobrevive por isso; a condição fica como defesa.
+- Orçamento que vence com uma proposta aberta sobre ele: o "sim" ainda vale o valor da proposta (`§3.8` do plano), mas, até 15 minutos, `valoresLiberados` deixa de dizer o valor. Achado 9 da revisão 1, para tratar antes da C2.
+- Índices e CHECK novos são criados sem `CONCURRENTLY`: travam as duas tabelas por instantes. Aceitável com o volume atual.
+- Migração só para frente: o `migrate:down` é só um aviso. Reverter é reverter o código da C1, com as reservas abertas resolvidas antes.
+
+### Para testes
+
+`test/ajudantes/pagamento.ts` (`semearOrcamentoAceito`, `semearPropostaComOrcamento`, além dos de reserva). Testes: `orcamento-devolvido-banco.test.ts` (casos OD), `orcamento-devolvido.test.ts`, `reserva-*.test.ts` (casos C1 e R2 do plano), `pagina-pagamento*.test.ts` (casos P3). O teste de migração (OD-13) roda o arquivo `.sql` inteiro numa transação com `ROLLBACK`, sobre base com reserva em uso.
 
 ## Respostas guardadas (fatia 2.1c-3, PR A: banco e regras)
 

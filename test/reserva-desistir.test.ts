@@ -1,8 +1,11 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { obterCofre } from "../src/db/chaves.ts";
 import { criarPagamentos } from "../src/db/pagamentos.ts";
+import { criarSecretariaAgenda } from "../src/db/secretaria-agenda.ts";
 import {
   type Ambiente,
   abrirAmbiente,
+  comoDonoAtor,
   diaDeHoje,
   fecharAmbiente,
   limparTudo,
@@ -40,7 +43,17 @@ let s: Secretaria;
 
 beforeAll(async () => {
   a = await abrirAmbiente(16);
-  s = secretariaDe(a);
+  // Com a opção de cobrança (conta de produção): a reserva `proposto` só existe para ela. Sem a
+  // opção, a desistência e a remarcação não acham a reserva (`nao_encontrado`, como na main).
+  const secretaria = secretariaDe(a);
+  s = {
+    ...secretaria,
+    agenda: criarSecretariaAgenda({
+      comEmpresa: a.comEmpresa,
+      cofre: obterCofre(),
+      cobranca: { ambiente: "producao" },
+    }),
+  };
 });
 afterAll(async () => {
   await fecharAmbiente(a);
@@ -82,6 +95,40 @@ describe("R2-3 e C1-9. 'desisti' de reserva do link, pela secretária", () => {
       m.empresa,
       reserva.cobrancaId,
       aprovado(reserva.referencia, "700001"),
+    );
+    expect(pix).toEqual({ efeito: "devolver", motivo: "reserva_cancelada" });
+  });
+});
+
+describe("C1-9 com a antecedência mínima maior que a distância até o horário", () => {
+  it("desistir de proposto passa mesmo dentro dela (7 dias; a reserva é de daqui a 5): cancelado, e o Pix depois volta", async () => {
+    const m = await mundoPagamento(a);
+    const reserva = await semearReserva(a, m, {
+      inicio: sp(DIA, "10:00"),
+      telefone: fone(1),
+      checkout: true,
+    });
+    await comoDonoAtor(a.dono, m.empresa, a.ator, (d) =>
+      d.query("UPDATE public.empresas SET antecedencia_min = 10080 WHERE id = $1", [m.empresa]),
+    );
+    const c = await abrirConversa(s, m.empresa, { canal: "whatsapp", telefone: telefoneReal(1) });
+    const proposta = await s.agenda.proporCancelamento(
+      ctxDe(c),
+      await vezDe(s, c),
+      reserva.agendamentoId,
+      2,
+    );
+    expect(proposta.ok).toBe(true);
+    if (!proposta.ok) {
+      return;
+    }
+    const r = await s.agenda.confirmarProposta(ctxDe(c), await vezDe(s, c), proposta.propostaId);
+    expect(r.ok && r.tipo).toBe("cancelar");
+    expect(await statusDoAgendamento(a, m.empresa, reserva.agendamentoId)).toBe("cancelado");
+    const pix = await pagamentos().resolver(
+      m.empresa,
+      reserva.cobrancaId,
+      aprovado(reserva.referencia, "700002"),
     );
     expect(pix).toEqual({ efeito: "devolver", motivo: "reserva_cancelada" });
   });
@@ -135,6 +182,40 @@ describe("C1-10 (sequencial). 'desisti' e pagamento: quem chegou primeiro vale",
     const r = await s.agenda.confirmarProposta(ctxDe(c), await vezDe(s, c), proposta.propostaId);
     expect(r).toEqual({ ok: false, motivo: "ja_alterado" });
     expect(await statusDoAgendamento(a, m.empresa, reserva.agendamentoId)).toBe("expirado");
+  });
+});
+
+describe("C1 sem a opção de cobrança: a reserva do link não é desistida nem remarcada", () => {
+  it("proposto: nao_encontrado para desistir e para remarcar, como na main; a reserva segue proposta", async () => {
+    const m = await mundoPagamento(a);
+    const reserva = await semearReserva(a, m, {
+      inicio: sp(DIA, "10:00"),
+      telefone: fone(1),
+      checkout: true,
+    });
+    const semOpcao = secretariaDe(a);
+    const c = await abrirConversa(semOpcao, m.empresa, {
+      canal: "whatsapp",
+      telefone: telefoneReal(1),
+    });
+    expect(
+      await semOpcao.agenda.proporCancelamento(
+        ctxDe(c),
+        await vezDe(semOpcao, c),
+        reserva.agendamentoId,
+        1,
+      ),
+    ).toEqual({ ok: false, motivo: "nao_encontrado" });
+    expect(
+      await semOpcao.agenda.proporRemarcacao(
+        ctxDe(c),
+        await vezDe(semOpcao, c),
+        reserva.agendamentoId,
+        { inicio: sp(DIA, "11:00") },
+        1,
+      ),
+    ).toEqual({ ok: false, motivo: "nao_encontrado" });
+    expect(await statusDoAgendamento(a, m.empresa, reserva.agendamentoId)).toBe("proposto");
   });
 });
 
