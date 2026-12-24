@@ -25,6 +25,7 @@ import {
 import type { ContaId } from "../dominio/conta-id.ts";
 import type { EmpresaId } from "../dominio/empresa-id.ts";
 import type { Canal } from "../dominio/secretaria.ts";
+import type { CobrancaDaConversa } from "./cobranca.ts";
 import { criarLaco, type LogSecretaria } from "./laco.ts";
 import type { ModeloConversa } from "./modelo.ts";
 import { criarModeloAnthropic } from "./modelo-anthropic.ts";
@@ -118,6 +119,12 @@ export interface OpcoesSecretaria {
   readonly relogio?: () => number;
   /** Como o aviso das guardas volta ao modelo (padrão `system`; `user` só para a suíte comparar). */
   readonly avisoDasGuardas?: "system" | "user";
+  /**
+   * O pagamento online da conversa (B1, PR C2). Ausente: a conversa não tem pagamento ligado, e serviço
+   * pago segue recusado (`exige_pagamento`), como antes. Presente: a agenda aceita a reserva na conta
+   * do `ambiente`, e a conversa abre, confere e entrega os links.
+   */
+  readonly cobranca?: CobrancaDaConversa;
 }
 
 const SEM_LOG: LogSecretaria = { info: () => {}, warn: () => {}, error: () => {} };
@@ -130,7 +137,13 @@ export function criarSecretaria(opcoes: OpcoesSecretaria): Secretaria {
     criarSecretariaConversas({ comEmpresa: comEmpresaPadrao, cofre: cofre ?? obterCofre() });
   const agenda =
     opcoes.agenda ??
-    criarSecretariaAgenda({ comEmpresa: comEmpresaPadrao, cofre: cofre ?? obterCofre() });
+    criarSecretariaAgenda({
+      comEmpresa: comEmpresaPadrao,
+      cofre: cofre ?? obterCofre(),
+      ...(opcoes.cobranca === undefined
+        ? {}
+        : { cobranca: { ambiente: opcoes.cobranca.ambiente } }),
+    });
   const configEmpresa =
     opcoes.configEmpresa ?? criarSecretariaConfig({ comEmpresa: comEmpresaPadrao });
   const situacao =
@@ -157,6 +170,7 @@ export function criarSecretaria(opcoes: OpcoesSecretaria): Secretaria {
     agenda,
     configEmpresa,
     situacao,
+    ...(opcoes.cobranca === undefined ? {} : { cobranca: opcoes.cobranca }),
     ...(orcamentos === undefined ? {} : { orcamentos }),
     ...(respostas === undefined ? {} : { respostas }),
     log: opcoes.log ?? SEM_LOG,
@@ -171,6 +185,8 @@ export interface OpcoesSecretariaDoAmbiente {
   readonly log?: LogSecretaria;
   /** Troca o adaptador real (testes). O padrão é `criarModeloAnthropic`. */
   readonly fabricaDoModelo?: (opcoes: { chave: string }) => ModeloConversa;
+  /** O pagamento online da conversa (ver `OpcoesSecretaria.cobranca`). */
+  readonly cobranca?: CobrancaDaConversa;
 }
 
 /** O que o ambiente sabe do modelo: a configuração e a hora de montar o adaptador (só uma vez). */
@@ -220,5 +236,6 @@ export function criarSecretariaDoAmbiente(opcoes: OpcoesSecretariaDoAmbiente): S
     config: base.config,
     armazenamento: pastaDasFotos === null ? null : criarArmazenamentoDeDisco(pastaDasFotos),
     ...(opcoes.log === undefined ? {} : { log: opcoes.log }),
+    ...(opcoes.cobranca === undefined ? {} : { cobranca: opcoes.cobranca }),
   });
 }

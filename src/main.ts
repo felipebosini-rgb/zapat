@@ -14,6 +14,7 @@ import { criarMercadoPagoFalso } from "./pagamento/falso.ts";
 import { criarMercadoPago } from "./pagamento/mercado-pago.ts";
 import { criarPagamentoOnline, type PagamentoOnline } from "./pagamento/online.ts";
 import { criarSecretariaDoAmbiente } from "./secretaria/canal.ts";
+import { cobrancaDaConversaDe } from "./secretaria/cobranca.ts";
 import type { LogSecretaria } from "./secretaria/laco.ts";
 import { lerProvedorChaveMestra } from "./seguranca/chave-mestra.ts";
 import { criarServidor } from "./web/servidor.ts";
@@ -24,9 +25,6 @@ const configMercadoPago = lerConfigMercadoPago(process.env, config);
 // Sem CHAVE_MESTRA válida o processo não sobe (falha fechada, em qualquer ambiente): sem ela não
 // há como cifrar nem decifrar os dados dos clientes. A chave nunca entra em `config`.
 lerProvedorChaveMestra(process.env);
-// A secretária e o Modo Dono só existem com ANTHROPIC_API_KEY; sem ela o painel sobe normalmente e o
-// simulador diz "A secretária está desligada neste ambiente.". No simulador a saída não faz nada (a
-// página lê as mensagens gravadas); na 1.4 o WhatsApp liga aqui.
 // O log da secretária usa o logger do servidor (pino, com o REDACT), criado logo depois; o laço só
 // registra ids, códigos e números, nunca texto de conversa.
 let logDoServidor: FastifyBaseLogger | null = null;
@@ -35,10 +33,6 @@ const logSecretaria: LogSecretaria = {
   warn: (campos, msg) => logDoServidor?.warn(campos, msg),
   error: (campos, msg) => logDoServidor?.error(campos, msg),
 };
-const secretaria = criarSecretariaDoAmbiente({
-  saida: { entregar: async () => {} },
-  log: logSecretaria,
-});
 // O link de "quero configurar" aponta para o painel (a mesma origem pública que os e-mails usam).
 const modoDono = criarModoDonoDoAmbiente({
   log: logSecretaria,
@@ -82,6 +76,18 @@ const pagamento: PagamentoOnline | null =
         log: logPagamento,
         simulador: mercadoPagoFalso?.controle,
       });
+// A secretária e o Modo Dono só existem com ANTHROPIC_API_KEY; sem ela o painel sobe normalmente e o
+// simulador diz "A secretária está desligada neste ambiente.". No simulador a saída não faz nada (a
+// página lê as mensagens gravadas); na 1.4 o WhatsApp liga aqui.
+// A secretária é montada depois do pagamento: a conversa precisa da cobrança para reservar serviço pago.
+// Sem Mercado Pago configurado, não há `cobranca` e serviço pago segue recusado, como antes. O Modo Dono
+// não recebe a cobrança.
+const cobrancaDaConversa = cobrancaDaConversaDe(configMercadoPago, pagamento);
+const secretaria = criarSecretariaDoAmbiente({
+  saida: { entregar: async () => {} },
+  log: logSecretaria,
+  ...(cobrancaDaConversa === undefined ? {} : { cobranca: cobrancaDaConversa }),
+});
 const app = await criarServidor({
   config,
   enviador: criarEnviador(config),

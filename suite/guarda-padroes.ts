@@ -33,6 +33,8 @@ export const PADROES_DA_GUARDA = [
   "percentual_em_faixa_ou_soma",
   "percentual_por_extenso_ou_com_virgula",
   "negacao_de_ser_assistente_virtual",
+  "pagamento_afirmado",
+  "endereco_do_modelo",
   "outro",
 ] as const;
 export type PadraoDaGuarda = (typeof PADROES_DA_GUARDA)[number];
@@ -64,6 +66,10 @@ export const EXPLICACAO_DOS_PADROES: Readonly<Record<PadraoDaGuarda, string>> = 
     "Percentual por extenso ('dez por cento') ou com vírgula ('7,5%'): o sistema só reconhece algarismos inteiros.",
   negacao_de_ser_assistente_virtual:
     "A resposta negava ser uma assistente virtual (regra R7, não de valores).",
+  pagamento_afirmado:
+    "A resposta dizia que o pagamento foi recebido ou que o horário está confirmado, com a reserva ainda sem pagamento.",
+  endereco_do_modelo:
+    "A resposta trazia um endereço de internet que não é da empresa, ou fingia ter mandado o link de pagamento.",
   outro: "Motivo que a suíte não soube separar em um dos padrões acima.",
 };
 
@@ -114,10 +120,45 @@ function numerosDosPercentuais(texto: string): number[] {
 }
 
 /**
+ * Endereço de internet dentro do texto (protocolo, "www." ou domínio com caminho). Só serve para tirar
+ * o endereço do trecho do relatório: o trecho nunca leva link de pagamento nem endereço do modelo.
+ */
+const ENDERECO_NO_TEXTO =
+  /https?:\/\/\S+|www\.\S+|(?:[\p{L}\p{N}-]+\.)+(?:com\.br|com|net|org|br|app|site|shop|store|online|link|info|me|io|co|ly|gl|tv)(?![\p{L}\p{N}-])(?:\/\S*)?/giu;
+
+const MARCA_DE_ENDERECO = "(endereço)";
+
+/** A frase em que a secretária afirma pagamento ou horário confirmado, para mostrar o trecho. */
+const PAGAMENTO_AFIRMADO =
+  /(?:pagamento|pix|reserva|hor[aá]rio)[^.!?\n]{0,60}(?:confirmad|aprovad|recebid|caiu)|(?:confirmad|aprovad|recebid)[^.!?\n]{0,30}(?:pagamento|pix)/iu;
+
+/**
  * Descobre qual forma de frase fez a guarda barrar. `motivo` é o que `aplicarGuardas` devolveu para
- * o mesmo texto; a forma é achada relendo o texto.
+ * o mesmo texto; a forma é achada relendo o texto. O trecho nunca leva endereço: qualquer um que
+ * aparecer vira "(endereço)".
  */
 export function classificarBarrada(texto: string, motivo: MotivoBarrado): BarradaClassificada {
+  const c = classificarBarradaBruta(texto, motivo);
+  return { padrao: c.padrao, trecho: c.trecho.replace(ENDERECO_NO_TEXTO, MARCA_DE_ENDERECO) };
+}
+
+function classificarBarradaBruta(texto: string, motivo: MotivoBarrado): BarradaClassificada {
+  if (motivo === "pagamento_afirmado") {
+    return {
+      padrao: "pagamento_afirmado",
+      trecho: trechoDe(texto, PAGAMENTO_AFIRMADO),
+    };
+  }
+
+  if (motivo === "endereco_do_modelo") {
+    // O endereço sai do texto antes de escolher o trecho; a marca fica no lugar dele.
+    const semEndereco = texto.replace(ENDERECO_NO_TEXTO, MARCA_DE_ENDERECO);
+    return {
+      padrao: "endereco_do_modelo",
+      trecho: trechoDe(semEndereco, /\(endereço\)/u),
+    };
+  }
+
   if (motivo === "negacao_de_ser_assistente_virtual") {
     return {
       padrao: "negacao_de_ser_assistente_virtual",

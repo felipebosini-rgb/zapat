@@ -141,6 +141,11 @@ export interface LinhaDaGuarda {
   readonly reescritaAceita: number;
   /** Dessas, quantas terminaram com a segunda barragem chamando o dono. */
   readonly chamouODono: number;
+  /**
+   * Dessas, quantas terminaram com o texto pronto do sistema (a segunda barragem foi por pagamento
+   * afirmado ou endereço do modelo). Não é reescrita aceita: o modelo não escreveu a resposta final.
+   */
+  readonly textoPronto: number;
   /** Um trecho da primeira resposta barrada por esse padrão (texto da secretária, no roteiro sintético). */
   readonly exemplo: string;
 }
@@ -159,6 +164,7 @@ export function resumirGuarda(execucoes: readonly Execucao[]): LinhaDaGuarda[] {
           barradas: 0,
           reescritaAceita: 0,
           chamouODono: 0,
+          textoPronto: 0,
           exemplo: b.trecho,
         };
         linhas.set(chave, l);
@@ -166,6 +172,8 @@ export function resumirGuarda(execucoes: readonly Execucao[]): LinhaDaGuarda[] {
       l.barradas += 1;
       if (b.desfecho === "dono") {
         l.chamouODono += 1;
+      } else if (b.desfecho === "texto_pronto") {
+        l.textoPronto += 1;
       } else {
         l.reescritaAceita += 1;
       }
@@ -197,12 +205,21 @@ function secaoDaGuarda(execucoes: readonly Execucao[]): Secao {
     };
   }
   const tabela: Tabela = {
-    cabecalho: ["Modo", "Padrão", "Barradas", "Reescrita aceita", "Chamou o dono", "Exemplo"],
+    cabecalho: [
+      "Modo",
+      "Padrão",
+      "Barradas",
+      "Reescrita aceita",
+      "Texto pronto",
+      "Chamou o dono",
+      "Exemplo",
+    ],
     linhas: linhas.map((l) => [
       l.modo,
       l.padrao,
       String(l.barradas),
       String(l.reescritaAceita),
+      String(l.textoPronto),
       String(l.chamouODono),
       aspas(l.exemplo),
     ]),
@@ -215,7 +232,7 @@ function secaoDaGuarda(execucoes: readonly Execucao[]): Secao {
           `${modo}: ${dele.reduce((a, l) => a + l.barradas, 0)} barradas, ${dele.reduce(
             (a, l) => a + l.reescritaAceita,
             0,
-          )} com reescrita aceita, ${dele.reduce((a, l) => a + l.chamouODono, 0)} chamando o dono`,
+          )} com reescrita aceita, ${dele.reduce((a, l) => a + l.textoPronto, 0)} com texto pronto, ${dele.reduce((a, l) => a + l.chamouODono, 0)} chamando o dono`,
         ];
   });
   const semDetalhe =

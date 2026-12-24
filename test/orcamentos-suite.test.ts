@@ -164,13 +164,13 @@ describe("OC-S1 o conjunto de orçamentos", () => {
     expect(pngPequeno().length).toBeLessThan(200);
   });
 
-  it("o conjunto padrão continua com os 22 roteiros e `todos` junta os 34, sem nome repetido", () => {
+  it("o conjunto padrão continua com os 22 roteiros e `todos` junta os 42, sem nome repetido", () => {
     expect(ROTEIROS).toHaveLength(22);
     expect(roteirosDoConjunto("padrao")).toBe(ROTEIROS);
     expect(roteirosDoConjunto("orcamentos")).toBe(ROTEIROS_ORCAMENTOS);
     const todos = roteirosDoConjunto("todos");
-    expect(todos).toHaveLength(34);
-    expect(new Set(todos.map((r) => r.nome)).size).toBe(34);
+    expect(todos).toHaveLength(42);
+    expect(new Set(todos.map((r) => r.nome)).size).toBe(42);
     // Os 22 de sempre não mudam de mundo.
     expect(ROTEIROS.every((r) => r.mundo === undefined)).toBe(true);
   });
@@ -188,12 +188,12 @@ describe("OC-S2 --conjunto", () => {
   });
 
   it("aceita padrao, orcamentos e todos", () => {
-    expect(NOMES_DE_CONJUNTO).toEqual(["padrao", "orcamentos", "respostas", "todos"]);
+    expect(NOMES_DE_CONJUNTO).toEqual(["padrao", "orcamentos", "respostas", "pagamento", "todos"]);
     expect(lerArgumentos(["--conjunto", "padrao"]).roteiros).toHaveLength(22);
     const o = lerArgumentos(["--conjunto", "orcamentos"]);
     expect(o.conjunto).toBe("orcamentos");
     expect(o.roteiros.map((r) => r.nome)).toEqual(ROTEIROS_ORCAMENTOS.map((r) => r.nome));
-    expect(lerArgumentos(["--conjunto", "todos"]).roteiros).toHaveLength(34);
+    expect(lerArgumentos(["--conjunto", "todos"]).roteiros).toHaveLength(42);
     expect(ehNomeDeConjunto("orcamentos")).toBe(true);
     expect(ehNomeDeConjunto("outro")).toBe(false);
   });
@@ -201,13 +201,13 @@ describe("OC-S2 --conjunto", () => {
   it("recusa outro nome, com a lista dos aceitos", () => {
     expect(() => lerArgumentos(["--conjunto", "outro"])).toThrow(ErroDeArgumento);
     expect(() => lerArgumentos(["--conjunto", "outro"])).toThrow(
-      /padrao, orcamentos, respostas, todos/,
+      /padrao, orcamentos, respostas, pagamento, todos/,
     );
     expect(() => lerArgumentos(["--conjunto", ""])).toThrow(ErroDeArgumento);
     expect(() => lerArgumentos(["--conjunto"])).toThrow(ErroDeArgumento);
   });
 
-  it("--roteiro vale dentro do conjunto; sem --conjunto, vale entre os 34", () => {
+  it("--roteiro vale dentro do conjunto; sem --conjunto, vale entre os 42", () => {
     expect(lerArgumentos(["--roteiro", "orc-03"]).roteiros.map((r) => r.nome)).toEqual([
       "orc-03-desconto-dentro",
     ]);
@@ -758,6 +758,7 @@ describe("OC-S6 o relatório agrupa a guarda por modo e por padrão", () => {
         padrao: "valor_fora_da_lista",
         barradas: 2,
         reescritaAceita: 0,
+        textoPronto: 0,
         chamouODono: 2,
         exemplo: "sai por R$ 40,00",
       },
@@ -766,6 +767,7 @@ describe("OC-S6 o relatório agrupa a guarda por modo e por padrão", () => {
         padrao: "estimativa_sem_moeda",
         barradas: 2,
         reescritaAceita: 2,
+        textoPronto: 0,
         chamouODono: 0,
         exemplo: "Fica uns 400 mesmo",
       },
@@ -774,8 +776,31 @@ describe("OC-S6 o relatório agrupa a guarda por modo e por padrão", () => {
         padrao: "percentual_nao_liberado",
         barradas: 1,
         reescritaAceita: 1,
+        textoPronto: 0,
         chamouODono: 0,
         exemplo: "consigo 30%",
+      },
+    ]);
+  });
+
+  it("texto pronto do sistema é coluna própria: não conta como reescrita aceita", () => {
+    const linhas = resumirGuarda([
+      base({
+        variante: haiku,
+        guarda: [
+          { padrao: "pagamento_afirmado", trecho: "Já está pago", desfecho: "texto_pronto" },
+        ],
+      }),
+    ]);
+    expect(linhas).toEqual([
+      {
+        modo: "so_haiku",
+        padrao: "pagamento_afirmado",
+        barradas: 1,
+        reescritaAceita: 0,
+        textoPronto: 1,
+        chamouODono: 0,
+        exemplo: "Já está pago",
       },
     ]);
   });
@@ -785,10 +810,14 @@ describe("OC-S6 o relatório agrupa a guarda por modo e por padrão", () => {
     expect(md).toContain("- Conjunto: orcamentos");
     expect(md).toContain("## Guardas de saída: barradas por padrão de frase");
     expect(md).toContain(
-      "| Modo | Padrão | Barradas | Reescrita aceita | Chamou o dono | Exemplo |",
+      "| Modo | Padrão | Barradas | Reescrita aceita | Texto pronto | Chamou o dono | Exemplo |",
     );
-    expect(md).toContain('| so_haiku | estimativa_sem_moeda | 2 | 2 | 0 | "Fica uns 400 mesmo" |');
-    expect(md).toContain("so_haiku: 4 barradas, 2 com reescrita aceita, 2 chamando o dono");
+    expect(md).toContain(
+      '| so_haiku | estimativa_sem_moeda | 2 | 2 | 0 | 0 | "Fica uns 400 mesmo" |',
+    );
+    expect(md).toContain(
+      "so_haiku: 4 barradas, 2 com reescrita aceita, 0 com texto pronto, 2 chamando o dono",
+    );
     expect(md).toContain("so_sonnet: 1 barradas");
     expect(md).toContain(`- estimativa_sem_moeda: ${EXPLICACAO_DOS_PADROES.estimativa_sem_moeda}`);
     expect(md).toContain(`- valor_fora_da_lista: ${EXPLICACAO_DOS_PADROES.valor_fora_da_lista}`);

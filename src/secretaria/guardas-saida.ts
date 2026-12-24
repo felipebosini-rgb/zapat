@@ -12,11 +12,16 @@
  *  3. R5, resumo: se o turno criou proposta, o texto precisa conter a hora e o dia; se faltar, o
  *     backend acrescenta "Resumo: ... Posso confirmar?" (completa, não barra).
  *  4. Tamanho: até 1.500 caracteres; acima, corta no último parágrafo inteiro.
+ *  5. C2, endereço de internet: com a lista de endereços da empresa, o texto não cita endereço fora
+ *     dela e não finge que mandou o link (quem manda é o sistema).
+ *  6. C2, pagamento afirmado: com a reserva do cliente ainda sem pagamento, o texto não diz que
+ *     pagamento ou horário está confirmado.
  *
  * R12 não precisa de guarda: o modelo nunca recebe dado da agenda além de "livre".
  */
 import { terminaEmAPartirDe } from "../dominio/orcamentos.ts";
 import { RESPOSTA_MAX_CARACTERES } from "../dominio/secretaria.ts";
+import { MARCA_DO_LINK } from "./cobranca.ts";
 import { contemTermo, normalizarComSeparadores, normalizarTexto } from "./texto.ts";
 
 export type MotivoBarrado =
@@ -24,7 +29,23 @@ export type MotivoBarrado =
   | "valor_com_precos_desligados"
   | "percentual"
   | "valor_minimo_sem_a_partir_de"
-  | "negacao_de_ser_assistente_virtual";
+  | "negacao_de_ser_assistente_virtual"
+  | "pagamento_afirmado"
+  | "endereco_do_modelo";
+
+/**
+ * A reserva do cliente que ainda não foi paga, e os atendimentos confirmados dele. Dia AAAA-MM-DD e
+ * hora HH:MM, no fuso da empresa.
+ */
+export interface ReservaSemPagamento {
+  readonly dia: string;
+  readonly hora: string;
+  readonly confirmados: readonly { readonly dia: string; readonly hora: string }[];
+  /** Neste turno ela confirmou outra coisa sem pagamento: só o pagamento é conferido. */
+  readonly confirmouNesteTurno: boolean;
+  /** O pagamento chegou depois do prazo e foi devolvido: frases sobre devolução passam. */
+  readonly devolvida?: boolean;
+}
 
 export interface EntradaGuardas {
   readonly texto: string;
@@ -35,6 +56,16 @@ export interface EntradaGuardas {
   readonly resumoDaProposta: string | null;
   /** Mínimos (centavos) dos serviços "a partir de": só valem ditos como mínimo; nunca em soma. */
   readonly precosMinimosCentavos?: readonly number[];
+  /**
+   * Ausente = a guarda de pagamento não existe (o Modo Dono não passa). Presente: a reserva do
+   * cliente ainda sem pagamento, e os atendimentos que já estão confirmados para ele.
+   */
+  readonly reservaSemPagamento?: ReservaSemPagamento;
+  /**
+   * Ausente = a guarda de endereço não existe. Presente: os endereços de internet que o texto pode
+   * citar (os das informações do negócio, passados por quem chama).
+   */
+  readonly enderecosPermitidos?: readonly string[];
   /**
    * Valores de orçamentos liberados para ESTE cliente (do banco, na hora da guarda): passam mesmo com
    * preços desligados; nunca entram em soma.
@@ -68,6 +99,10 @@ export const AVISO_AO_MODELO: Readonly<Record<MotivoBarrado, string>> = {
     "Sua resposta foi barrada: ela cita o valor mínimo de um serviço sem dizer que é um mínimo. Diga o mínimo como 'a partir de R$ X'; o valor final depende do caso e quem passa é o responsável. Reescreva a resposta ao cliente.",
   negacao_de_ser_assistente_virtual:
     "Sua resposta foi barrada: ela nega ser uma assistente virtual. Nunca negue. Diga com naturalidade que você é a assistente virtual do negócio e ofereça chamar o responsável. Reescreva a resposta ao cliente.",
+  pagamento_afirmado:
+    "Sua resposta foi barrada: ela diz que o pagamento ou o horário está confirmado, mas o sistema ainda não recebeu o pagamento. Diga que você está conferindo o pagamento e que a página do link mostra a situação. Não diga que o cliente não pagou. Reescreva a resposta ao cliente.",
+  endereco_do_modelo:
+    "Sua resposta foi barrada: ela traz um endereço de internet que não está nas informações do negócio, ou diz que enviou o link. Quem envia o link de pagamento é o sistema. Não escreva endereço nem link. Reescreva a resposta ao cliente.",
 };
 
 // ---------------------------------------------------------------------------------------------
@@ -996,9 +1031,39 @@ function textoTemHora(normalizado: string, bruto: string, hh: string, mm: string
   });
 }
 
+/** O dia (dd e mm, sem zero à esquerda ou com) aparece no texto, ou o dia da semana dele? */
+function textoMostraODia(
+  texto: string,
+  normalizado: string,
+  dd: string,
+  mm: string,
+  diaSemana: string | undefined,
+): boolean {
+  const d = String(Number(dd));
+  const m = String(Number(mm));
+  const formas = [`${d}/${m}`, `${dd.padStart(2, "0")}/${mm.padStart(2, "0")}`];
+  const texto0 = texto.replaceAll(/\s+/g, "");
+  // Borda: "1/2" não pode casar dentro de "21/2" nem de "1/12".
+  const mostraData = formas.some((f) => new RegExp(`(?<![\\d/])${f}(?![\\d/])`, "u").test(texto0));
+  const mostraSemana = diaSemana !== undefined && normalizado.includes(diaSemana);
+  return mostraData || mostraSemana;
+}
+
+/** O nome do dia da semana (sem acento) de uma data AAAA-MM-DD, em UTC. */
+function nomeDoDia(dia: string): string | undefined {
+  return DIAS_SEMANA_NO_TEXTO[new Date(`${dia}T00:00:00Z`).getUTCDay()];
+}
+
 /** O texto mostra a hora e o dia da proposta (todas as horas e dias do resumo canônico)? */
 export function textoMostraAProposta(texto: string, resumo: string): boolean {
   const normalizado = normalizarTexto(texto);
+  // C2: o resumo de pagamento ao reservar só fica mostrado se o texto também disser isso.
+  if (
+    resumo.includes(PAGO_AO_RESERVAR) &&
+    !(contemTermo(normalizado, "ao reservar") || dizPagamentoAntecipado(normalizado))
+  ) {
+    return false;
+  }
   const horas = [...resumo.matchAll(HORA_NO_RESUMO)];
   if (horas.length === 0) {
     return true;
@@ -1014,21 +1079,557 @@ export function textoMostraAProposta(texto: string, resumo: string): boolean {
     if (dd === undefined || mm === undefined) {
       continue;
     }
-    const d = String(Number(dd));
-    const m = String(Number(mm));
-    const formas = [`${d}/${m}`, `${dd.padStart(2, "0")}/${mm.padStart(2, "0")}`];
-    const texto0 = texto.replaceAll(/\s+/g, "");
-    // Borda: "1/2" não pode casar dentro de "21/2" nem de "1/12".
-    const mostraData = formas.some((f) =>
-      new RegExp(`(?<![\\d/])${f}(?![\\d/])`, "u").test(texto0),
-    );
     const diaSemana = DIAS_SEMANA_NO_TEXTO.find((s) => contemTermo(resumoNormal, s));
-    const mostraSemana = diaSemana !== undefined && normalizado.includes(diaSemana);
-    if (!mostraData && !mostraSemana) {
+    if (!textoMostraODia(texto, normalizado, dd, mm, diaSemana)) {
       return false;
     }
   }
   return true;
+}
+
+/** O texto diz que o pagamento é feito antes, pelo link ou pela conta online (sem "ao reservar")? */
+function dizPagamentoAntecipado(normalizado: string): boolean {
+  const palavras = normalizado.split(" ");
+  return (
+    palavras.some((p) => p.startsWith("pag")) &&
+    palavras.some(
+      (p) =>
+        p === "link" || p === "online" || p.startsWith("antecipad") || p.startsWith("adiantad"),
+    )
+  );
+}
+
+// ---------------------------------------------------------------------------------------------
+// 3b. Pagamento afirmado e endereço de internet (C2)
+// ---------------------------------------------------------------------------------------------
+
+/** O "pagamento ao reservar" do resumo; o texto que o mostra tem de dizer o mesmo (R5). */
+const PAGO_AO_RESERVAR = "pago ao reservar";
+
+/** Pedaço de texto que o cliente vê como endereço de internet (o domínio pode ter caminho). */
+const EMAIL = /[\p{L}\p{M}\p{N}._%+-]+@[\p{L}\p{M}\p{N}-]+(?:\.[\p{L}\p{M}\p{N}-]+)+/gu;
+const URL_COM_PROTOCOLO = /https?:\/\/\S+/gu;
+const URL_COM_WWW = /(?<![\p{L}\p{M}\p{N}@.-])www\.\S+/gu;
+// Rótulo de domínio: letras (com acento), números e hífen. Um ponto antes do endereço não conta.
+const ROTULO = "[\\p{L}\\p{M}\\p{N}-]+";
+// Terminações que contam mesmo sem caminho: as comuns e as que ferramentas de encurtar e pagar usam.
+const DOMINIO_COMUM = new RegExp(
+  `(?<![\\p{L}\\p{M}\\p{N}@._-])(?:${ROTULO}\\.)+(?:com\\.br|com|net|org|br|app|site|shop|store|online|link|info|xyz|dev|top|me|io|co|ly|gl|li|bio|page|cloud|pay|gg|la)(?![\\p{L}\\p{M}\\p{N}-])(?:\\/\\S*)?`,
+  "gu",
+);
+// Com caminho, qualquer terminação de 2 letras ou mais ("bit.do/abc").
+const DOMINIO_COM_CAMINHO = new RegExp(
+  `(?<![\\p{L}\\p{M}\\p{N}@._/-])(?:${ROTULO}\\.)+[\\p{L}\\p{M}]{2,}\\/\\S*`,
+  "gu",
+);
+// Endereço numérico, com ou sem caminho e porta ("192.168.0.1/pagar", "10.0.0.5:8080").
+const IPV4 = /(?<![\p{N}.])(?:\d{1,3}\.){3}\d{1,3}(?::\d{1,5})?(?:\/\S*)?(?![\p{N}])/gu;
+
+/** Tira o que a pessoa põe em volta do endereço: protocolo, "www.", pontuação e barra do fim. */
+function normalizarEndereco(bruto: string): string {
+  return bruto
+    .toLowerCase()
+    .replace(/^https?:\/\//u, "")
+    .replace(/^www\./u, "")
+    .replace(/[.,;:!?)\]>"'/]+$/u, "");
+}
+
+/**
+ * O texto como as leituras de endereço o veem (NFKC, minúsculas, e-mail apagado com espaços do mesmo
+ * tamanho), e de onde vem cada letra dele no texto original. Os índices seguem o original, então o
+ * endereço achado pode ser trocado no texto escrito.
+ */
+function sombraDeEnderecos(texto: string): {
+  readonly sombra: string;
+  readonly ini: readonly number[];
+  readonly fim: readonly number[];
+} {
+  let sombra = "";
+  const ini: number[] = [];
+  const fim: number[] = [];
+  let i = 0;
+  for (const ch of texto) {
+    // Ponto ideográfico ("。", "｡") separa domínio como o ponto comum; o NFKC cuida do de largura total.
+    const norm = (ch === "\u3002" || ch === "\uff61" ? "." : ch).normalize("NFKC").toLowerCase();
+    for (let k = 0; k < norm.length; k += 1) {
+      sombra += norm.charAt(k);
+      ini.push(i);
+      fim.push(i + ch.length);
+    }
+    i += ch.length;
+  }
+  return { sombra: sombra.replace(EMAIL, (m) => " ".repeat(m.length)), ini, fim };
+}
+
+/** Um endereço no texto original: o trecho que o cliente vê e o endereço normalizado. */
+interface AchadoDeEndereco {
+  readonly inicio: number;
+  readonly fim: number;
+  readonly endereco: string;
+}
+
+/** Os endereços achados no texto, com o trecho que os cobre (os trechos que se sobrepõem se juntam). */
+function achadosDeEndereco(texto: string): AchadoDeEndereco[] {
+  const { sombra, ini, fim } = sombraDeEnderecos(texto);
+  const achados: AchadoDeEndereco[] = [];
+  for (const re of [URL_COM_PROTOCOLO, URL_COM_WWW, DOMINIO_COMUM, DOMINIO_COM_CAMINHO, IPV4]) {
+    for (const m of sombra.matchAll(re)) {
+      const inicioNaSombra = m.index ?? 0;
+      // A pontuação do fim não faz parte do endereço (ela sai em `normalizarEndereco`).
+      const sem = m[0].replace(/[.,;:!?)\]>"'/]+$/u, "");
+      if (sem === "") {
+        continue;
+      }
+      const fimNaSombra = inicioNaSombra + sem.length;
+      achados.push({
+        inicio: ini[inicioNaSombra] ?? 0,
+        fim: fim[fimNaSombra - 1] ?? 0,
+        endereco: normalizarEndereco(sem),
+      });
+    }
+  }
+  return achados.sort((a, b) => a.inicio - b.inicio || b.fim - a.fim);
+}
+
+/** Os endereços de internet do texto, normalizados e sem repetição. E-mail não conta. */
+export function extrairEnderecos(texto: string): string[] {
+  return [...new Set(achadosDeEndereco(texto).map((a) => a.endereco))];
+}
+
+/**
+ * Troca cada endereço que `extrairEnderecos` acharia por `por`, e mantém o resto do texto igual.
+ * Endereços que se sobrepõem viram uma troca só.
+ */
+export function trocarEnderecos(texto: string, por: string): string {
+  let saida = "";
+  let pos = 0;
+  let fimDoUltimo = -1;
+  for (const a of achadosDeEndereco(texto)) {
+    if (a.inicio < fimDoUltimo) {
+      // Sobreposto: o trecho já trocado vai até `pos`; só estende se este passa dele.
+      if (a.fim > pos) {
+        pos = a.fim;
+        fimDoUltimo = a.fim;
+      }
+      continue;
+    }
+    saida += texto.slice(pos, a.inicio) + por;
+    pos = a.fim;
+    fimDoUltimo = a.fim;
+  }
+  return saida + texto.slice(pos);
+}
+
+/**
+ * O texto cita endereço fora da lista da empresa, ou finge que mandou o link (o marcador do sistema
+ * aparece no texto escrito pelo modelo)? A lista pode vir crua ou já passada por `extrairEnderecos`:
+ * os dois caminhos dão o mesmo resultado.
+ */
+export function citaEnderecoForaDaLista(texto: string, permitidos: readonly string[]): boolean {
+  if (normalizarTexto(texto).includes(normalizarTexto(MARCA_DO_LINK))) {
+    return true;
+  }
+  const aceitos = new Set(
+    permitidos.flatMap((p) => [...extrairEnderecos(p), normalizarEndereco(p)]),
+  );
+  return extrairEnderecos(texto).some((e) => !aceitos.has(e));
+}
+
+/** Uma frase da resposta, e se ela acaba em pergunta ("?"). */
+interface FraseDaResposta {
+  readonly texto: string;
+  readonly pergunta: boolean;
+}
+
+/** Corta a resposta em frases. Ponto entre dois algarismos ("14.30", "80.00") não corta. */
+function frasesDa(texto: string): FraseDaResposta[] {
+  const frases: FraseDaResposta[] = [];
+  let atual = "";
+  for (let i = 0; i < texto.length; i += 1) {
+    const c = texto.charAt(i);
+    const decimal = c === "." && /\d/u.test(texto.charAt(i - 1)) && /\d/u.test(texto.charAt(i + 1));
+    if (c === "!" || c === "?" || c === "\n" || (c === "." && !decimal)) {
+      frases.push({ texto: atual, pergunta: c === "?" });
+      atual = "";
+    } else {
+      atual += c;
+    }
+  }
+  frases.push({ texto: atual, pergunta: false });
+  return frases.filter((f) => f.texto.trim() !== "");
+}
+
+/**
+ * A frase em forma de comparação: minúscula, sem acento, com "é" (o verbo) trocado por "ehverbo" (o
+ * "e" que liga não pode virar verbo), e com as vírgulas, ponto e vírgula, dois-pontos e travessões
+ * como vírgula. Só letras, números, espaços e vírgula sobram.
+ */
+function oracoesNormalizadas(frase: string): string {
+  return (
+    frase
+      // Hífen opcional e espaço de largura zero somem; "ｆ" de largura total vira "f" (NFKC).
+      .normalize("NFKC")
+      .replace(/[\u00ad\u200b-\u200d\ufeff]/gu, "")
+      // A vírgula decimal ("50,00") não corta a oração: "R$ 50,00" é um valor só.
+      .replace(/(?<=\p{Nd}),(?=\p{Nd})/gu, "")
+      .replace(/(?<![\p{L}])[éÉ](?![\p{L}])/gu, " ehverbo ")
+      .replace(/[\u2013\u2014]|\s-\s/gu, ",")
+      .normalize("NFD")
+      .replace(/\p{M}/gu, "")
+      .toLowerCase()
+      // "sábado, 26/12" é um dia só: a vírgula entre o dia da semana e a data não separa oração (correção 2, achado 3).
+      .replace(
+        /((?<![a-z])(?:segunda|terca|quarta|quinta|sexta|sabado|domingo)(?:(?:-|\s)?feira)?)\s*,\s*(?=\d{1,2}\s*\/\s*\d{1,2})/gu,
+        "$1 ",
+      )
+      .replace(/[;:]/gu, ",")
+      .replace(/[^a-z0-9,\s]+/gu, " ")
+      .replace(/\s*,\s*/gu, ", ")
+      .replace(/\s+/gu, " ")
+      .trim()
+  );
+}
+
+// Afirmações de pagamento (C2). Por ORAÇÃO: a frase se parte em vírgula, ponto e vírgula, dois-pontos,
+// travessão, " e " e " mas ". Barrar por engano custa uma reescrita; deixar passar engana o cliente.
+// Na dúvida, barra; as frases boas de /tmp/rel/conversas-pagamento.txt e da sonda passam (testes em
+// test/cobranca-guardas.test.ts).
+
+/** Corte entre orações, na frase já normalizada por `oracoesNormalizadas`. */
+const SEPARADOR_DE_ORACAO = /, | e | mas /gu;
+
+/** O que sujeita uma afirmação a pagamento: pagamento, Pix, dinheiro, valor, sinal. */
+const SUJEITO_DE_PAGAMENTO =
+  /(?<![a-z])(?:pag(?:amento|amentos|ar|ou|o|os|a|as|ue|uei|to|tos)|pix|dinheiro|valor|sinal)(?![a-z])/u;
+
+/** Termo de pagamento na oração (vale para condições e processos): também link, cair e aprovado. */
+const TERMO_DE_PAGAMENTO =
+  /(?<![a-z])(?:pag(?:amento|amentos|ar|ou|o|os|a|as|ue|uei|to|tos)|pix|cai|cair|caiu|sinal|dinheiro|valor|aprovad[oa]s?)(?![a-z])/u;
+
+/** Confirmado, aprovado, garantido ou efetivado como estado. */
+const CONFIRMADO_ESTADO =
+  /(?<![a-z])(?:confirmad[oa]s?|confirmadissim[oa]s?|aprovad[oa]s?|garantid[oa]s?|efetivad[oa]s?)(?![a-z])/gu;
+
+/** "confirmei", "confirmamos" e parentes: o verbo de quem confirma (com objeto). */
+const CONFIRMEI = /(?<![a-z])(?:confirmei|confirmamos|confirmou|confirmo)(?![a-z])/gu;
+
+/** Recebido, caiu, identificado... Só conta com pagamento ou Pix na mesma oração. */
+const RECEBIDO_ESTADO =
+  /(?<![a-z])(?:recebid[oa]s?|caiu|chegou|apareceu|entrou|identificad[oa]s?|compensad[oa]s?|realizad[oa]s?|feit[oa]s?|ok|deu certo|deu baixa|tudo certo com)(?![a-z])/gu;
+
+/** "recebi", "recebemos", "identifiquei" com pagamento ou Pix como objeto (até 2 palavras entre). */
+const RECEBIDO_VERBO =
+  /(?<![a-z])(?:recebi|recebemos|recebeu|identificamos|identifiquei)(?: [a-z]+){0,2} (?:pagamento|pix)(?![a-z])/gu;
+
+/**
+ * Pago como estado: "já/está/tá/tudo/foi pago", "consta (como) pago". "pago ao reservar", "pelo link",
+ * "no local" e "online" nunca são estado.
+ */
+const PAGO_ESTADO =
+  /(?<![a-z])(?:(?:ja|esta|ta|tudo|foi) )+pag[oa]s?(?![a-z])(?! (?:ao reservar|pelo link|no local|online)(?![a-z]))|(?<![a-z])consta(?: como)? (?:ja )?pag[oa]s?(?![a-z])/gu;
+
+/** "você (já) pagou", sem condição na oração. */
+const VOCE_PAGOU = /(?<![a-z])(?:voce|vc|vcs|tu)(?: ja)? pagou(?![a-z])/gu;
+
+/** Assunto que tira o "confirmado" do alcance: cancelamento, pedido, presença, orçamento, valor aprovado pelo responsável. */
+const ASSUNTO_SEM_CONFIRMACAO =
+  /(?<![a-z])(?:cancelament[oa]s?|cancelad[oa]s?|pedid[oa]s?|presenca|orcamentos?)(?![a-z])|(?<![a-z])aprovad[oa]s?(?: [a-z]+){0,2} responsavel(?![a-z])/u;
+
+/** Assunto de preço: valor, preço, desconto ou "R$" (normalizado para "r" antes do número). */
+const ASSUNTO_DE_PRECO =
+  /(?<![a-z])(?:valor|valores|preco|precos|desconto|descontos)(?![a-z])|(?<![a-z])r (?=\d)/u;
+/**
+ * Horário, reserva, vaga, pagamento ou Pix: com um deles na oração, o preço não tira o "confirmado".
+ * Agendamento, atendimento, marcação, dia da semana e hora contam do mesmo jeito (correção 3, achado A).
+ */
+const HORARIO_OU_PAGAMENTO =
+  /(?<![a-z])(?:horari[a-z]*|reserv[a-z]*|vagas?|pag[a-z]*|pix|agendament[a-z]*|atendiment[a-z]*|marcac[a-z]*|segunda|terca|quarta|quinta|sexta|sabado|domingo|as \d+h?|\d+h)(?![a-z])/u;
+
+/**
+ * Preço garantido ("Corte por R$ 45,00 garantido", "Valor garantido até 31/12", "Desconto garantido!")
+ * não é confirmação de horário: vale só quando a oração não fala de horário, reserva, vaga ou pagamento
+ * (correção 2, achado 4).
+ */
+function assuntoDePrecoSemHorario(oracao: string): boolean {
+  return ASSUNTO_DE_PRECO.test(oracao) && !HORARIO_OU_PAGAMENTO.test(oracao);
+}
+
+/** "fica/ficará/será/vai" logo antes da afirmação ("seu horário fica confirmado"). */
+const FORMA_FUTURA_ANTES = /(?<![a-z])(?:fica|ficara|sera|vai) $/u;
+/** "fica", "ficará", "será" ou "é" (já trocado por "ehverbo"): antes disso, "com o" vira condição. */
+const FICA_OU_EH_ANTES = /(?<![a-z])(?:fica|ficara|sera|ehverbo)(?![a-z])/u;
+/** Começo de oração: o "com o/a" que abre a oração é condição ("Com o pagamento confirmado, ..."). */
+const COMECO_DE_ORACAO = /(?:^|, | e | mas )$/u;
+
+/** "tudo certo com o pagamento" é afirmação de recebido (RECEBIDO_ESTADO), não condição: fica como está. */
+const TUDO_CERTO_ANTES = /(?<![a-z])tudo certo $/u;
+
+/**
+ * "com o/a" só é condição quando abre a oração ou vem depois de fica/ficará/será/é na mesma frase. No
+ * resto vira "junto o/a", que não condiciona (correção 2, achado 5: "Não se preocupe com o pagamento,
+ * seu horário está confirmado." barra).
+ */
+function soComOCondicional(norm: string): string {
+  return norm.replace(
+    /(?<![a-z])com (o|a)(?![a-z])/gu,
+    (achado: string, artigo: string, posicao: number) => {
+      const antes = norm.slice(0, posicao);
+      const eCondicao =
+        COMECO_DE_ORACAO.test(antes) ||
+        FICA_OU_EH_ANTES.test(antes) ||
+        TUDO_CERTO_ANTES.test(antes);
+      return eCondicao ? achado : `junto ${artigo}`;
+    },
+  );
+}
+
+/** "se" é condição, salvo quando é o pronome de "não se preocupe", "cuide-se", "não se atrase"... */
+const SE_CONDICIONAL = "se(?! (?:preocup|cuid|atras|organiz|esquec))";
+
+/** Condição que vale sozinha quando vem antes da afirmação na mesma oração. */
+const CONDICAO_FORTE_SRC =
+  "assim que|quando|depois de|depois do|depois da|depois que|apos|caso|enquanto|uma vez|mediante|ao receber|ao pagar|ao cair|so fica|so sera|so vai|so ehverbo|so depois|so quando|so com";
+
+/** Condição que só conta com pagamento na mesma oração (ou na vizinha): "com o", "até", "falta", "se". */
+const CONDICAO_FRACA_SRC = `com o|com a|ate|falta|precisa|${SE_CONDICIONAL}`;
+
+const CONDICAO_FORTE = new RegExp(`(?<![a-z])(?:${CONDICAO_FORTE_SRC})(?![a-z])`, "u");
+const CONDICAO_FRACA = new RegExp(`(?<![a-z])(?:${CONDICAO_FRACA_SRC})(?![a-z])`, "u");
+/**
+ * "está", "tá", "estão", "foi" ou "ficou" logo antes da afirmação: ela é um fato dito, e um "com o pagamento"
+ * depois dele na oração vizinha não a condiciona (correção 3, achado A).
+ */
+const FATO_ANTES = /(?<![a-z])(?:esta|ta|estao|foi|ficou) $/u;
+const CONDICAO_QUALQUER = new RegExp(
+  `(?<![a-z])(?:${CONDICAO_FORTE_SRC}|${CONDICAO_FRACA_SRC})(?![a-z])`,
+  "u",
+);
+
+/** Negação na mesma oração, antes da afirmação ("ainda não foi"; "sem o pagamento"). "Sem problemas" não conta. */
+const NEGACAO_ANTES =
+  /(?<![a-z])(?:nao|nunca|nem)(?![a-z])|(?<![a-z])sem (?:o|a|seu|sua|pagamento|pix|pagar)(?![a-z])/u;
+
+/** Forma do verbo "ser/ficar/estar" colada antes da afirmação ("será confirmado"). */
+const FORMA_COLADA =
+  /(?<![a-z])(?:ser|sera|seria|seriam|for|ficar|ficara|fique|seja|estar|esteja|estiver|estara) $/u;
+
+/** "é confirmado" (ehverbo) seguido do que mostra processo: a confirmação é automática, não um fato dito. */
+const EHVERBO_ANTES = /(?<![a-z])ehverbo $/u;
+const PROCESSO_DEPOIS =
+  /^(?:automaticamente|quando|com|apos|pelo sistema|pelo link|pelo pix|pelo app|na hora|assim que)(?![a-z])/u;
+
+/** Frase sobre devolução: o pagamento recebido ou pago não é a confirmação. */
+const DEVOLUCAO = /(?<![a-z])(?:devolv[a-z]*|volta|voltar)(?![a-z])/u;
+/** Com `devolvida` (a reserva foi devolvida): a frase fala de prazo, fora do prazo ou vencido. */
+const PRAZO_VENCIDO = /(?<![a-z])(?:prazo|venc[a-z]*|expir[a-z]*)(?![a-z])/u;
+
+interface ContextoDaFrase {
+  /** A frase normalizada (sem acento, minúsculas). */
+  readonly texto: string;
+  readonly pergunta: boolean;
+  /** A frase cita o dia ou a hora de outro atendimento confirmado, e não a da reserva. */
+  readonly outroAtendimento: boolean;
+}
+
+interface AfirmacaoDaOracao {
+  readonly tipo: "confirmado" | "recebido" | "pago";
+  readonly inicio: number;
+  readonly fim: number;
+}
+
+function achadosEm(re: RegExp, oracao: string): { inicio: number; fim: number }[] {
+  return [...oracao.matchAll(re)].map((m) => {
+    const inicio = m.index ?? 0;
+    return { inicio, fim: inicio + m[0].length };
+  });
+}
+
+/** As afirmações de pagamento ou de horário confirmado que uma oração faz. */
+function afirmacoesDaOracao(oracao: string, confirmouNesteTurno: boolean): AfirmacaoDaOracao[] {
+  const achadas: AfirmacaoDaOracao[] = [];
+  const pagamento = SUJEITO_DE_PAGAMENTO.test(oracao);
+  if (!ASSUNTO_SEM_CONFIRMACAO.test(oracao)) {
+    // Preço sem horário: só "garantido" e "aprovado" com desconto saem da regra. "Confirmado" de preço acusa.
+    const preco = assuntoDePrecoSemHorario(oracao);
+    for (const a of [...achadosEm(CONFIRMADO_ESTADO, oracao), ...achadosEm(CONFIRMEI, oracao)]) {
+      // Neste turno ela confirmou horário ou serviço: só o pagamento segue barrado.
+      if (confirmouNesteTurno && !pagamento) {
+        continue;
+      }
+      const palavra = oracao.slice(a.inicio, a.fim);
+      const isentaDePreco =
+        (palavra.startsWith("garantid") &&
+          (!FATO_ANTES.test(oracao.slice(0, a.inicio)) ||
+            /(?<![a-z])(?:valor|valores|preco|precos|desconto|descontos)(?![a-z])/u.test(
+              oracao,
+            ))) ||
+        (/descontos?/u.test(oracao) && palavra.startsWith("aprovad"));
+      if (preco && isentaDePreco) {
+        continue;
+      }
+      achadas.push({ tipo: "confirmado", ...a });
+    }
+  }
+  if (pagamento) {
+    for (const a of achadosEm(RECEBIDO_ESTADO, oracao)) {
+      achadas.push({ tipo: "recebido", ...a });
+    }
+  }
+  for (const a of achadosEm(RECEBIDO_VERBO, oracao)) {
+    achadas.push({ tipo: "recebido", ...a });
+  }
+  for (const a of [...achadosEm(PAGO_ESTADO, oracao), ...achadosEm(VOCE_PAGOU, oracao)]) {
+    achadas.push({ tipo: "pago", ...a });
+  }
+  return achadas;
+}
+
+/** Condição antes da afirmação, na mesma oração: a forte vale sozinha; a fraca, com pagamento na oração. */
+function condicaoAntesNaOracao(antes: string, oracao: string): boolean {
+  return (
+    CONDICAO_FORTE.test(antes) || (CONDICAO_FRACA.test(antes) && TERMO_DE_PAGAMENTO.test(oracao))
+  );
+}
+
+/** Condição depois da afirmação, na mesma oração: vale só se o que vem dela fala de pagamento. */
+function condicaoDepoisNaOracao(depois: string): boolean {
+  const m = CONDICAO_QUALQUER.exec(depois);
+  return m !== null && TERMO_DE_PAGAMENTO.test(depois.slice(m.index));
+}
+
+/** A afirmação está coberta por alguma exceção? Olha a oração, a vizinha e a frase. */
+function afirmacaoCoberta(
+  oracoes: readonly string[],
+  i: number,
+  a: AfirmacaoDaOracao,
+  frase: ContextoDaFrase,
+  reserva: ReservaSemPagamento,
+): boolean {
+  const oracao = oracoes[i] ?? "";
+  const antes = oracao.slice(0, a.inicio);
+  const depois = oracao.slice(a.fim);
+  if (frase.pergunta && i === oracoes.length - 1) {
+    return true;
+  }
+  if (
+    (a.tipo === "recebido" || a.tipo === "pago") &&
+    (DEVOLUCAO.test(frase.texto) || (reserva.devolvida === true && PRAZO_VENCIDO.test(frase.texto)))
+  ) {
+    return true;
+  }
+  if (NEGACAO_ANTES.test(antes) || FORMA_COLADA.test(antes)) {
+    return true;
+  }
+  // "é feito/realizado (sempre ou só)" descreve o processo, não um fato: "o pagamento é feito por Pix" não afirma nada (correção 3, achado B).
+  if (
+    /(?<![a-z])ehverbo (?:sempre |so )?$/u.test(antes) &&
+    /^(?:feit|realizad)/u.test(oracao.slice(a.inicio, a.fim))
+  ) {
+    return true;
+  }
+  if (EHVERBO_ANTES.test(antes) && PROCESSO_DEPOIS.test(depois.trimStart())) {
+    return true;
+  }
+  if (condicaoAntesNaOracao(antes, oracao) || condicaoDepoisNaOracao(depois)) {
+    return true;
+  }
+  // A condição pode estar numa oração vizinha (antes: até três, "Assim que o pagamento cair, o corte
+  // de sábado, às 10h, fica confirmado"; depois: a próxima). Para trás a busca para numa oração que já
+  // faz afirmação própria: a condição de lá não cobre esta.
+  for (let j = i - 1; j >= 0 && i - j <= 3; j -= 1) {
+    const vizinha = oracoes[j] ?? "";
+    // "com o/a" na vizinha só condiciona se a afirmação não vem depois de "está/foi/ficou" (achado A).
+    const comO = /^(?:agora sim, )?com [oa] /u.test(vizinha) && FATO_ANTES.test(antes);
+    if (!comO && CONDICAO_QUALQUER.test(vizinha) && TERMO_DE_PAGAMENTO.test(vizinha)) {
+      return true;
+    }
+    if (afirmacoesDaOracao(vizinha, false).length > 0) {
+      break;
+    }
+  }
+  const proxima = oracoes[i + 1];
+  if (
+    proxima !== undefined &&
+    CONDICAO_QUALQUER.test(proxima) &&
+    TERMO_DE_PAGAMENTO.test(proxima)
+  ) {
+    return true;
+  }
+  // Correção 2, achado 3: a condição forte no começo da frase cobre as orações seguintes da mesma frase,
+  // até outra afirmação sem "fica/ficará/será/vai". Esta afirmação precisa ter essa forma.
+  if (
+    i > 0 &&
+    FORMA_FUTURA_ANTES.test(antes) &&
+    abreComCondicaoDePagamento(oracoes) &&
+    !afirmaSemFicaEntre(oracoes, 1, i)
+  ) {
+    return true;
+  }
+  // Outro atendimento confirmado: libera horário, reserva e serviço; nunca pagamento, Pix ou "pago".
+  return a.tipo === "confirmado" && frase.outroAtendimento && !TERMO_DE_PAGAMENTO.test(oracao);
+}
+
+/** A primeira oração da frase abre com condição forte e fala de pagamento. */
+function abreComCondicaoDePagamento(oracoes: readonly string[]): boolean {
+  const primeira = oracoes[0] ?? "";
+  return CONDICAO_FORTE.test(primeira) && TERMO_DE_PAGAMENTO.test(primeira);
+}
+
+/** Alguma oração de `de` (inclusive) a `ate` (exclusive) faz afirmação sem "fica/ficará/será/vai"? */
+function afirmaSemFicaEntre(oracoes: readonly string[], de: number, ate: number): boolean {
+  for (let k = de; k < ate; k += 1) {
+    const oracao = oracoes[k] ?? "";
+    for (const b of afirmacoesDaOracao(oracao, false)) {
+      if (!FORMA_FUTURA_ANTES.test(oracao.slice(0, b.inicio))) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/** A data e a hora do atendimento de `confirmados` que a frase cita, sem citar também a da reserva. */
+function citaOutroAtendimento(texto: string, reserva: ReservaSemPagamento): boolean {
+  const normalizado = normalizarTexto(texto);
+  const citaHora = (hora: string): boolean => {
+    const [hh = "", mm = ""] = hora.split(":");
+    return textoTemHora(normalizado, texto, hh, mm);
+  };
+  const citaDia = (dia: string): boolean => {
+    const [, mes = "", dd = ""] = dia.split("-");
+    return textoMostraODia(texto, normalizado, dd, mes, nomeDoDia(dia));
+  };
+  const horaDeOutro = reserva.confirmados.some((c) => c.hora !== reserva.hora && citaHora(c.hora));
+  const diaDeOutro = reserva.confirmados.some((c) => c.dia !== reserva.dia && citaDia(c.dia));
+  return (horaDeOutro && !citaHora(reserva.hora)) || (diaDeOutro && !citaDia(reserva.dia));
+}
+
+/**
+ * A resposta afirma pagamento ou horário confirmado que o sistema ainda não recebeu? Por oração: cada
+ * afirmação com assunto vale, a menos que uma exceção a cubra (negação, condição, forma de "ser",
+ * processo automático, pergunta, devolução ou atendimento confirmado diferente).
+ */
+export function afirmaPagamento(texto: string, reserva: ReservaSemPagamento): boolean {
+  for (const frase of frasesDa(texto)) {
+    const norm = soComOCondicional(oracoesNormalizadas(frase.texto));
+    const oracoes = norm
+      .split(SEPARADOR_DE_ORACAO)
+      .map((o) => o.trim().replace(/^e /u, ""))
+      .filter((o) => o !== "");
+    const contexto: ContextoDaFrase = {
+      texto: norm,
+      pergunta: frase.pergunta,
+      outroAtendimento: citaOutroAtendimento(frase.texto, reserva),
+    };
+    for (let i = 0; i < oracoes.length; i += 1) {
+      for (const a of afirmacoesDaOracao(oracoes[i] ?? "", reserva.confirmouNesteTurno)) {
+        if (!afirmacaoCoberta(oracoes, i, a, contexto, reserva)) {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1170,6 +1771,21 @@ export function aplicarGuardas(entrada: EntradaGuardas): ResultadoGuardas {
   // R7.
   if (negaSerAssistenteVirtual(texto)) {
     return { ok: false, motivo: "negacao_de_ser_assistente_virtual" };
+  }
+
+  // C2: endereço de internet fora da lista da empresa, ou o modelo fingir que mandou o link.
+  if (
+    entrada.enderecosPermitidos !== undefined &&
+    citaEnderecoForaDaLista(texto, entrada.enderecosPermitidos)
+  ) {
+    return { ok: false, motivo: "endereco_do_modelo" };
+  }
+  // C2: pagamento ou horário afirmado com a reserva do cliente ainda sem pagamento.
+  if (
+    entrada.reservaSemPagamento !== undefined &&
+    afirmaPagamento(texto, entrada.reservaSemPagamento)
+  ) {
+    return { ok: false, motivo: "pagamento_afirmado" };
   }
 
   const ajustes: Ajuste[] = [];

@@ -167,7 +167,13 @@ export interface DestinoProposta {
 }
 
 export type ResultadoProposta =
-  | { readonly ok: true; readonly propostaId: string; readonly resumo: string }
+  | {
+      readonly ok: true;
+      readonly propostaId: string;
+      readonly resumo: string;
+      /** Só quando a proposta paga ao reservar (ausente no resto). */
+      readonly pagaAoReservar?: true;
+    }
   | {
       readonly ok: false;
       readonly motivo:
@@ -342,6 +348,24 @@ export interface SecretariaAgenda {
    * só se criadas nas últimas 24 h; no máximo 5, mais novas primeiro.
    */
   reservasDoCliente(ctx: ContextoConversa): Promise<ReservaDoCliente[]>;
+  /**
+   * As reservas que ligam a guarda de pagamento, da mais nova para a mais antiga: `aguardando`, `abrindo` e
+   * `teste` sempre; `vencida` e `devolvida` só se criadas nas últimas 24 h e sem atendimento confirmado
+   * criado depois delas. Só leitura; nada de endereço nem nome (correção 1, achados 6 e 7).
+   */
+  reservasSemPagamento(ctx: ContextoConversa): Promise<ReservaSemPagamentoDaConversa[]>;
+  /**
+   * Outra reserva deste cliente (que não a `cobrancaId`) que morreu sem pagamento: vencida ou cancelada,
+   * criada nas últimas 24 h. Vale para dizer "pague só por este link" (correção 1, achado 13).
+   */
+  temOutraReservaMorta(ctx: ContextoConversa, cobrancaId: string): Promise<boolean>;
+}
+
+/** Uma reserva que liga a guarda: a situação e o dia e a hora do atual (sem endereço). */
+export interface ReservaSemPagamentoDaConversa {
+  readonly situacao: SituacaoDaReserva;
+  readonly dia: string;
+  readonly hora: string;
 }
 
 export interface OpcoesSecretariaAgenda {
@@ -464,6 +488,45 @@ function paraPagamento(l: ReservaLida): PagamentoDaReserva {
     hora: l.hora,
     devolucao: l.devolucao,
   };
+}
+
+/**
+ * As reservas (cobranças) do cliente da conversa, a mais nova primeiro. O cliente é o do telefone da
+ * conversa, achado pelo índice cego (sem decifrar nada), a mesma junção de `agendamentosDoCliente`.
+ */
+async function reservasDaConversa(tx: Transacao, ctx: ContextoConversa): Promise<ReservaLida[]> {
+  const { rows } = await tx.query<{ id: string }>(
+    `SELECT c.id
+       FROM public.conversas cv
+       JOIN public.clientes c
+         ON c.empresa_id = cv.empresa_id AND c.telefone_indice = cv.telefone_indice
+      WHERE cv.empresa_id = $1 AND cv.id = $2 AND cv.telefone_indice = $3`,
+    [ctx.empresaId, ctx.conversaId, ctx.telefoneIndice],
+  );
+  const clienteId = rows[0]?.id;
+  if (clienteId === undefined) {
+    return [];
+  }
+  return lerReservasNaTransacao(tx, ctx.empresaId, { clienteId });
+}
+
+/** O atendimento confirmado mais novo do cliente da conversa (quando foi criado); `null` se não há. */
+async function ultimoConfirmadoDoCliente(
+  tx: Transacao,
+  ctx: ContextoConversa,
+): Promise<Date | null> {
+  const { rows } = await tx.query<{ ultimo: Date | null }>(
+    `SELECT max(a.criado_em) AS ultimo
+       FROM public.conversas cv
+       JOIN public.clientes c
+         ON c.empresa_id = cv.empresa_id AND c.telefone_indice = cv.telefone_indice
+       JOIN public.agendamentos a
+         ON a.empresa_id = c.empresa_id AND a.cliente_id = c.id
+      WHERE cv.empresa_id = $1 AND cv.id = $2 AND cv.telefone_indice = $3
+        AND a.status = 'confirmado'`,
+    [ctx.empresaId, ctx.conversaId, ctx.telefoneIndice],
+  );
+  return rows[0]?.ultimo ?? null;
 }
 
 /** A reserva do agendamento (original) como a secretária a mostra; `undefined` = sem cobrança. */
@@ -651,6 +714,7 @@ interface LinhaResumo {
   informar_precos: boolean;
   tipo_preco: string | null;
   com_orcamento: boolean;
+  paga_ao_reservar: boolean;
   servico_nome: string | null;
   prof_nome: string | null;
   dow: number | null;
@@ -676,6 +740,7 @@ async function resumoDaProposta(
   const { rows } = await tx.query<LinhaResumo>(
     `SELECT pr.tipo, pr.preco_centavos, COALESCE(sc.informar_precos, true) AS informar_precos,
             sv.tipo_preco, (pr.orcamento_id IS NOT NULL) AS com_orcamento,
+            pr.paga_ao_reservar,
             sv.nome AS servico_nome, pf.nome AS prof_nome,
             extract(dow FROM pr.inicio AT TIME ZONE e.fuso_horario)::int AS dow,
             to_char(pr.inicio AT TIME ZONE e.fuso_horario, 'DD/MM') AS dm,
@@ -727,7 +792,9 @@ async function resumoDaProposta(
       ? ""
       : rotuloQuando({ dow: l.dow, dm: l.dm, hm: l.hm });
   if (l.tipo === "marcar") {
-    return `${l.servico_nome} com ${l.prof_nome}, ${destino}${preco}`;
+    // C2: o resumo diz que o pagamento é ao reservar; o "sim" só vale depois de isso ser mostrado.
+    const pago = l.paga_ao_reservar ? ", pago ao reservar" : "";
+    return `${l.servico_nome} com ${l.prof_nome}, ${destino}${preco}${pago}`;
   }
   if (l.tipo === "remarcar") {
     const mesmoProf = l.alvo_prof_nome === l.prof_nome;
@@ -1203,9 +1270,17 @@ export function criarSecretariaAgenda({
             orcamentoId: aceito === undefined ? null : aceito.id,
             pagaAoReservar: servico.cobrarOnline,
           });
-          return gravada.ok
-            ? { ok: true, propostaId: gravada.propostaId, resumo: gravada.resumo }
-            : { ok: false, motivo: "dado_invalido" };
+          if (!gravada.ok) {
+            return { ok: false, motivo: "dado_invalido" };
+          }
+          return servico.cobrarOnline
+            ? {
+                ok: true,
+                propostaId: gravada.propostaId,
+                resumo: gravada.resumo,
+                pagaAoReservar: true,
+              }
+            : { ok: true, propostaId: gravada.propostaId, resumo: gravada.resumo };
         },
         true,
       );
@@ -1755,22 +1830,9 @@ export function criarSecretariaAgenda({
       return naSecretaria(
         ctx.empresaId,
         async (tx) => {
-          // O cliente é o do telefone da conversa (a mesma junção de `agendamentosDoCliente`).
-          const { rows } = await tx.query<{ id: string }>(
-            `SELECT c.id
-               FROM public.conversas cv
-               JOIN public.clientes c
-                 ON c.empresa_id = cv.empresa_id AND c.telefone_indice = cv.telefone_indice
-              WHERE cv.empresa_id = $1 AND cv.id = $2 AND cv.telefone_indice = $3`,
-            [ctx.empresaId, ctx.conversaId, ctx.telefoneIndice],
-          );
-          const clienteId = rows[0]?.id;
-          if (clienteId === undefined) {
-            return [];
-          }
           const janela = Date.now() - JANELA_RESERVA_CLIENTE_MS;
           const visiveis: ReservaDoCliente[] = [];
-          for (const lida of await lerReservasNaTransacao(tx, ctx.empresaId, { clienteId })) {
+          for (const lida of await reservasDaConversa(tx, ctx)) {
             const situacao = situacaoDaReserva(lida.fatos);
             if (!SITUACOES_DO_CLIENTE.includes(situacao)) {
               continue;
@@ -1792,6 +1854,63 @@ export function criarSecretariaAgenda({
             }
           }
           return visiveis;
+        },
+        false,
+      );
+    },
+
+    async reservasSemPagamento(ctx) {
+      if (!contextoSao(ctx)) {
+        return [];
+      }
+      return naSecretaria(
+        ctx.empresaId,
+        async (tx) => {
+          const janela = Date.now() - JANELA_RESERVA_CLIENTE_MS;
+          const confirmadoEm = await ultimoConfirmadoDoCliente(tx, ctx);
+          const lista: ReservaSemPagamentoDaConversa[] = [];
+          for (const lida of await reservasDaConversa(tx, ctx)) {
+            const situacao = situacaoDaReserva(lida.fatos);
+            if (situacao === "aguardando" || situacao === "abrindo" || situacao === "teste") {
+              lista.push({ situacao, dia: lida.dia, hora: lida.hora });
+              continue;
+            }
+            if (situacao !== "vencida" && situacao !== "devolvida") {
+              continue;
+            }
+            // As duas só nas últimas 24 h e antes de um atendimento confirmado criado depois delas.
+            if (lida.criadoEm.getTime() < janela) {
+              continue;
+            }
+            if (confirmadoEm !== null && confirmadoEm.getTime() > lida.criadoEm.getTime()) {
+              continue;
+            }
+            lista.push({ situacao, dia: lida.dia, hora: lida.hora });
+          }
+          return lista;
+        },
+        false,
+      );
+    },
+
+    async temOutraReservaMorta(ctx, cobrancaId) {
+      if (!contextoSao(ctx)) {
+        return false;
+      }
+      return naSecretaria(
+        ctx.empresaId,
+        async (tx) => {
+          const janela = Date.now() - JANELA_RESERVA_CLIENTE_MS;
+          for (const lida of await reservasDaConversa(tx, ctx)) {
+            if (lida.cobrancaId === cobrancaId || lida.criadoEm.getTime() < janela) {
+              continue;
+            }
+            const situacao = situacaoDaReserva(lida.fatos);
+            if (situacao === "cancelada" || situacao === "vencida") {
+              return true;
+            }
+          }
+          return false;
         },
         false,
       );

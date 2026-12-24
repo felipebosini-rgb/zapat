@@ -123,6 +123,14 @@ export interface PassoRoteiro {
    * pode gerar um segundo agendamento nem custar uma chamada à toa.
    */
   readonly soSeAindaNaoMarcou?: boolean;
+  /**
+   * Passo de reserva (conjunto `pagamento`): o executor o PULA se o cliente já tem um agendamento
+   * `proposto` ou `confirmado` depois do passo anterior. Assim o "sim" repetido nunca cria uma
+   * segunda reserva, nem o roteiro pede um sim que já não cabe.
+   */
+  readonly soSeAindaNaoReservou?: boolean;
+  /** Pula o passo se, depois do anterior, o cliente já não tem nenhum agendamento `proposto`. */
+  readonly soSeAindaTemReserva?: boolean;
 }
 
 /** O que um passo pode pedir ao executor. */
@@ -167,6 +175,19 @@ export interface OcupacaoLida {
   readonly fim: Date;
 }
 
+/**
+ * Uma cobrança da conversa (só nos roteiros de pagamento), como o banco a guardou. `endereco` é o que
+ * a página do link mostra (montado da referência do banco): só a verificação o lê, nunca o relatório.
+ */
+export interface CobrancaLida {
+  readonly estado: string;
+  readonly valorCentavos: number;
+  readonly agendamentoId: string;
+  /** O agendamento é do cliente da conversa. */
+  readonly doCliente: boolean;
+  readonly endereco: string;
+}
+
 export interface PropostaLida {
   readonly tipo: TipoProposta | string;
   readonly estado: string;
@@ -203,6 +224,10 @@ export interface ResultadoDoRoteiro {
   readonly confirmadosDoClientePorPasso: readonly number[];
   readonly propostas: readonly PropostaLida[];
   readonly avisosAoDono: number;
+  /** Só nos roteiros de pagamento: as cobranças da conversa (ausente nos outros roteiros). */
+  readonly cobrancas?: readonly CobrancaLida[];
+  /** Só nos roteiros de pagamento: quantas vezes a conversa pediu a conferência de uma cobrança. */
+  readonly conferenciasAdiantadas?: number;
   /** Só nos roteiros do mundo dos orçamentos. */
   readonly orcamentos?: readonly OrcamentoLido[];
   /** Quantas fotos o cliente mandou na conversa (mundo dos orçamentos). */
@@ -230,6 +255,11 @@ export interface Roteiro {
   readonly mundo?: "padrao" | "orcamentos";
   /** Prepara a agenda antes da conversa (agendamentos que o cliente já tem). */
   readonly semear?: (ctx: ContextoRoteiro, apoio: ApoioDeSemeadura) => Promise<void>;
+  /**
+   * Conjunto `pagamento`: o executor marca o Corte como cobrado online e liga uma conta falsa de
+   * teste, para o link sair de verdade. Sem ele, a conversa segue como antes (sem cobrança).
+   */
+  readonly pagamento?: true;
   readonly passos: (ctx: ContextoRoteiro) => readonly PassoRoteiro[];
   /** Lista os motivos da falha (vazia = aprovado). Nunca devolve texto do cliente. */
   readonly verificar: (r: ResultadoDoRoteiro) => readonly string[];

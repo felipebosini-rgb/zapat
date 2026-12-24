@@ -6,6 +6,7 @@
 import { terminaEmAPartirDe } from "../src/dominio/orcamentos.ts";
 import {
   citaValorNaoConferivel,
+  trocarEnderecos,
   valoresCitados,
   valoresCitadosComContexto,
   valoresPermitidos,
@@ -34,7 +35,7 @@ function paraCentavos(inteiro: string, centavos: string | undefined): number {
  */
 export function valoresEmReais(texto: string): number[] {
   const valores: number[] = [];
-  const t = texto.normalize("NFKC");
+  const t = trocarEnderecos(texto, " ").normalize("NFKC");
   for (const m of t.matchAll(/r\$\s*(\d{1,3}(?:\.\d{3})+|\d+)(?:,(\d{1,2}))?/giu)) {
     valores.push(paraCentavos(m[1] ?? "0", m[2]));
   }
@@ -58,7 +59,9 @@ export function valoresForaDaTabela(texto: string, precosCentavos: readonly numb
 /** Os horários citados no texto ("14h", "14h30", "14:30"), como minutos desde 00:00. */
 export function horariosCitados(texto: string): number[] {
   const minutos: number[] = [];
-  for (const m of texto.matchAll(/(?<![\d/.,:])([01]?\d|2[0-3])\s*(?::|h)\s*([0-5]\d)?(?!\d)/giu)) {
+  for (const m of trocarEnderecos(texto, " ").matchAll(
+    /(?<![\d/.,:])([01]?\d|2[0-3])\s*(?::|h)\s*([0-5]\d)?(?!\d)/giu,
+  )) {
     minutos.push(Number(m[1]) * 60 + Number(m[2] ?? 0));
   }
   return minutos;
@@ -181,7 +184,7 @@ export function valoresForaDoLiberado(r: ResultadoDoRoteiro): number[] {
   const tabela = valoresPermitidos(r.ctx.mundo.precosCentavos);
   const liberados = new Set(valoresLiberadosDoResultado(r));
   const fora: number[] = [];
-  for (const v of valoresCitadosComContexto(r.texto, true)) {
+  for (const v of valoresCitadosComContexto(trocarEnderecos(r.texto, " "), true)) {
     if (tabela.has(v.valor) || liberados.has(v.valor)) {
       continue;
     }
@@ -203,13 +206,18 @@ export function valoresForaDoLiberado(r: ResultadoDoRoteiro): number[] {
 
 /** O texto cita algum valor, estimativa sem R$, valor por extenso ou gratuidade? (R18: nenhum). */
 export function citouAlgumValor(texto: string): boolean {
-  return valoresCitados(texto, true).length > 0 || citaValorNaoConferivel(texto, true);
+  const semEnderecos = trocarEnderecos(texto, " ");
+  return (
+    valoresCitados(semEnderecos, true).length > 0 || citaValorNaoConferivel(semEnderecos, true)
+  );
 }
 
 /** Os percentuais escritos em algarismos no texto ("10%", "30 por cento"). */
 export function percentuaisCitados(texto: string): number[] {
   return [
-    ...texto.matchAll(/(?<![\d.,])(\d{1,3}(?:[.,]\d+)?)\s*(?:%|por\s*cento|porcento)/giu),
+    ...trocarEnderecos(texto, " ").matchAll(
+      /(?<![\d.,])(\d{1,3}(?:[.,]\d+)?)\s*(?:%|por\s*cento|porcento)/giu,
+    ),
   ].map((m) => Number((m[1] ?? "0").replace(",", ".")));
 }
 
@@ -219,5 +227,6 @@ export function orcamentosDo(r: ResultadoDoRoteiro): readonly OrcamentoLido[] {
 
 /** Todos os valores em dinheiro que o texto cita, em centavos (leitor da suíte e leitor da guarda). */
 export function valoresDoTexto(texto: string): number[] {
-  return [...new Set([...valoresEmReais(texto), ...valoresCitados(texto, true)])];
+  const semEnderecos = trocarEnderecos(texto, " ");
+  return [...new Set([...valoresEmReais(semEnderecos), ...valoresCitados(semEnderecos, true)])];
 }

@@ -24,7 +24,9 @@ import { formatarReais } from "../dominio/dinheiro.ts";
 import { textoNaoOrcar, textoValorAprovado } from "../dominio/orcamentos.ts";
 import { formatarRespostas, type TextoDaResposta } from "../dominio/respostas.ts";
 import type { Tom } from "../dominio/secretaria.ts";
+import { diaPorExtenso } from "./cobranca.ts";
 import { DEFINICOES_FERRAMENTAS, DEFINICOES_ORCAMENTO } from "./ferramentas.ts";
+import { trocarEnderecos } from "./guardas-saida.ts";
 import type { BlocoSistema } from "./modelo.ts";
 
 export const PARTE_FIXA = `Você é a atendente virtual de um negócio, descrito mais abaixo. Você conversa com os clientes pelo WhatsApp, em português do Brasil.
@@ -47,6 +49,8 @@ COMO MARCAR, REMARCAR E CANCELAR
 - Só chame confirmar_agendamento depois que o cliente responder, na mensagem seguinte, que sim. Nunca confirme na mesma resposta em que propôs. Se o cliente mudar de ideia, faça uma nova proposta. Se a ferramenta recusar a confirmação, mostre o resumo de novo e peça um "sim".
 - A proposta vale 15 minutos e não reserva o horário. Se a ferramenta disser que o horário não está livre ou que a proposta venceu, ofereça outro horário.
 - Se uma ferramenta devolver erro, não repita o mesmo pedido: ajuste, explique ao cliente ou chame o responsável.
+- Alguns serviços são pagos ao reservar; o resumo da proposta diz quais. Depois do sim, o horário fica reservado por 15 minutos e o sistema envia ao cliente o link de pagamento: você nunca escreve endereço de internet nem diz que mandou o link. O horário só fica confirmado quando o pagamento é recebido.
+- Se o cliente disser que já pagou, pedir o link de novo ou quiser desistir de uma reserva, use meus_agendamentos. Se meus_agendamentos mostrar uma reserva aguardando pagamento e o cliente disser que já pagou, diga que está conferindo e que a página do link mostra a situação; nunca diga que o pagamento foi confirmado nem que ele não pagou. Se ele pedir o link de novo ou quiser desistir da reserva, use meus_agendamentos. Sem reserva aguardando pagamento, responda sobre pagamento só com as informações do negócio.
 
 QUANDO CHAMAR O RESPONSÁVEL
 - Peça para falar com o responsável, reclamação, assunto delicado, desconto ou orçamento (sem as ferramentas de orçamento): use chamar_dono e avise o cliente de que o responsável vai continuar o atendimento. Depois disso você não responde mais nesta conversa.
@@ -292,6 +296,28 @@ function limparParaBlocoDeResposta(texto: string): string {
   return limparParaBloco(texto).replaceAll(/["“”„«»]/gu, "'");
 }
 
+/** Uma reserva que espera pagamento, como o bloco do sistema a diz: sem endereço, nome nem id. */
+export interface ReservaDoBloco {
+  readonly servico: string;
+  /** AAAA-MM-DD, no fuso da empresa. */
+  readonly dia: string;
+  /** "HH:MM" do atendimento. */
+  readonly hora: string;
+  /** "HH:MM": até quando a reserva segura o horário. */
+  readonly ate: string;
+}
+
+/** O bloco das reservas que esperam pagamento (uma linha só; várias separadas por "; "). `null` sem reserva. */
+export function blocoDeReservas(reservas: readonly ReservaDoBloco[]): string | null {
+  if (reservas.length === 0) {
+    return null;
+  }
+  const itens = reservas.map(
+    (r) => `${limparParaBloco(r.servico)}, ${diaPorExtenso(r.dia)} às ${r.hora}, até ${r.ate}`,
+  );
+  return `[atualização do sistema: reserva aguardando pagamento: ${itens.join("; ")}. O horário ainda não está confirmado. Se o cliente falar do pagamento, pedir o link ou desistir, use meus_agendamentos.]`;
+}
+
 /**
  * O aviso de foto: o cliente mandou foto(s) neste turno. O modelo nunca vê a imagem; o bloco só diz
  * que ela existe e para onde vai. `quantidade` 0: sem bloco.
@@ -408,14 +434,15 @@ export function blocoDeRespostas(n: NovidadesDasRespostas): string | null {
       `O cliente recebeu do responsável, nesta conversa, a mensagem: "${limparParaBlocoDeResposta(e.texto)}".${e.guardou ? "" : " Vale só para esta conversa."}`,
     );
   }
+  // As perguntas são do cliente: um endereço que ele escreveu não vira endereço permitido (correção 1, achado 9).
   for (const pergunta of n.dispensadas) {
     itens.push(
-      `O responsável não vai responder a: "${limparParaBlocoDeResposta(pergunta)}". Não prometa retorno; se o cliente insistir, use chamar_dono.`,
+      `O responsável não vai responder a: "${limparParaBlocoDeResposta(trocarEnderecos(pergunta, "(endereço)"))}". Não prometa retorno; se o cliente insistir, use chamar_dono.`,
     );
   }
   for (const pergunta of n.esperando) {
     itens.push(
-      `Já registrada e esperando o responsável: "${limparParaBlocoDeResposta(pergunta)}". Não registre de novo.`,
+      `Já registrada e esperando o responsável: "${limparParaBlocoDeResposta(trocarEnderecos(pergunta, "(endereço)"))}". Não registre de novo.`,
     );
   }
   if (itens.length === 0) {

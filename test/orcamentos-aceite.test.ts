@@ -115,6 +115,30 @@ describe("OB-A1. o valor precisa ter sido mostrado ao cliente", () => {
     );
     expect((await orcamentoDoBanco(a, w.m.empresa, id)).estado).toBe("enviado");
   });
+
+  it("o valor só apareceu no texto do link de uma reserva: o 'aceito' não vale", async () => {
+    let id = "";
+    const w = await montarLacoOrc(a, s, o, (m) => [
+      ferramenta("pedir_orcamento", pedidoDeMechas(m.mechas)),
+      texto("Anotei! O responsável vai passar o valor por aqui."),
+      texto(
+        "Reservei para você até 18:00: Corte, terça 29/12 às 15:00. O horário só fica confirmado depois do pagamento de R$ 350,00: (link)",
+      ),
+      async () => ferramenta("responder_orcamento", { orcamento_id: id, resposta: "aceito" }),
+      texto(SEM_VALOR),
+    ]);
+    await w.enviar("quero mechas");
+    id = (await orcamentosDoBanco(a, w.m.empresa))[0]?.id ?? "";
+    await aprovarComoDono(a, w.m.empresa, id, w.conta, { valor: 35_000 });
+    await w.enviar("e o corte?");
+    const conversa = await w.conversa();
+    expect((await mensagensDe(a, w.m.empresa, conversa.id)).at(-1)?.texto).toContain("R$ 350,00");
+    await w.enviar("aceito");
+    expect(resultadosDoPedido(w.modelo.pedidos[4] as never)[0]?.conteudo.erro).toBe(
+      "sem_confirmacao_do_cliente",
+    );
+    expect((await orcamentoDoBanco(a, w.m.empresa, id)).estado).toBe("enviado");
+  });
 });
 
 describe("OB-A2. um 'sim' aceita no máximo um orçamento por turno", () => {

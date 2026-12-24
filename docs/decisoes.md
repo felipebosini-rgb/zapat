@@ -612,6 +612,46 @@ Correções da revisão 1 do código (Opus, 24/12/2026: achados 1 e 8, e os desv
 - O falso (`criarMercadoPagoFalso`) só é criado com `MERCADO_PAGO_MODO=falso`. Em produção não há controle de simulação nem botão, e a rota `POST .../simular` não existe. Antes, o falso ficava sempre criado, como objeto a mais.
 - A fronteira das rotas e da leitura da página de pagamento (sem `pg`, sem `db/agenda` e sem `db/configuracao`) está na configuração do Biome: `biome.json`, seção `overrides`. O teste de fronteira confere a regra.
 
+### PR C2 (24/12/2026)
+
+A C2 é a conversa: a secretária reserva um serviço pago, manda o link e não afirma pagamento que não viu. Sem Mercado Pago, não há `cobranca` e a conversa segue como antes.
+
+| Tema | Decisão | Motivo e custo |
+| --- | --- | --- |
+| Texto do link | Com a reserva em `abrindo`, `aguardando` ou `teste`, o sistema manda o texto pronto, sem chamar o modelo de novo. Em `teste`, diz que nenhuma cobrança foi aberta | O modelo não escreve endereço nem situação de pagamento. Custo: a resposta sai no texto fixo, não no tom da conversa |
+| Marca no histórico | O histórico do modelo guarda "(link enviado pelo sistema)" no lugar do endereço; a transcrição guarda o texto real. Endereço, referência e id da cobrança não vão a pedidos, histórico nem log | O modelo não pode fingir que mandou um link. Custo: o modelo vê a marca, não o link |
+| `meus_agendamentos` | Traz `reservas` (situação, serviço, dia, hora, hora-limite e `id`). Para `aguardando` e `vencida`, pede a conferência adiantada ao Mercado Pago. O sistema põe uma linha "Para pagar ..." por reserva aguardando | O cliente vê o link sem pedir. Custo: uma chamada extra ao Mercado Pago |
+| Link que não saiu | Reserva cujo link não chegou (queda, falha de gravação) sai na mensagem seguinte. Na entrega, as linhas são relidas: reserva cancelada ou paga não leva link | O cliente não fica com reserva sem o texto. Custo: uma leitura extra só quando há reserva pendente |
+| "Pague só por este link." | Sai quando outra reserva do cliente morreu sem pagamento: vencida ou cancelada, criada nas últimas 24 h. Não sai se ainda há outra reserva esperando pagamento | O cliente poderia pagar pelo link antigo. Com outra reserva viva, a frase seria falsa: cada uma tem o seu link |
+| Guarda de pagamento | Confere cada oração. Liga com qualquer reserva não paga (`abrindo`, `aguardando`, `teste`) e com `vencida` ou `devolvida` criada nas últimas 24 h, sem atendimento confirmado depois. Na segunda barrada, o texto pronto diz que o sistema está conferindo | Uma reserva paga não solta a guarda da outra. Custo: frase boa de uma oração pode ser barrada (plano, §10) |
+| Guarda de endereço | Sempre ligada, com ou sem Mercado Pago. Permitido: endereço do contexto da empresa e das mensagens do sistema. Pergunta ao dono sai com o endereço trocado por "(endereço)" | Endereço que o cliente escreve na pergunta não vira permitido. Custo: endereço novo do negócio só passa depois de entrar no contexto |
+| Segunda barrada | Pagamento afirmado: "Estou conferindo o pagamento. A página do link mostra a situação." Endereço inventado: "Não tenho esse endereço por aqui...". Com o dono chamado no turno, sai a mensagem fixa. Outros motivos chamam o dono | O texto é o do motivo da segunda barrada. Custo: resposta pronta, menos natural |
+| R5 e textos do sistema | A conferência da proposta usa o texto sem as linhas e os textos prontos do sistema (`semTextosDoSistema`). Uma linha "Para pagar ..." não prova que a proposta foi mostrada | Sem isso, o "sim" a uma linha de link confirmava um cancelamento que o cliente não viu. Custo: o texto do sistema fica fora da conferência |
+| Novidade não dita | Se a última mensagem do histórico é o link, o "desde" das novidades de orçamento e de resposta do dono recua um grupo de mensagens do cliente | O turno do link não chegou ao cliente, então o aviso não pode sumir. Custo: a novidade pode vir de novo |
+| Link colado pelo cliente | O histórico troca o link colado por "(link de pagamento)"; a referência não vai ao modelo | A referência é o acesso à página. Vale com ou sem `https://` |
+| Falha ao abrir o pagamento | A ferramenta recusa com `pagamento_indisponivel`: nada foi cobrado, o horário não fica reservado, e a conversa vai ao dono | Descartado: deixar a reserva presa. Limite: falha no começo do turno não vira aviso (ver Limites) |
+| Reserva pela página | Reserva feita na página pública com o mesmo telefone também aparece na conversa daquele telefone. Outro telefone não recebe nem vê | Custo: quem reserva com o telefone de outra pessoa faz essa pessoa receber o link |
+| Suíte com verificador próprio | A suíte real confere a afirmação de pagamento com lista própria (`suite/roteiros-pagamento/comum.ts`), não com a função da guarda | Um verificador igual à guarda aprova o que a guarda deixa passar. Custo: as duas listas precisam andar juntas |
+
+Rulings do diretor, a informar ao Felipe:
+
+- Ruling (a): vencida e devolvida ligam a guarda só nas últimas 24 h, porque uma reserva antiga a deixava ligada para sempre (revisão 1, achado 6). Custo se eu estiver errado: depois de 24 h, uma frase de pagamento sobre reserva vencida passa sem barreira.
+- Ruling (b): o plano pedia só "a reserva mais recente". A guarda passou a olhar todas as pendentes, porque com duas reservas a paga soltava a outra (revisão 1, achado 7). Custo se eu estiver errado: a guarda barra mais frases quando há duas reservas.
+- Ruling (c): o texto da segunda barrada é escolhido pelo motivo. Custo se eu estiver errado: o cliente lê textos prontos em dois casos.
+- Ruling (d): `pag-06` pode falhar às vezes, porque o modelo nem sempre registra o aceite do orçamento. É comportamento anterior à C2; a conversa vai ao dono e nada é cobrado errado. Custo: uma falha de roteiro na suíte.
+
+Limites conhecidos:
+
+- Chave Pix ou e-mail escritos pelo modelo não são barrados (pergunta aberta ao Felipe).
+- Resposta curta sem assunto ("Recebido, obrigada!") passa.
+- Se o texto do histórico falha depois da entrega, o link pode sair duas vezes.
+- Falha de abertura no começo do turno não vira aviso ao cliente.
+
+Medição (suíte real, 24/12/2026, antes da correção 3, que só mexeu em guardas e textos raros):
+
+- `todos`: 168 de 168 (42 roteiros, 4 repetições), custo médio R$ 0,0226 por conversa. `pagamento`: 63 de 64 (8 repetições), R$ 0,0123; a falha era alarme do verificador, não da secretária. Na versão final, `pagamento` de novo: 63 de 64, com uma falha em `pag-06` (Ruling d).
+- Os 34 roteiros antigos, nas mesmas 136 conversas em cada versão: R$ 0,0158 na `main` e R$ 0,0251 na branch. A mediana é parecida (R$ 0,0035 e R$ 0,0031): a média sobe pelas poucas conversas que passam para o Sonnet (R$ 0,05 ou mais: 10 de 136 na `main` e 13 de 136 aqui, máximo R$ 0,5534). Sem elas, o custo médio é o mesmo: R$ 0,0051 nas duas. Com 4 repetições, 10 contra 13 é diferença que o acaso explica.
+
 ## 27. Decisões da fatia 2.1c-2 (entrevista guiada e ligar a secretária, 22/12/2026)
 
 O plano com as 7 recomendações foi aprovado pelo Felipe por cartão em 22/12/2026 ("Aprovar tudo e começar a A já"). Abaixo, o que vale para a PR A (ligar e desligar).

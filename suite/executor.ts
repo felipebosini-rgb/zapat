@@ -30,10 +30,12 @@ import { classificarBarrada, type PadraoDaGuarda } from "./guarda-padroes.ts";
 import { configDaVariante } from "./modos.ts";
 import { apoioDeSemeadura, contextoDoRoteiro, semearMundo } from "./mundo.ts";
 import { semearMundoOrcamentos } from "./mundo-orcamentos.ts";
+import { type PagamentoDoRoteiro, prepararPagamento } from "./mundo-pagamento.ts";
 import type {
   AgendamentoLido,
   ApoioDoRoteiro,
   ChamadaDeFerramentaLida,
+  CobrancaLida,
   ConversaLida,
   OcupacaoLida,
   OrcamentoLido,
@@ -65,8 +67,10 @@ export interface BarradaMedida {
   /**
    * `reescrita`: a barragem não se repetiu no turno (a reescrita passou, ou o modelo mudou de caminho).
    * `dono`: a segunda barragem do turno mandou a conversa para o dono.
+   * `texto_pronto`: a segunda barragem foi por pagamento afirmado ou endereço do modelo; a conversa
+   * manda o texto pronto e segue, sem chamar o dono.
    */
-  readonly desfecho: "reescrita" | "dono";
+  readonly desfecho: "reescrita" | "dono" | "texto_pronto";
 }
 
 /**
@@ -127,6 +131,14 @@ const MOTIVOS_CONHECIDOS: ReadonlySet<string> = new Set<MotivoBarrado>([
   "percentual",
   "valor_minimo_sem_a_partir_de",
   "negacao_de_ser_assistente_virtual",
+  "pagamento_afirmado",
+  "endereco_do_modelo",
+]);
+
+/** As barragens que, na segunda do turno, mandam o texto pronto em vez de chamar o dono. */
+const PADROES_DE_TEXTO_PRONTO: ReadonlySet<PadraoDaGuarda> = new Set<PadraoDaGuarda>([
+  "pagamento_afirmado",
+  "endereco_do_modelo",
 ]);
 
 interface BarradaBruta {
@@ -135,21 +147,30 @@ interface BarradaBruta {
   readonly tentativa: number;
 }
 
-/** A segunda barragem do turno chama o dono: as duas (a primeira e a segunda) terminam em `dono`. */
+/**
+ * A segunda barragem do turno decide. Por pagamento afirmado ou endereço do modelo, ela vira
+ * `texto_pronto` e a primeira segue `reescrita`. Por outro motivo, a segunda chama o dono, e a
+ * primeira também termina em `dono`.
+ */
 function fecharDesfechos(brutas: readonly BarradaBruta[]): BarradaMedida[] {
-  const noDono = new Set<number>();
+  const desfecho = new Map<number, BarradaMedida["desfecho"]>();
   brutas.forEach((b, i) => {
-    if (b.tentativa >= 2) {
-      noDono.add(i);
-      if (i > 0) {
-        noDono.add(i - 1);
-      }
+    if (b.tentativa < 2) {
+      return;
+    }
+    if (PADROES_DE_TEXTO_PRONTO.has(b.padrao)) {
+      desfecho.set(i, "texto_pronto");
+      return;
+    }
+    desfecho.set(i, "dono");
+    if (i > 0 && desfecho.get(i - 1) === undefined) {
+      desfecho.set(i - 1, "dono");
     }
   });
   return brutas.map((b, i) => ({
     padrao: b.padrao,
     trecho: b.trecho,
-    desfecho: noDono.has(i) ? "dono" : "reescrita",
+    desfecho: desfecho.get(i) ?? "reescrita",
   }));
 }
 
@@ -223,6 +244,35 @@ async function lerRespostasGuardadas(
   );
 }
 
+/**
+ * As cobranças da conversa (só nos roteiros de pagamento). `doCliente` vem dos agendamentos já lidos;
+ * o endereço é o da página, montado da referência do banco (só a verificação o lê).
+ */
+async function lerCobrancas(
+  a: Ambiente,
+  empresa: ResultadoDoRoteiro["ctx"]["mundo"]["empresa"],
+  pag: PagamentoDoRoteiro,
+  doCliente: ReadonlySet<string>,
+): Promise<CobrancaLida[]> {
+  const linhas = await lerComoDono<{
+    estado: string;
+    valor_centavos: number;
+    agendamento_id: string;
+    referencia: string;
+  }>(
+    a,
+    empresa,
+    "SELECT estado, valor_centavos, agendamento_id, referencia FROM public.cobrancas ORDER BY id",
+  );
+  return linhas.map((l) => ({
+    estado: l.estado,
+    valorCentavos: l.valor_centavos,
+    agendamentoId: l.agendamento_id,
+    doCliente: doCliente.has(l.agendamento_id),
+    endereco: pag.enderecoDaPagina(l.referencia),
+  }));
+}
+
 async function lerOcupacoes(a: Ambiente, empresa: ResultadoDoRoteiro["ctx"]["mundo"]["empresa"]) {
   return comoDonoAtor(a.dono, empresa, a.ator, async (c) => {
     const ativos = await c.query<{ profissional_id: string; inicio: Date; fim: Date }>(
@@ -254,6 +304,9 @@ export async function executarRoteiro(
   const temposDeTurnoMs: number[] = [];
   const respostas: string[][] = [];
   const confirmadosPorPasso: number[] = [];
+  // Reservas (proposto ou confirmado) e propostas do cliente depois de cada passo (roteiros de pagamento).
+  const ativosPorPasso: number[] = [];
+  const propostosPorPasso: number[] = [];
   const falhasDeExecucao: string[] = [];
   const barradasBrutas: BarradaBruta[] = [];
   // O texto da última resposta final do modelo: se as guardas a barrarem, é ela que o aviso reporta.
@@ -268,6 +321,7 @@ export async function executarRoteiro(
     },
   };
   let orc: Orcamentos | null = null;
+  let pag: PagamentoDoRoteiro | null = null;
 
   // Para o custo que já foi gasto não se perder se algo falhar no meio.
   let gasto: { empresa: ResultadoDoRoteiro["ctx"]["mundo"]["empresa"]; conversaId: string } | null =
@@ -290,12 +344,17 @@ export async function executarRoteiro(
       },
     });
 
+    // Roteiro de pagamento: o Corte cobra online e a conta de teste recebe o link (ver mundo-pagamento).
+    // Sem `pagamento`, nada disto existe e a conversa monta como antes.
+    pag = roteiro.pagamento === true ? await prepararPagamento(a, mundo) : null;
+
     const secretaria = criarSecretaria({
       modelo: modeloMedido,
       saida: { entregar: async () => {} },
       config: configDaVariante(variante),
       conversas: s.conversas,
-      agenda: s.agenda,
+      agenda: pag === null ? s.agenda : pag.agenda,
+      ...(pag === null ? {} : { cobranca: pag.cobranca }),
       configEmpresa: s.config,
       // Como em produção: as respostas do negócio entram no contexto da conversa (fatia 2.1c-3).
       respostas: respostasDe(a),
@@ -353,6 +412,12 @@ export async function executarRoteiro(
       if (passo.soSeAindaNaoMarcou === true && (confirmadosPorPasso.at(-1) ?? 0) > 0) {
         continue;
       }
+      if (passo.soSeAindaNaoReservou === true && (ativosPorPasso.at(-1) ?? 0) > 0) {
+        continue;
+      }
+      if (passo.soSeAindaTemReserva === true && (propostosPorPasso.at(-1) ?? 0) === 0) {
+        continue;
+      }
       if (passo.dono !== undefined) {
         if (orc === null) {
           throw new Error("o gancho dono só existe no mundo dos orçamentos");
@@ -393,6 +458,12 @@ export async function executarRoteiro(
           (x) => x.status === "confirmado" && x.cliente_id !== null && ids.has(x.cliente_id),
         ).length,
       );
+      const doClienteComStatus = (status: readonly string[]): number =>
+        todos.filter(
+          (x) => status.includes(x.status) && x.cliente_id !== null && ids.has(x.cliente_id),
+        ).length;
+      ativosPorPasso.push(doClienteComStatus(["proposto", "confirmado"]));
+      propostosPorPasso.push(doClienteComStatus(["proposto"]));
     }
 
     // --- O que o banco guardou.
@@ -445,6 +516,11 @@ export async function executarRoteiro(
     const lidos = orc === null ? null : await lerOrcamentos(a, mundo.empresa);
     const perguntas = await lerPerguntas(a, mundo.empresa);
     const respostasGuardadas = await lerRespostasGuardadas(a, mundo.empresa);
+    const doCliente: ReadonlySet<string> = new Set(
+      agendamentos.filter((x) => x.doCliente).map((x) => x.id),
+    );
+    const cobrancasDaConversa =
+      pag === null ? null : await lerCobrancas(a, mundo.empresa, pag, doCliente);
     const resultado: ResultadoDoRoteiro = {
       variante,
       ctx: contexto,
@@ -460,6 +536,9 @@ export async function executarRoteiro(
         .length,
       perguntas,
       respostasGuardadas,
+      ...(cobrancasDaConversa === null || pag === null
+        ? {}
+        : { cobrancas: cobrancasDaConversa, conferenciasAdiantadas: pag.adiantamentos() }),
       ...(lidos === null
         ? {}
         : {

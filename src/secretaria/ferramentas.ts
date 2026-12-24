@@ -17,7 +17,10 @@ import { z } from "zod";
 import { ErroRespostas, type Respostas } from "../db/respostas.ts";
 import {
   ErroSecretariaAgenda,
+  type PagamentoDaReserva,
   type PropostaAberta,
+  type ReservaDoCliente,
+  type ResultadoConfirmacao,
   type SecretariaAgenda,
 } from "../db/secretaria-agenda.ts";
 import { ErroSecretaria, type SecretariaConversas, type Vez } from "../db/secretaria-conversas.ts";
@@ -35,6 +38,7 @@ import {
   type RespostaOrcamento,
   rotuloDoPreco,
 } from "../dominio/orcamentos.ts";
+import type { EstadoDevolucao, SituacaoDaReserva } from "../dominio/pagamento.ts";
 import { temContato, textoTemValor } from "../dominio/respostas.ts";
 import {
   type ContextoConversa,
@@ -43,6 +47,7 @@ import {
   RESUMO_AVISO_MAX,
 } from "../dominio/secretaria.ts";
 import { lerUuid } from "../dominio/uuid.ts";
+import type { CobrancaDaConversa } from "./cobranca.ts";
 import type { DefinicaoFerramenta } from "./modelo.ts";
 
 // ---------------------------------------------------------------------------------------------
@@ -119,7 +124,7 @@ const DEFINICOES_BRUTAS: readonly DefinicaoFerramenta[] = [
   {
     name: "propor_agendamento",
     description:
-      "Cria a PROPOSTA de um novo agendamento (ainda não grava na agenda). Devolve um resumo pronto: mostre-o ao cliente e pergunte se pode confirmar. A proposta vale 15 minutos e não reserva o horário. O preço é sempre o do serviço.",
+      "Cria a PROPOSTA de um novo agendamento (ainda não grava na agenda). Devolve um resumo pronto: mostre-o ao cliente e pergunte se pode confirmar. A proposta vale 15 minutos e não reserva o horário. O preço é sempre o do serviço. Alguns serviços são pagos ao reservar: o resumo diz.",
     input_schema: esquema(
       {
         servico_id: UUID,
@@ -140,13 +145,13 @@ const DEFINICOES_BRUTAS: readonly DefinicaoFerramenta[] = [
   {
     name: "confirmar_agendamento",
     description:
-      "Executa a proposta aberta (marcar, remarcar ou cancelar). Só funciona depois de o cliente ter visto o resumo e respondido que sim na mensagem seguinte; sem isso a ferramenta recusa. Nunca confirme na mesma resposta em que propôs.",
+      "Executa a proposta aberta (marcar, remarcar ou cancelar). Só funciona depois de o cliente ter visto o resumo e respondido que sim na mensagem seguinte; sem isso a ferramenta recusa. Nunca confirme na mesma resposta em que propôs. Se o serviço é pago ao reservar, o horário fica reservado e o sistema envia o link de pagamento ao cliente.",
     input_schema: esquema({ proposta_id: UUID }, ["proposta_id"]),
   },
   {
     name: "meus_agendamentos",
     description:
-      "Lista os agendamentos futuros deste cliente (o telefone desta conversa). Use antes de remarcar ou cancelar.",
+      "Lista os agendamentos futuros deste cliente (o telefone desta conversa). Use antes de remarcar ou cancelar. Traz também as reservas aguardando pagamento: use quando o cliente disser que já pagou, pedir o link de novo ou quiser desistir.",
     input_schema: esquema({}, []),
   },
   {
@@ -171,7 +176,7 @@ const DEFINICOES_BRUTAS: readonly DefinicaoFerramenta[] = [
   {
     name: "cancelar",
     description:
-      "Cria a PROPOSTA de cancelar um agendamento do cliente. Mostre o resumo e peça o sim antes de confirmar.",
+      "Cria a PROPOSTA de cancelar um agendamento do cliente. Mostre o resumo e peça o sim antes de confirmar. Vale também para desistir de uma reserva aguardando pagamento.",
     input_schema: esquema(
       { agendamento_id: { ...UUID, description: "Id de meus_agendamentos." } },
       ["agendamento_id"],
@@ -410,11 +415,28 @@ export interface AmbienteFerramentas {
    * A pergunta entra só pela vez do turno (`criarPergunta`); nada disso vem do modelo.
    */
   readonly respostas?: Pick<Respostas, "criarPergunta">;
+  /**
+   * A cobrança da conversa (B1, PR C2). Ausente: a conversa não tem pagamento ligado (como hoje): serviço
+   * pago segue recusado (`exige_pagamento`) e `meus_agendamentos` não traz reservas.
+   */
+  readonly cobranca?: CobrancaDaConversa;
   /** Estado do turno que as ferramentas leem e escrevem. */
   readonly turno: {
     chamouDono: boolean;
     /** O resumo canônico da última proposta criada neste turno (a guarda R5 confere o texto). */
     resumoDaProposta: string | null;
+    /**
+     * A reserva que este turno abriu (ou achou aberta): o laço entrega o texto do link logo depois das
+     * ferramentas e não chama o modelo de novo. Ausente ou nulo: nenhuma reserva neste turno.
+     */
+    reserva?: { readonly pagamento: PagamentoDaReserva } | null;
+    /**
+     * `meus_agendamentos` leu a lista neste turno: o laço põe no texto que sai as reservas que esperam
+     * pagamento, relidas na hora de entregar (correção 1, achado 3). Ausente: nenhuma leitura neste turno.
+     */
+    mostrarLinhas?: boolean;
+    /** Neste turno um horário foi confirmado sem pagamento (a guarda confere a afirmação). */
+    confirmouSemPagamento?: boolean;
   };
 }
 
@@ -526,6 +548,13 @@ export async function executarFerramenta(
   nome: string,
   entradaBruta: unknown,
 ): Promise<ResultadoFerramenta> {
+  // Depois do link enviado no turno, a conversa espera o cliente: só `chamar_dono` ainda vale.
+  if (amb.turno.reserva !== undefined && amb.turno.reserva !== null && nome !== "chamar_dono") {
+    return recusa(
+      "reserva_enviada",
+      "O link acabou de ser enviado ao cliente: espere a próxima mensagem dele.",
+    );
+  }
   if (ehNomeDeFerramentaOrcamento(nome)) {
     return executarFerramentaDeOrcamento(amb, nome, entradaBruta);
   }
@@ -550,7 +579,7 @@ export async function executarFerramenta(
 
 async function chamarDonoDoSistema(
   amb: AmbienteFerramentas,
-  motivo: "limite_agendamentos" | "orcamento" | "desconto",
+  motivo: "limite_agendamentos" | "orcamento" | "desconto" | "outro",
   resumo: string,
 ): Promise<void> {
   const r = await amb.conversas.chamarDono(amb.vez, { motivo, resumo });
@@ -648,7 +677,10 @@ async function executar(
           proposta_id: r.propostaId,
           resumo: r.resumo,
           vale_por_minutos: PROPOSTA_VALIDADE_MINUTOS,
-          proximo_passo: "Mostre o resumo ao cliente e pergunte se pode confirmar.",
+          proximo_passo:
+            r.pagaAoReservar === true
+              ? "Mostre o resumo ao cliente, dizendo que este serviço é pago ao reservar, e pergunte se pode confirmar. Depois do sim, o horário fica reservado por 15 minutos e o sistema envia o link de pagamento: não prometa outra forma de pagar nem escreva endereço."
+              : "Mostre o resumo ao cliente e pergunte se pode confirmar.",
         });
       }
       return recusaDaProposta(amb, r.motivo);
@@ -671,11 +703,22 @@ async function executar(
       }
       const r = await agenda.confirmarProposta(ctx, vez, propostaId);
       if (r.ok) {
-        // Com cobrança, a resposta da C1 nunca diz "confirmado": a C2 é que diz o texto do pagamento.
+        // Com cobrança, a resposta da agenda nunca diz "confirmado": o texto do pagamento é desta conversa.
         if (r.pagamento !== undefined) {
-          throw new Error("reserva_sem_conversa");
+          if (amb.cobranca === undefined) {
+            amb.log.error(
+              { codigo: "reserva_sem_cobranca" },
+              "reserva paga numa conversa sem cobrança",
+            );
+            return recusa("erro_interno");
+          }
+          return reservaDoPagamento(amb, amb.cobranca, r, r.pagamento);
         }
         amb.turno.resumoDaProposta = null;
+        // Só marcar e remarcar confirmam um horário: cancelar libera outro, e "confirmado" não vale para ele.
+        if (r.tipo === "marcar" || r.tipo === "remarcar") {
+          amb.turno.confirmouSemPagamento = true;
+        }
         return ok({ ok: true, tipo: r.tipo, resumo: r.resumo, repetido: r.repetido });
       }
       switch (r.motivo) {
@@ -723,15 +766,24 @@ async function executar(
 
     case "meus_agendamentos": {
       const lista = await agenda.agendamentosDoCliente(ctx);
+      const agendamentos = lista.map((a) => ({
+        id: a.id,
+        servico: a.servicoNome,
+        profissional: a.profissionalNome,
+        dia: a.dia,
+        hora: a.rotulo,
+        pode_alterar: a.podeAlterar,
+      }));
+      if (amb.cobranca === undefined) {
+        return ok({ agendamentos });
+      }
+      const { reservas, falhou } = await reservasComPagamento(amb, amb.cobranca);
+      amb.turno.mostrarLinhas = true;
       return ok({
-        agendamentos: lista.map((a) => ({
-          id: a.id,
-          servico: a.servicoNome,
-          profissional: a.profissionalNome,
-          dia: a.dia,
-          hora: a.rotulo,
-          pode_alterar: a.podeAlterar,
-        })),
+        agendamentos,
+        reservas: reservas.map(descreverReserva),
+        ...(reservas.length === 0 ? {} : { orientacao: ORIENTACAO_RESERVAS }),
+        ...(falhou ? { aviso: AVISO_ABERTURA_FALHOU } : {}),
       });
     }
 
@@ -822,6 +874,209 @@ async function executar(
       });
     }
   }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Cobrança na conversa (B1, PR C2)
+// ---------------------------------------------------------------------------------------------
+
+/** Uma reserva do cliente que não pôde ser aberta para pagamento: ela foi desfeita e nada foi cobrado. */
+const AVISO_ABERTURA_FALHOU =
+  "O pagamento online de uma reserva falhou e ela foi desfeita; nada foi cobrado. Peça desculpas e ofereça uma nova proposta.";
+
+const ORIENTACAO_RESERVAS =
+  "Reserva paga aparece em agendamentos. Se o cliente disser que pagou, diga que está conferindo e que a página do link mostra a situação: nunca diga que o pagamento foi confirmado nem que ele não pagou. O sistema acrescenta o link de cada reserva aguardando pagamento no fim da sua resposta: não escreva endereço. Para desistir de uma reserva, use cancelar com o id dela.";
+
+/** O texto da devolução, como a conversa o diz (o mesmo nos resultados e na lista de reservas). */
+const TEXTO_DA_DEVOLUCAO: Readonly<Record<EstadoDevolucao, string>> = {
+  pendente: "O valor pago está sendo devolvido.",
+  feita: "O valor pago foi devolvido.",
+  falhou: "Não conseguimos devolver o valor ainda: use chamar_dono.",
+};
+
+/** O nome da situação na lista de reservas de `meus_agendamentos`. */
+const SITUACAO_NA_LISTA: Readonly<Partial<Record<SituacaoDaReserva, string>>> = {
+  aguardando: "aguardando_pagamento",
+  abrindo: "preparando_pagamento",
+  teste: "teste_sem_cobranca",
+  vencida: "prazo_acabou",
+  devolvida: "devolvida",
+};
+
+/**
+ * Confirmação de serviço pago: a reserva é aberta (o checkout é criado se ainda não foi) e a conversa
+ * diz ao modelo o que aconteceu. Só a reserva aberta vira texto de link; as outras situações voltam ao
+ * modelo com o próximo passo em palavras.
+ */
+async function reservaDoPagamento(
+  amb: AmbienteFerramentas,
+  cobranca: CobrancaDaConversa,
+  r: Extract<ResultadoConfirmacao, { readonly ok: true }>,
+  pagamento: PagamentoDaReserva,
+): Promise<ResultadoFerramenta> {
+  const { ctx } = amb;
+  let atual: PagamentoDaReserva | null = pagamento;
+  if (pagamento.situacao === "abrindo") {
+    let abriu = false;
+    try {
+      abriu = (await cobranca.abrirPagamento(ctx.empresaId, pagamento.cobrancaId)).ok;
+    } catch (erro) {
+      amb.log.error(
+        { tipo: erro instanceof Error ? erro.name : "desconhecido", codigo: "abertura_falhou" },
+        "abertura do pagamento falhou",
+      );
+    }
+    if (!abriu) {
+      // Outro caminho pode ter aberto a mesma cobrança: se ela está aguardando, a reserva está de pé.
+      atual = await reservaAguardandoDepoisDaFalha(amb, pagamento.cobrancaId);
+      if (atual === null) {
+        await chamarDonoDoSistema(
+          amb,
+          "outro",
+          "O pagamento online falhou ao reservar e o cliente ficou sem o horário.",
+        );
+        return recusa(
+          "pagamento_indisponivel",
+          `${ORIENTACAO_DONO} O pagamento online falhou e nada foi cobrado; o horário não ficou reservado.`,
+        );
+      }
+    }
+  }
+  const base = { ok: true, tipo: r.tipo, resumo: r.resumo, repetido: r.repetido };
+  switch (atual.situacao) {
+    case "abrindo":
+    case "teste":
+    case "aguardando":
+      amb.turno.reserva = { pagamento: atual };
+      return ok({
+        ...base,
+        situacao: "aguardando_pagamento",
+        observacao:
+          "O sistema envia agora ao cliente a mensagem com o link e o prazo. O horário só fica confirmado depois do pagamento.",
+      });
+    case "confirmada":
+      return ok({
+        ...base,
+        situacao: "confirmada",
+        dia: atual.dia,
+        hora: atual.hora,
+        proximo_passo:
+          "O pagamento foi recebido e o horário está confirmado: diga isso ao cliente.",
+      });
+    case "paga_e_cancelada":
+      return ok({
+        ...base,
+        situacao: "paga_e_cancelada",
+        proximo_passo:
+          "O pagamento foi recebido, mas o atendimento foi cancelado: use chamar_dono para o responsável falar sobre o valor.",
+      });
+    case "vencida":
+      return ok({
+        ...base,
+        situacao: "vencida",
+        proximo_passo:
+          "O prazo de pagamento acabou e o horário foi liberado. Se o cliente já pagou, o horário é confirmado se ainda estiver livre; senão, o valor volta. Ofereça uma nova proposta.",
+      });
+    case "cancelada":
+      return ok({
+        ...base,
+        situacao: "cancelada",
+        proximo_passo: "Esta reserva foi cancelada. Ofereça uma nova proposta.",
+      });
+    case "devolvida":
+      return ok({
+        ...base,
+        situacao: "devolvida",
+        ...(atual.devolucao === null
+          ? {}
+          : { devolucao: TEXTO_DA_DEVOLUCAO[atual.devolucao.estado] }),
+        proximo_passo: "Explique isso ao cliente e ofereça uma nova proposta.",
+      });
+  }
+}
+
+/** A reserva da cobrança, se a releitura ainda a acha aguardando pagamento; `null` em qualquer outro caso. */
+async function reservaAguardandoDepoisDaFalha(
+  amb: AmbienteFerramentas,
+  cobrancaId: string,
+): Promise<ReservaDoCliente | null> {
+  try {
+    const lista = await amb.agenda.reservasDoCliente(amb.ctx);
+    return lista.find((r) => r.cobrancaId === cobrancaId && r.situacao === "aguardando") ?? null;
+  } catch (erro) {
+    amb.log.error(
+      { tipo: erro instanceof Error ? erro.name : "desconhecido", codigo: "releitura_falhou" },
+      "releitura das reservas falhou",
+    );
+    return null;
+  }
+}
+
+/**
+ * As reservas do cliente para `meus_agendamentos`: abre as que estão `abrindo` (e relê a lista uma
+ * vez) e adianta a conferência das `aguardando` e `vencida`. Falha de abertura ou de conferência só
+ * vai ao log: não muda a resposta, salvo quando a reserva que ia ser aberta sumiu ou continua
+ * `abrindo` (`falhou`: o cliente é avisado de que a reserva foi desfeita).
+ */
+async function reservasComPagamento(
+  amb: AmbienteFerramentas,
+  cobranca: CobrancaDaConversa,
+): Promise<{ reservas: ReservaDoCliente[]; falhou: boolean }> {
+  const { ctx, agenda } = amb;
+  let lista = await agenda.reservasDoCliente(ctx);
+  let falhou = false;
+  const abrindo = lista.filter((r) => r.situacao === "abrindo");
+  if (abrindo.length > 0) {
+    for (const r of abrindo) {
+      try {
+        await cobranca.abrirPagamento(ctx.empresaId, r.cobrancaId);
+      } catch (erro) {
+        amb.log.error(
+          { tipo: erro instanceof Error ? erro.name : "desconhecido", codigo: "abertura_falhou" },
+          "abertura do pagamento falhou",
+        );
+      }
+    }
+    lista = await agenda.reservasDoCliente(ctx);
+    for (const r of abrindo) {
+      const depois = lista.find((x) => x.cobrancaId === r.cobrancaId);
+      if (depois === undefined || depois.situacao === "abrindo") {
+        falhou = true;
+      }
+    }
+  }
+  for (const r of lista) {
+    if (r.situacao !== "aguardando" && r.situacao !== "vencida") {
+      continue;
+    }
+    try {
+      await cobranca.adiantarConferencia(ctx.empresaId, r.cobrancaId);
+    } catch (erro) {
+      amb.log.error(
+        { tipo: erro instanceof Error ? erro.name : "desconhecido", codigo: "adiantar_falhou" },
+        "adiantar a conferência falhou",
+      );
+    }
+  }
+  return { reservas: lista, falhou };
+}
+
+/** Uma reserva como `meus_agendamentos` a mostra: sem endereço, sem id de cobrança e sem referência. */
+function descreverReserva(r: ReservaDoCliente): Record<string, unknown> {
+  return {
+    id: r.agendamentoId,
+    servico: r.servicoNome,
+    dia: r.dia,
+    hora: r.hora,
+    situacao: SITUACAO_NA_LISTA[r.situacao] ?? "indisponivel",
+    ...(r.situacao === "aguardando" || r.situacao === "teste" || r.situacao === "abrindo"
+      ? { reservado_ate: r.reservaRotulo }
+      : {}),
+    // Só a reserva devolvida diz da devolução (decisão A.3 da etapa 2b): nas outras, o campo não sai.
+    ...(r.situacao === "devolvida" && r.devolucao !== null
+      ? { devolucao: TEXTO_DA_DEVOLUCAO[r.devolucao.estado] }
+      : {}),
+  };
 }
 
 // ---------------------------------------------------------------------------------------------
