@@ -12,12 +12,21 @@
  *  - orçamentos (fatia 2.1a): só conversa com `orcamentos_ligados` (decisão congelada na abertura)
  *    recebe as 4 ferramentas novas, a seção do prompt, os blocos do sistema (foto e novidades) e os
  *    valores liberados na guarda da R4; as outras ficam exatamente como eram;
+ *  - cobrança (B1, PR C2): a reserva que o turno abriu sai como texto pronto logo depois das
+ *    ferramentas, sem chamar o modelo de novo, e o histórico guarda a marca no lugar do endereço; as
+ *    reservas que esperam pagamento vão num bloco do sistema e nas linhas do fim da resposta; a segunda
+ *    barrada por pagamento ou endereço sai com texto pronto e a conversa segue (não chama o dono);
  *  - o log leva só ids e códigos: nunca texto de conversa, entrada de ferramenta, bloco do modelo
  *    ou chave; nada aqui lê `e.message` para decidir coisa alguma.
  */
 import type { ConfigAmbienteSecretaria } from "../config.ts";
 import { ErroRespostas, type Respostas } from "../db/respostas.ts";
-import type { PropostaAberta, SecretariaAgenda } from "../db/secretaria-agenda.ts";
+import type {
+  PagamentoDaReserva,
+  PropostaAberta,
+  ReservaDoCliente,
+  SecretariaAgenda,
+} from "../db/secretaria-agenda.ts";
 import type { SecretariaConfig } from "../db/secretaria-config.ts";
 import {
   type Conversa,
@@ -43,6 +52,17 @@ import {
   type Tom,
 } from "../dominio/secretaria.ts";
 import type { MensagemRecebida, ResultadoReceber, SaidaCanal, Secretaria } from "./canal.ts";
+import {
+  type CobrancaDaConversa,
+  entradaDaGuardaDaReserva,
+  linhaDePagamento,
+  MARCA_DO_LINK,
+  semTextosDoSistema,
+  TEXTO_CONFERINDO_PAGAMENTO,
+  TEXTO_SEM_ENDERECO,
+  textoDaReserva,
+  trocarLinkDePagamento,
+} from "./cobranca.ts";
 import { ehSimClaro } from "./confirmacao.ts";
 import {
   DEFINICOES_FERRAMENTAS,
@@ -63,7 +83,9 @@ import {
   barradaSoPelaGratuidade,
   citaHoraComPonto,
   type EntradaGuardas,
+  extrairEnderecos,
   type MotivoBarrado,
+  type ReservaSemPagamento,
   textoMostraAProposta,
   tirarGratuidades,
   valoresCitados,
@@ -88,6 +110,7 @@ import {
 import {
   blocoDeFotos,
   blocoDeNovidades,
+  blocoDeReservas,
   blocoDeRespostas,
   blocosDoCliente,
   linhaDeContexto,
@@ -131,6 +154,11 @@ export interface OpcoesLaco {
    * nos avisos, e a conferência do "sim" não olha as entregas (como antes).
    */
   readonly respostas?: Respostas;
+  /**
+   * A cobrança da conversa (B1, PR C2). Ausente: a conversa não tem pagamento ligado e tudo é como antes
+   * (serviço pago segue recusado, sem reservas no contexto nem no texto).
+   */
+  readonly cobranca?: CobrancaDaConversa;
   readonly log: LogSecretaria;
   /** Milissegundos desde qualquer origem fixa (o turno desiste aos 150 s). */
   readonly agora: () => number;
@@ -270,6 +298,67 @@ function usosDeFerramenta(blocos: readonly BlocoOpaco[]): BlocoOpaco[] {
   return blocos.filter((b) => b.type === "tool_use");
 }
 
+/** A mensagem da transcrição que o "desde" das novidades usa (só o autor, a ordem e a hora). */
+export interface MensagemDaTranscricao {
+  readonly autor: "cliente" | "secretaria";
+  readonly seq: number;
+  readonly criadaEm: Date;
+}
+
+/** O aviso que vem antes das novidades quando o turno anterior só entregou o link de pagamento. */
+export const AVISO_DO_LINK_ANTERIOR =
+  "[atualização do sistema: na mensagem anterior o cliente só recebeu o link de pagamento. Conte agora a ele o que vem a seguir, se ainda não contou.]";
+
+/** Prefixo dos blocos que o sistema põe no histórico (os endereços deles são permitidos à resposta). */
+const PREFIXO_DO_SISTEMA = "[atualização do sistema:";
+
+/**
+ * O "desde" das novidades de orçamento e de resposta do negócio (B1, PR C2, §6.7). Normalmente é a hora
+ * da última mensagem do cliente antes das pendentes. Se a última mensagem do histórico é o link de
+ * pagamento (`depoisDoLink`), o turno anterior só entregou o link: o que foi dito ao modelo nele não
+ * chegou ao cliente, então o `desde` recua um grupo, para antes do grupo de mensagens do cliente que o
+ * link respondeu. Sem essa mensagem antes, `null` (tudo é novidade, como na primeira vez).
+ */
+export function desdeDasNovidades(
+  transcricao: readonly MensagemDaTranscricao[],
+  primeiraDoTurno: number,
+  depoisDoLink: boolean,
+): Date | null {
+  const antes = transcricao.filter((m) => m.seq < primeiraDoTurno);
+  const ultimaDoCliente = (ate: number): Date | null =>
+    antes.filter((m) => m.autor === "cliente" && m.seq < ate).at(-1)?.criadaEm ?? null;
+  if (!depoisDoLink) {
+    return ultimaDoCliente(Number.POSITIVE_INFINITY);
+  }
+  let i = antes.length - 1;
+  // A mensagem da secretária que trouxe o link fica para trás.
+  while (i >= 0 && antes[i]?.autor === "secretaria") {
+    i -= 1;
+  }
+  // O grupo: as mensagens do cliente que o link respondeu, da última para trás, sem mensagem da
+  // secretária entre elas.
+  let primeiroDoGrupo: number | null = null;
+  while (i >= 0 && antes[i]?.autor === "cliente") {
+    primeiroDoGrupo = antes[i]?.seq ?? null;
+    i -= 1;
+  }
+  if (primeiroDoGrupo === null) {
+    return ultimaDoCliente(Number.POSITIVE_INFINITY);
+  }
+  return ultimaDoCliente(primeiroDoGrupo);
+}
+
+/** Uma mensagem do histórico do modelo que é o link de pagamento (o texto leva a marca, nunca o endereço). */
+function ehMensagemDoLink(m: {
+  readonly papel: string;
+  readonly blocos: readonly BlocoOpaco[];
+}): boolean {
+  return (
+    m.papel === "assistant" &&
+    m.blocos.some((b) => b.type === "text" && String(b.text ?? "").includes(MARCA_DO_LINK))
+  );
+}
+
 /**
  * A entrada da guarda da R4, montada na hora (`end_turn`) só com dados do banco (nunca do modelo):
  *  - `precosCentavos`: só serviços de tipo FIXO (o número interno de "sob orçamento" nunca é preço);
@@ -385,7 +474,7 @@ export function avisoDaBarrada(
 
 /** Monta o laço. Nada aqui importa o SDK: só a porta do modelo. */
 export function criarLaco(o: OpcoesLaco): Secretaria {
-  const { conversas, agenda, config } = o;
+  const { conversas, agenda, config, cobranca } = o;
 
   async function tomDaEmpresa(empresaId: Conversa["empresaId"]): Promise<Tom> {
     try {
@@ -496,7 +585,22 @@ export function criarLaco(o: OpcoesLaco): Secretaria {
     };
     // Respostas barradas neste turno (cada uma deixa um aviso `system` no histórico).
     let barradas = 0;
-    const turno = { chamouDono: false, resumoDaProposta: null as string | null };
+    const turno = {
+      chamouDono: false,
+      resumoDaProposta: null as string | null,
+      /** A reserva que este turno abriu: o texto do link sai logo depois das ferramentas (C2). */
+      reserva: null as { readonly pagamento: PagamentoDaReserva } | null,
+      /** `meus_agendamentos` foi lido neste turno: as reservas aguardando saem na entrega (correção 1). */
+      mostrarLinhas: false,
+      /**
+       * Ids das reservas aguardando que o cliente ainda não recebeu o link nesta conversa (começo do
+       * turno). Na entrega, só o que ainda aguarda sai (correção 2, achado 1: a lista pode estar velha).
+       */
+      pendentesDeLink: [] as readonly string[],
+      /** As reservas cuja linha do link já saiu neste turno (não repete). */
+      linhasEntregues: new Set<string>(),
+      confirmouSemPagamento: false,
+    };
     const chamadasDeFerramenta: ChamadaDeFerramenta[] = [];
 
     // --- Histórico: repara o que ficou pela metade e acrescenta a mensagem do cliente.
@@ -523,6 +627,8 @@ export function criarLaco(o: OpcoesLaco): Secretaria {
     await fecharAvisoPendente(TEXTO_RESPOSTA_NAO_ENVIADA);
 
     const ultima = mensagens.at(-1);
+    // O turno anterior terminou com o link de pagamento (a marca no histórico): ver `desdeDasNovidades`.
+    const depoisDoLink = ultima !== undefined && ehMensagemDoLink(ultima);
     let reparos: BlocoOpaco[] =
       ultima?.papel === "assistant"
         ? usosDeFerramenta(ultima.blocos)
@@ -554,6 +660,8 @@ export function criarLaco(o: OpcoesLaco): Secretaria {
     // Orçamentos ligados: o vencimento é gravado de forma preguiçosa (melhor esforço; só tipo no log)
     // e o modelo fica sabendo, em blocos próprios do sistema, das fotos e do que o dono decidiu.
     const blocosDoSistema: BlocoOpaco[] = [];
+    // Novidades de orçamento e de resposta: vão juntas, depois da foto, e antes delas o aviso do link.
+    const novidadesDoTurno: BlocoOpaco[] = [];
     // "Desde" = a última mensagem do cliente antes das pendentes: o que o dono decidiu depois dela o
     // modelo ainda não sabe (a hora das linhas do histórico não é exposta; a do cliente é anterior ou
     // igual, então no máximo repete o que já foi dito, nunca deixa de dizer). Lida UMA vez, para os
@@ -563,9 +671,7 @@ export function criarLaco(o: OpcoesLaco): Secretaria {
       ligados || o.respostas !== undefined
         ? await conversas.transcricao(empresaId, conversaId)
         : [];
-    const desde =
-      transcricaoDoDesde.filter((m) => m.autor === "cliente" && m.seq < primeiraDoTurno).at(-1)
-        ?.criadaEm ?? null;
+    const desde = desdeDasNovidades(transcricaoDoDesde, primeiraDoTurno, depoisDoLink);
     if (ligados) {
       try {
         await orcamentos.vencerOrcamentos(empresaId);
@@ -589,7 +695,7 @@ export function criarLaco(o: OpcoesLaco): Secretaria {
         desde !== null,
       );
       if (novidades !== null) {
-        blocosDoSistema.push({ type: "text", text: novidades });
+        novidadesDoTurno.push({ type: "text", text: novidades });
       }
     }
     // Respostas do negócio (fatia 2.1c-3): o que mudou desde `desde` (ou desde a abertura, no primeiro
@@ -627,7 +733,78 @@ export function criarLaco(o: OpcoesLaco): Secretaria {
         esperando: lido.esperando,
       });
       if (bloco !== null) {
-        blocosDoSistema.push({ type: "text", text: bloco });
+        novidadesDoTurno.push({ type: "text", text: bloco });
+      }
+    }
+    if (depoisDoLink && novidadesDoTurno.length > 0) {
+      blocosDoSistema.push({ type: "text", text: AVISO_DO_LINK_ANTERIOR });
+    }
+    blocosDoSistema.push(...novidadesDoTurno);
+
+    // Cobrança (C2): as reservas que esperam pagamento, num bloco próprio. Falha na leitura: segue sem.
+    if (cobranca !== undefined) {
+      try {
+        let lista = await agenda.reservasDoCliente(ctx);
+        // As `abrindo` são abertas antes, como em `meus_agendamentos`, e a lista é relida (falha: segue assim).
+        if (lista.some((r) => r.situacao === "abrindo")) {
+          for (const r of lista) {
+            if (r.situacao !== "abrindo") {
+              continue;
+            }
+            try {
+              await cobranca.abrirPagamento(empresaId, r.cobrancaId);
+            } catch (erro) {
+              o.log.warn(
+                {
+                  ...campos,
+                  tipo: erro instanceof Error ? erro.name : "desconhecido",
+                  codigo: "abertura_falhou",
+                },
+                "abertura do pagamento falhou",
+              );
+            }
+          }
+          lista = await agenda.reservasDoCliente(ctx);
+        }
+        const aguardando = lista.filter(
+          (r) => r.situacao === "aguardando" || r.situacao === "abrindo" || r.situacao === "teste",
+        );
+        const bloco = blocoDeReservas(
+          aguardando.map((r) => ({
+            servico: r.servicoNome,
+            dia: r.dia,
+            hora: r.hora,
+            ate: r.reservaRotulo,
+          })),
+        );
+        if (bloco !== null) {
+          blocosDoSistema.push({ type: "text", text: bloco });
+        }
+        // Correção 1, achado 4: a reserva que espera pagamento e cujo endereço não está em nenhuma mensagem
+        // da secretária desta conversa sai com a linha no turno (o cliente não pode ficar sem o link).
+        const esperam = lista.filter((r) => r.situacao === "aguardando");
+        if (esperam.length > 0) {
+          const transcricaoDaConversa = await conversas.transcricao(empresaId, conversaId);
+          turno.pendentesDeLink = esperam
+            .filter(
+              (r) =>
+                !transcricaoDaConversa.some(
+                  (m) =>
+                    m.autor === "secretaria" &&
+                    m.texto.includes(cobranca.enderecoDaPagina(r.referencia)),
+                ),
+            )
+            .map((r) => r.cobrancaId);
+        }
+      } catch (erro) {
+        o.log.warn(
+          {
+            ...campos,
+            tipo: erro instanceof Error ? erro.name : "desconhecido",
+            codigo: "reservas_falhou",
+          },
+          "leitura das reservas para o contexto falhou",
+        );
       }
     }
 
@@ -635,7 +812,13 @@ export function criarLaco(o: OpcoesLaco): Secretaria {
     await anexar("user", [
       ...reparos,
       ...pendentes.flatMap((p): BlocoOpaco[] =>
-        blocosDoCliente(linha, p.texto).map((text): BlocoOpaco => ({ type: "text", text })),
+        blocosDoCliente(
+          linha,
+          // Correção 1, achado 19: o link de pagamento que o cliente colou vai ao modelo só como rótulo.
+          cobranca === undefined
+            ? p.texto
+            : trocarLinkDePagamento(p.texto, cobranca.enderecoDaPagina("")),
+        ).map((text): BlocoOpaco => ({ type: "text", text })),
       ),
       ...blocosDoSistema,
     ]);
@@ -649,10 +832,56 @@ export function criarLaco(o: OpcoesLaco): Secretaria {
     });
 
     // --- Auxiliares do turno.
-    const entregar = async (texto: string): Promise<void> => {
+    /**
+     * O texto que sai com as linhas do link (correção 1, achados 3 e 4; correção 2, achado 1): as reservas
+     * que esperam pagamento agora e que o cliente ainda não recebeu nesta conversa (`pendentesDeLink`, do
+     * começo do turno) e, se o turno leu `meus_agendamentos`, todas as que esperam. A lista é relida aqui,
+     * então a reserva cancelada ou paga no turno não sai. Cada uma sai uma vez no turno; quem já tem o
+     * endereço no texto que sai não repete. Falha na leitura: sem linhas, só log.
+     */
+    const comLinhasDoLink = async (texto: string): Promise<string> => {
+      if (cobranca === undefined) {
+        return texto;
+      }
+      if (turno.pendentesDeLink.length === 0 && !turno.mostrarLinhas) {
+        return texto;
+      }
+      let agora: readonly ReservaDoCliente[];
+      try {
+        agora = await agenda.reservasDoCliente(ctx);
+      } catch (erro) {
+        o.log.warn(
+          {
+            ...campos,
+            tipo: erro instanceof Error ? erro.name : "desconhecido",
+            codigo: "reservas_falhou",
+          },
+          "leitura das reservas para o link falhou",
+        );
+        return texto;
+      }
+      const candidatas = agora.filter(
+        (r) =>
+          r.situacao === "aguardando" &&
+          (turno.mostrarLinhas || turno.pendentesDeLink.includes(r.cobrancaId)),
+      );
+      const linhas: string[] = [];
+      for (const r of candidatas) {
+        const endereco = cobranca.enderecoDaPagina(r.referencia);
+        if (turno.linhasEntregues.has(r.cobrancaId) || texto.includes(endereco)) {
+          continue;
+        }
+        turno.linhasEntregues.add(r.cobrancaId);
+        linhas.push(linhaDePagamento(r, endereco));
+      }
+      return linhas.length === 0 ? texto : `${texto}\n\n${linhas.join("\n")}`;
+    };
+
+    const entregar = async (textoDoTurno: string): Promise<void> => {
       if (!gravouCompromisso && (await naoAtende())) {
         throw new DesligadaNoTurno();
       }
+      const texto = await comLinhasDoLink(textoDoTurno);
       await conversas.gravarMensagemSecretaria(vez, texto);
       respostas.push(texto);
       try {
@@ -706,6 +935,152 @@ export function criarLaco(o: OpcoesLaco): Secretaria {
       return subiu;
     };
 
+    /**
+     * Outra reserva deste cliente que morreu sem pagamento (vencida ou cancelada, nas últimas 24
+     * h): o texto da reserva nova avisa que vale só este link (C2; correção 1, achado 13). Falha na leitura:
+     * não há aviso, só log.
+     */
+    const haOutraMorta = async (cobrancaId: string): Promise<boolean> => {
+      try {
+        return await agenda.temOutraReservaMorta(ctx, cobrancaId);
+      } catch (erro) {
+        o.log.warn(
+          {
+            ...campos,
+            tipo: erro instanceof Error ? erro.name : "desconhecido",
+            codigo: "reservas_falhou",
+          },
+          "leitura das reservas para o aviso falhou",
+        );
+        return false;
+      }
+    };
+
+    /**
+     * Outra reserva deste cliente ainda aguardando pagamento: com ela, "Pague só por este link" seria falso
+     * (correção 3, sugestão 2). Falha na leitura conta como "há outra" (sem a frase, só log).
+     */
+    const haOutraAguardando = async (cobrancaId: string): Promise<boolean> => {
+      try {
+        const lista = await agenda.reservasDoCliente(ctx);
+        return lista.some((r) => r.situacao === "aguardando" && r.cobrancaId !== cobrancaId);
+      } catch (erro) {
+        o.log.warn(
+          {
+            ...campos,
+            tipo: erro instanceof Error ? erro.name : "desconhecido",
+            codigo: "reservas_falhou",
+          },
+          "leitura das reservas para o aviso de outra reserva falhou",
+        );
+        return true;
+      }
+    };
+
+    /**
+     * O texto do link da reserva que este turno abriu (C2, §6.4): entregue logo depois das ferramentas,
+     * sem chamar o modelo de novo. Com `comHistorico`, o histórico guarda o mesmo texto com a marca no
+     * lugar do endereço (em `teste`, sem endereço: o texto igual com a marca no fim).
+     */
+    const entregarReserva = async (comHistorico: boolean): Promise<void> => {
+      const reserva = turno.reserva;
+      if (reserva === null) {
+        return;
+      }
+      if (cobranca === undefined) {
+        throw new Error("reserva_sem_cobranca");
+      }
+      const p = reserva.pagamento;
+      const tom = await tomDaEmpresa(empresaId);
+      // "Pague só por este link" só vale se nenhuma outra reserva do cliente ainda espera pagamento.
+      const outraVencida =
+        (await haOutraMorta(p.cobrancaId)) && !(await haOutraAguardando(p.cobrancaId));
+      const endereco = p.situacao === "teste" ? null : cobranca.enderecoDaPagina(p.referencia);
+      const texto = textoDaReserva(tom, p, { endereco, outraVencida });
+      await entregar(texto);
+      if (comHistorico) {
+        const doHistorico =
+          p.situacao === "teste"
+            ? `${texto} ${MARCA_DO_LINK}`
+            : textoDaReserva(tom, p, { endereco: MARCA_DO_LINK, outraVencida });
+        await anexar("assistant", [{ type: "text", text: doHistorico }]);
+      }
+    };
+
+    /**
+     * As entradas da C2 para as guardas (§ item 5): os endereços permitidos (sempre), a reserva sem
+     * pagamento e os valores liberados pelas reservas aguardando e pela proposta aberta (quando a
+     * resposta cita valor). Leitura que falha sobe: sem ela a resposta não sai conferida.
+     */
+    const completarGuardas = async (
+      base: EntradaGuardas,
+      texto: string,
+    ): Promise<EntradaGuardas> => {
+      const doSistema = mensagens.flatMap((m) =>
+        m.papel === "user"
+          ? m.blocos
+              .filter(
+                (b) =>
+                  b.type === "text" &&
+                  typeof b.text === "string" &&
+                  b.text.startsWith(PREFIXO_DO_SISTEMA),
+              )
+              .map((b) => String(b.text))
+          : [],
+      );
+      const enderecosPermitidos = [
+        ...extrairEnderecos(conversa.contextoEmpresa),
+        ...doSistema.flatMap((t) => extrairEnderecos(t)),
+      ];
+      let reservaSemPagamento: ReservaSemPagamento | undefined;
+      const valoresDasReservas: number[] = [];
+      if (cobranca !== undefined) {
+        // A guarda liga com qualquer reserva que não foi paga, não só com a mais nova (correção 1, achado 7).
+        const semPagamento = await agenda.reservasSemPagamento(ctx);
+        if (semPagamento.length > 0) {
+          reservaSemPagamento = entradaDaGuardaDaReserva({
+            reservas: semPagamento,
+            confirmados: (await agenda.agendamentosDoCliente(ctx)).map((a) => ({
+              dia: a.dia,
+              hora: a.rotulo,
+            })),
+            confirmouNesteTurno: turno.confirmouSemPagamento,
+          });
+        }
+        if (base.informarPrecos) {
+          for (const r of await agenda.reservasDoCliente(ctx)) {
+            if (r.situacao === "aguardando") {
+              valoresDasReservas.push(r.valorCentavos);
+            }
+          }
+        }
+      }
+      // A proposta aberta e não vencida: o valor que ela disse não pode ser barrado pela guarda (o
+      // orçamento devolvido pode vencer com ela). Só se a resposta cita valor.
+      const valoresDaProposta: number[] = [];
+      // Só com cobrança (correção 1, achado 10): sem Mercado Pago a conversa é a de hoje, sem consulta a mais.
+      if (cobranca !== undefined && valoresCitados(texto).length > 0) {
+        const aberta = await agenda.propostaAberta(ctx);
+        const resumo =
+          aberta !== null && aberta.expiraEm.getTime() > Date.now()
+            ? resumoDaPropostaNoHistorico(mensagens, aberta.id)
+            : null;
+        if (resumo !== null && !resumo.includes("a partir de")) {
+          valoresDaProposta.push(...valoresCitados(resumo));
+        }
+      }
+      return {
+        ...base,
+        enderecosPermitidos,
+        ...(reservaSemPagamento === undefined ? {} : { reservaSemPagamento }),
+        valoresLiberadosCentavos: [
+          ...(base.valoresLiberadosCentavos ?? []),
+          ...valoresDasReservas,
+          ...valoresDaProposta,
+        ],
+      };
+    };
+
     // Um "sim" só se gasta uma vez por turno: ou confirma o horário, ou aceita o orçamento. Quem
     // gastou primeiro guarda a vez; o outro não vale (o cliente respondeu a uma coisa só). Repetir o
     // mesmo uso (confirmar de novo depois de uma falha da agenda) segue valendo.
@@ -741,7 +1116,7 @@ export function criarLaco(o: OpcoesLaco): Secretaria {
             !entregas.includes(m.seq) &&
             m.seq > proposta.seqMensagemCliente &&
             m.seq < primeira &&
-            textoMostraAProposta(m.texto, resumo),
+            textoMostraAProposta(semTextosDoSistema(m.texto), resumo),
         )
         .at(-1);
       if (mostrada === undefined) {
@@ -838,7 +1213,7 @@ export function criarLaco(o: OpcoesLaco): Secretaria {
             !entregas.includes(m.seq) &&
             m.seq < primeira &&
             m.criadaEm.getTime() >= depoisDoEnvio &&
-            valoresCitados(m.texto).includes(valor),
+            valoresCitados(semTextosDoSistema(m.texto)).includes(valor),
         )
         .at(-1);
       if (mostrada === undefined) {
@@ -877,6 +1252,7 @@ export function criarLaco(o: OpcoesLaco): Secretaria {
         ? {}
         : { orcamentos: { modulo: orcamentos, ligados, conferirAceite } }),
       ...(o.respostas === undefined ? {} : { respostas: o.respostas }),
+      ...(cobranca === undefined ? {} : { cobranca }),
       pedirReforco: async (): Promise<"subiu" | "ja_em_reforco" | "nao_disponivel"> => {
         if (estado.modeloAtual === config.modeloReforco || estado.subiuEm !== null) {
           return "ja_em_reforco";
@@ -1170,7 +1546,32 @@ export function criarLaco(o: OpcoesLaco): Secretaria {
             ...(r.erro ? { is_error: true } : {}),
           });
         }
-        await anexar("user", resultados);
+        try {
+          await anexar("user", resultados);
+        } catch (erro) {
+          // A reserva já existe: o texto com o link sai mesmo se o histórico falhou (o cliente não pode
+          // ficar com uma reserva sem o texto). O erro que sobe é este, o do histórico; se a entrega
+          // também falhar, o dela só vai ao log, com o tipo.
+          if (turno.reserva !== null) {
+            try {
+              await entregarReserva(false);
+            } catch (erroDaEntrega) {
+              o.log.error(
+                {
+                  ...campos,
+                  tipo: erroDaEntrega instanceof Error ? erroDaEntrega.name : "desconhecido",
+                  codigo: "entrega_da_reserva_falhou",
+                },
+                "entrega do link falhou depois de falha no histórico",
+              );
+            }
+          }
+          throw erro;
+        }
+        // Reserva aberta neste turno: o texto com o link sai antes de qualquer outra gravação ou saída.
+        if (turno.reserva !== null) {
+          await entregarReserva(true);
+        }
         // R20: uma ferramenta foi interrompida e nada foi gravado neste turno: para aqui.
         if (interrompidas > 0 && !gravouCompromisso) {
           throw new DesligadaNoTurno();
@@ -1186,6 +1587,17 @@ export function criarLaco(o: OpcoesLaco): Secretaria {
           break;
         }
         const g = gatilhoDeRecusas(estado.recusas) ?? gatilhoDeFerramenta;
+        if (turno.reserva !== null) {
+          // Com a reserva entregue, o turno acaba: o modelo não responde de novo. Se chamou o dono
+          // nesta resposta, a mensagem fixa sai também.
+          if (turno.chamouDono) {
+            await entregar(MENSAGEM_FIXA[await tomDaEmpresa(empresaId)]);
+          }
+          if (g !== null) {
+            await subir(g);
+          }
+          break;
+        }
         if (g !== null) {
           await subir(g);
         }
@@ -1206,7 +1618,7 @@ export function criarLaco(o: OpcoesLaco): Secretaria {
         await entregar(MENSAGEM_FIXA[await tomDaEmpresa(empresaId)]);
         break;
       }
-      const entradaGuardas = await entradaDasGuardas({
+      const entradaBase = await entradaDasGuardas({
         ctx,
         agenda,
         orcamentos,
@@ -1215,6 +1627,7 @@ export function criarLaco(o: OpcoesLaco): Secretaria {
         resumoDaProposta: turno.resumoDaProposta,
         log: o.log,
       });
+      const entradaGuardas = await completarGuardas(entradaBase, texto);
       const guardas = aplicarGuardas(entradaGuardas);
       if (guardas.ok) {
         await anexar("assistant", resposta.blocos);
@@ -1230,6 +1643,23 @@ export function criarLaco(o: OpcoesLaco): Secretaria {
         "resposta barrada pelas guardas",
       );
       if (barradas >= 2) {
+        // Pagamento afirmado ou endereço inventado na segunda barrada: o sistema responde com um texto
+        // pronto e a conversa segue (não chama o dono).
+        if (guardas.motivo === "pagamento_afirmado" || guardas.motivo === "endereco_do_modelo") {
+          // O texto é o do motivo desta (segunda) barrada, não o da primeira (decisão A.2, etapa 2b).
+          // Dono chamado neste turno: sai a mensagem fixa, não o texto pronto (correção 1, achado 11).
+          const pronto = turno.chamouDono
+            ? MENSAGEM_FIXA[await tomDaEmpresa(empresaId)]
+            : guardas.motivo === "pagamento_afirmado"
+              ? TEXTO_CONFERINDO_PAGAMENTO
+              : TEXTO_SEM_ENDERECO;
+          // Decisão A.2 (etapa 2b): o texto pronto leva a linha das reservas que esperam, mesmo sem
+          // `meus_agendamentos` neste turno (a leitura é na entrega). Com o dono chamado, sai só a fixa.
+          turno.mostrarLinhas = !turno.chamouDono;
+          await entregar(pronto);
+          await anexar("assistant", [{ type: "text", text: pronto }]);
+          break;
+        }
         await encerrarComDono("nao_sei_responder", "guarda");
         break;
       }

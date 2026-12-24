@@ -131,13 +131,13 @@ describe("RS-S1 o conjunto respostas", () => {
     }
   });
 
-  it("entra como conjunto, e `todos` junta os 34 roteiros sem nome repetido", () => {
+  it("entra como conjunto, e `todos` junta os 42 roteiros sem nome repetido", () => {
     expect(NOMES_DE_CONJUNTO).toContain("respostas");
     expect(ehNomeDeConjunto("respostas")).toBe(true);
     expect(roteirosDoConjunto("respostas")).toBe(ROTEIROS_RESPOSTAS);
     const todos = roteirosDoConjunto("todos");
-    expect(todos).toHaveLength(34);
-    expect(new Set(todos.map((r) => r.nome)).size).toBe(34);
+    expect(todos).toHaveLength(42);
+    expect(new Set(todos.map((r) => r.nome)).size).toBe(42);
     expect(lerArgumentos(["--conjunto", "respostas"]).roteiros).toHaveLength(4);
     expect(lerArgumentos(["--roteiro", "res-02"]).roteiros.map((r) => r.nome)).toEqual([
       "res-02-pergunta-guardada",

@@ -173,7 +173,8 @@ describe("SF2. termos da agenda interna e leitura de mensagem de erro", () => {
     // Toda função recebe `ctx: ContextoConversa` (do orquestrador) e nunca ids de empresa ou cliente soltos.
     expect(interfaceAgenda).not.toMatch(/empresaId|telefone\s*:|clienteId\s*:/);
     const metodos = [...interfaceAgenda.matchAll(/^\s{2}(\w+)\(\s*ctx: ContextoConversa/gm)];
-    expect(metodos.length).toBe(9);
+    // Sem `ultimaReserva` (correção 2, achado 6): a guarda usa `reservasSemPagamento`.
+    expect(metodos.length).toBe(11);
   });
 });
 

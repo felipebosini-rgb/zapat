@@ -6,6 +6,7 @@ import { criarSecretariaAgenda } from "../src/db/secretaria-agenda.ts";
 import { ATOR_PAGAMENTO } from "../src/dominio/atores.ts";
 import type { EmpresaId } from "../src/dominio/empresa-id.ts";
 import { criarMercadoPagoFalso } from "../src/pagamento/falso.ts";
+import { diaPorExtenso } from "../src/secretaria/cobranca.ts";
 import { type AmbienteFerramentas, executarFerramenta } from "../src/secretaria/ferramentas.ts";
 import {
   type Ambiente,
@@ -917,5 +918,159 @@ describe("R2-9. confirmar_agendamento pela ferramenta, com cobrança: nunca 'ok'
     expect(res.conteudo).not.toContain("confirmado");
     // O banco já gravou a reserva antes de a ferramenta recusar: a proposta é de pagamento aberto.
     expect(await contar(a, m.empresa, "agendamentos", "status = 'proposto'")).toBe(1);
+  });
+});
+
+describe("C2. reservasSemPagamento: só o que liga a guarda (correção 2, achado 6)", () => {
+  it("paga: não liga a guarda (a confirmada não espera pagamento)", async () => {
+    const m = await mundoPagamento(a);
+    const c = await conversaDe(m, 5);
+    const r = await semearReserva(a, m, {
+      inicio: sp(DIA, "10:00"),
+      telefone: fone(5),
+      checkout: true,
+    });
+    await confirmarComPagamento(a, m, r);
+    expect(await s.agenda.reservasSemPagamento(ctxDe(c))).toEqual([]);
+  });
+
+  it("paga depois de uma vencida: a vencida não liga a guarda (um atendimento confirmado veio depois dela)", async () => {
+    const m = await mundoPagamento(a);
+    const c = await conversaDe(m, 5);
+    await semearReserva(a, m, {
+      inicio: sp(DIA, "11:00"),
+      telefone: fone(5),
+      checkout: true,
+      criadaEm: new Date(Date.now() - 3 * 60_000),
+      reservaAte: new Date(Date.now() - 2 * 60_000),
+    });
+    const paga = await semearReserva(a, m, {
+      inicio: sp(DIA, "10:00"),
+      telefone: fone(5),
+      checkout: true,
+    });
+    await confirmarComPagamento(a, m, paga);
+    expect(await s.agenda.reservasSemPagamento(ctxDe(c))).toEqual([]);
+  });
+
+  it("vencida depois de uma paga: liga a guarda como vencida (a paga não entra)", async () => {
+    const m = await mundoPagamento(a);
+    const c = await conversaDe(m, 5);
+    const paga = await semearReserva(a, m, {
+      inicio: sp(DIA, "10:00"),
+      telefone: fone(5),
+      checkout: true,
+      criadaEm: new Date(Date.now() - 3 * 60_000),
+    });
+    await confirmarComPagamento(a, m, paga);
+    await semearReserva(a, m, {
+      inicio: sp(DIA, "11:00"),
+      telefone: fone(5),
+      checkout: true,
+      criadaEm: new Date(Date.now() - 60_000),
+      reservaAte: new Date(Date.now() - 30_000),
+    });
+    expect(await s.agenda.reservasSemPagamento(ctxDe(c))).toEqual([
+      {
+        situacao: "vencida",
+        dia: DIA,
+        hora: "11:00",
+      },
+    ]);
+  });
+
+  it("cancelada mais nova que uma aguardando: liga a guarda como aguardando (a cancelada não entra)", async () => {
+    const m = await mundoPagamento(a);
+    const c = await conversaDe(m, 5);
+    await semearReserva(a, m, {
+      inicio: sp(DIA, "10:00"),
+      telefone: fone(5),
+      checkout: true,
+      criadaEm: new Date(Date.now() - 3 * 60_000),
+    });
+    const cancelada = await semearReserva(a, m, {
+      inicio: sp(DIA, "11:00"),
+      telefone: fone(5),
+      checkout: true,
+    });
+    await a.comEmpresa(
+      m.empresa,
+      (tx) =>
+        tx.query("UPDATE public.agendamentos SET status = 'cancelado' WHERE id = $1", [
+          cancelada.agendamentoId,
+        ]),
+      { atorId: a.ator },
+    );
+    expect(await s.agenda.reservasSemPagamento(ctxDe(c))).toEqual([
+      {
+        situacao: "aguardando",
+        dia: DIA,
+        hora: "10:00",
+      },
+    ]);
+  });
+
+  it("sem reserva: lista vazia; reserva de outro telefone: lista vazia", async () => {
+    const m = await mundoPagamento(a);
+    const c = await conversaDe(m, 5);
+    expect(await s.agenda.reservasSemPagamento(ctxDe(c))).toEqual([]);
+    await semearReserva(a, m, { inicio: sp(DIA, "10:00"), telefone: fone(6), checkout: true });
+    expect(await s.agenda.reservasSemPagamento(ctxDe(c))).toEqual([]);
+  });
+});
+
+describe("C2. resumo da proposta: 'pago ao reservar' só no serviço que cobra", () => {
+  it("serviço que cobra: o resumo termina em ', pago ao reservar' e a proposta leva pagaAoReservar", async () => {
+    const m = await mundoPagamento(a);
+    const c = await conversaDe(m, 5);
+    const r = await proporCobrando(c, m, m.servicoPago, "10:00");
+    expect(r).toEqual({
+      ok: true,
+      propostaId: expect.any(String),
+      resumo: `Corte com Ju, ${diaPorExtenso(DIA)} às 10:00, R$ 80,00, pago ao reservar`,
+      pagaAoReservar: true,
+    });
+  });
+
+  it("serviço que não cobra: o resumo não leva o aviso e a proposta não tem pagaAoReservar", async () => {
+    const m = await mundoPagamento(a);
+    const c = await conversaDe(m, 5);
+    const r = await s.agenda.proporMarcacao(
+      ctxDe(c),
+      await vezDe(s, c),
+      {
+        servicoId: m.servicoLivre,
+        profissionalId: m.profissional,
+        inicio: sp(DIA, "11:00"),
+        nomeCliente: NOME,
+      },
+      1,
+    );
+    expect(r).toEqual({
+      ok: true,
+      propostaId: expect.any(String),
+      resumo: `Barba com Ju, ${diaPorExtenso(DIA)} às 11:00, R$ 50,00`,
+    });
+    expect(r.ok && "pagaAoReservar" in r).toBe(false);
+  });
+});
+
+describe("C2. resumo de serviço pago com informarPrecos desligado", () => {
+  it("resumo de serviço pago com informarPrecos desligado termina em 'pago ao reservar' e não traz valor", async () => {
+    const m = await mundoPagamento(a);
+    await sCobra.config.salvarConfigSecretaria(m.empresa, a.ator, {
+      nomeAtendente: "Ana",
+      tom: "informal",
+      informarPrecos: false,
+      informacoesNegocio: "Atendemos de segunda a sábado.",
+    });
+    const c = await conversaDe(m, 5);
+    const r = await proporCobrando(c, m, m.servicoPago, "10:00");
+    expect(r).toEqual({
+      ok: true,
+      propostaId: expect.any(String),
+      resumo: `Corte com Ju, ${diaPorExtenso(DIA)} às 10:00, pago ao reservar`,
+      pagaAoReservar: true,
+    });
   });
 });

@@ -27,6 +27,8 @@ Armadilhas já medidas neste repositório, com origem e data. Só entra o que fo
 - **Trocar `checkout_url` depois de gravado é recusado (`cobranca_imutavel`).** O endereço entra junto com a troca de estado (`criando` para `aguardando`) num único `UPDATE`; o CHECK `cobrancas_checkout_juntos` mantém `checkout_id` e `checkout_url` juntos. Origem: B1 PR C1, etapa 3, 24/12/2026.
 - **Leitura de `cobrancas` sem `comEmpresa` volta vazia, não com erro** (FORCE RLS). Se a página lesse assim, daria 404 para uma referência que existe. Origem: B1 PR C1, etapa 3, 24/12/2026.
 - **Pix antigo e "sim" novo pelo mesmo orçamento: um só ganha, e o perdedor sai com `orcamento_usado`.** Nos dois desfechos, ao fim de cada rodada há exatamente uma proposta `confirmada` com `orcamento_liberado_em` nulo. Medido em C1-6 e C1-6b, 20 rodadas cada. Origem: B1 PR C1, etapa 2b, 24/12/2026.
+- **`UPDATE` do dono em `cobrancas` não acha linha e não dá erro.** Com FORCE RLS, o dono não enxerga a linha (ver a linha acima), e o `UPDATE` termina com zero linhas alteradas. Para mudar `cobrancas` num teste, grave pelo `comEmpresa` do app. Origem: B1 PR C2, correção 1, 24/12/2026.
+- **Reserva vencida não se cria mudando o prazo depois.** O ator de pagamento não tem `UPDATE` em `cobrancas.reserva_ate`, e o CHECK `cobrancas_reserva_depois_de_criar` exige `reserva_ate > criado_em`. Para testar reserva vencida, semeie a cobrança já com as datas no passado. Origem: B1 PR C2, correção 2, 24/12/2026.
 
 ## Testes
 
@@ -99,6 +101,13 @@ Armadilhas já medidas neste repositório, com origem e data. Só entra o que fo
 - **`donoQuery` devolve o array de linhas, não `{rows}`.** Origem: B1 PR C1, etapas 2 e 3, 24/12/2026.
 - **Nome curto de profissional dentro do nome padrão da empresa de teste casa por substring.** Em `P3-4`, a empresa virou outro nome para o teste de página. Origem: B1 PR C1, etapa 3, 24/12/2026.
 - **POST de mesma origem para rota não registrada responde 403 "Formulário expirado", não 404.** A guarda de CSRF roda antes da rota. Teste de rota que só existe com simulador precisa esperar 403. Origem: B1 PR C1, etapa 3, 24/12/2026.
+
+- **Conversa de teste com conta de produção não tem link.** O simulador marca a conversa como teste; com conta de produção, a situação da reserva vira `teste` e o texto sai com "Este é um teste: nenhuma cobrança foi aberta.", sem endereço. Para ver o link num teste de conversa, a conta tem de ser de teste. Origem: B1 PR C2, etapa 2, 24/12/2026.
+- **Verificador da suíte não pode usar a função da guarda.** Se a suíte confere a afirmação de pagamento com a mesma `afirmaPagamento` da guarda, ela deixa passar o que a guarda deixa passar, e "0 violações" não prova nada. A suíte tem lista própria em `suite/roteiros-pagamento/comum.ts`. Origem: B1 PR C2, revisão 1, 24/12/2026.
+- **Agenda injetada nos testes esconde ligação quebrada.** Com a agenda injetada, a montagem que liga `cobranca` em `canal.ts` e em `main.ts` pode quebrar sem falhar teste nenhum: o recurso some em produção com a CI verde. Os mutantes dessas duas ligações só morreram depois da correção 1. Origem: B1 PR C2, revisão 1, 24/12/2026.
+- **Mês trocado em `Date.UTC` passa sem erro em fevereiro.** Se o mês entra de 1 a 12 em vez de 0 a 11, a data cai no mês seguinte. Fevereiro de 2027 tem 28 dias, múltiplo de 7, então o dia da semana não muda e o teste não vê. Teste de dia da semana precisa de data de mês com 30 ou 31 dias. Origem: B1 PR C2, etapa 1 (mutante G19), 24/12/2026.
+- **Reserva semeada sem `checkout: true` fica com a cobrança em `criando`.** Nesse estado a reserva não conta como aguardando para a guarda, e o teste pode passar sem exercitar nada. Semeie com `checkout: true` quando o teste depende de pagamento aguardando. Origem: B1 PR C2, correção 1, 24/12/2026.
+- **`custoMicrocentavos` é `bigint`, e `JSON.stringify` da execução falha.** Quem serializa a execução da suíte precisa de um substituto para `bigint`. Origem: B1 PR C2, etapa 3, 24/12/2026.
 
 ## Código do Modo Dono e das respostas
 
@@ -175,6 +184,9 @@ Armadilhas já medidas neste repositório, com origem e data. Só entra o que fo
 - **A espera de 3 s da fila vale para o "sim" e, na oferta de ligar, para o "não".** Em teste, passe `esperaDoResumoDaFilaMs: 0`. `envelhecerAcao` recua só a ação, não as mensagens. Origem: idem. Complemento, 2.1c-3 PR C, 24/12/2026: a espera conta da `criadaEm` da ação, que é o momento do resumo, e não da mensagem do dono (`limiteDoSim`, `laco-dono.ts`). Como `envelhecerAcao` recua essa hora, ele encurta a espera em teste; para testar o "sim" cedo, não envelheça a ação.
 - **Para duas mensagens do dono no mesmo turno em teste**, use um gancho em `pendentesDoDono` (EL66). Origem: idem.
 - **Variável `SECRETARIA_*` nova quebra `secretaria-modelo.test.ts`**, que compara a configuração inteira. Origem: idem (só a CI pegou).
+
+- **`reservasDoCliente` não traz reserva paga, cancelada nem confirmada.** Só traz `abrindo`, `teste`, `aguardando`, `vencida` e `devolvida`; `vencida` e `devolvida` só nas últimas 24 h, e `vencida` só se a cobrança chegou a ter endereço. Quem testa a releitura do link não pode esperar ver nela uma reserva paga ou cancelada. Origem: B1 PR C2, correção 2, 24/12/2026.
+- **A referência do link tem dígitos que podem ser lidos como valor em reais.** Um trecho como "9 reais" dentro do endereço da página virou valor; medido na revisão 2, 3 em 200.000 referências sorteadas. Ao ler valores numa resposta, tire os endereços antes. Origem: B1 PR C2, correção 1 e revisão 2, 24/12/2026.
 
 ## Ambiente de nuvem (sessões do Claude)
 
