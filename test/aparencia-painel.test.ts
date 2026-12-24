@@ -342,3 +342,31 @@ describe("A1.20 revisão: nome do negócio no cabeçalho em todas as telas da em
     }
   });
 });
+
+describe("A1.21 2ª revisão: o que a página envia e as bordas do pedido", () => {
+  it("cada cor pronta é um botão que envia `pronta` com o valor da lista", async () => {
+    const s = await logadoComo("dono@a.test");
+    const r = await obter(s, "/painel/aparencia");
+    for (const c of CORES_SUGERIDAS) {
+      expect(r.body, c.nome).toContain(`<button type="submit" name="pronta" value="${c.cor}"`);
+    }
+  });
+
+  it("só a cor pronta, sem estilo, dá 400; cor vazia vale como ausente", async () => {
+    const s = await logadoComo("dono@a.test");
+    expect((await obter(s, "/painel/aparencia?pronta=%231565c0")).statusCode).toBe(400);
+    const vazia = await obter(s, "/painel/aparencia?estilo=delicado&cor=");
+    expect(vazia.statusCode).toBe(200);
+    expect(vazia.body).toContain('href="/tema/v1/8a6f5a.css"');
+  });
+
+  it("em /admin, o nome só aparece enquanto o administrador atua na empresa", async () => {
+    await contaComSenha(a.dono, { email: "adm@ax.test", papel: "admin_axiordos", nome: "Admin" });
+    const s = await logadoComo("adm@ax.test");
+    expect((await obter(s, "/admin")).body).not.toContain("ax-cab-negocio");
+    await postarLogado(s, "/admin/atuar", { empresa_id: empA });
+    expect((await obter(s, "/admin")).body).toContain(
+      '<span class="ax-cab-negocio">Salão da Ju</span>',
+    );
+  });
+});
