@@ -60,7 +60,11 @@ const PERMITIDOS_SEC_ORC = [
   "../armazenamento/fotos.ts",
   "../seguranca/cifra.ts",
 ];
-const PERMITIDOS_PAINEL = [...PERMITIDOS_SEC_ORC, "./secretaria-orcamentos.ts"];
+const PERMITIDOS_PAINEL = [
+  ...PERMITIDOS_SEC_ORC,
+  "./secretaria-orcamentos.ts",
+  "./entrega-cliente.ts",
+];
 
 describe("OA25a. imports dos módulos novos", () => {
   it("secretaria-orcamentos.ts só importa a lista combinada, dominio/* e nada de fora do projeto", () => {
@@ -174,7 +178,10 @@ describe("OA25b. a porta da transação e o ator de cada gravação", () => {
     expect(sec).toMatch(/CLASSE_TRAVA_ORCAMENTOS = 7304/);
     const painel = semComentarios(ler(PAINEL));
     expect(painel).not.toMatch(/pg_advisory/);
-    expect(painel).toMatch(/proximoSeqNaTransacao\(/);
+    // A entrega (e o `seq` pela 7302) saiu para `entrega-cliente.ts`, que também não tem trava própria.
+    const entrega = semComentarios(ler("src/db/entrega-cliente.ts"));
+    expect(entrega).toMatch(/proximoSeqNaTransacao\(/);
+    expect(entrega).not.toMatch(/pg_advisory/);
     const conversas = semComentarios(ler("src/db/secretaria-conversas.ts"));
     expect(conversas).toMatch(/CLASSE_TRAVA_CONVERSA = 7302/);
     expect(conversas).toMatch(/export async function proximoSeqNaTransacao/);

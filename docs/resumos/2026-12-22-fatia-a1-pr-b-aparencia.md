@@ -12,7 +12,7 @@ Plano: `planos/personalizacao-estilo-cor-plano-tecnico.md` (seções 5 e 6). Bas
 - `src/db/aparencia.ts`: `lerAparencia` (tema e nome numa leitura); `lerTema` continua como antes.
 - `src/web/guardas.ts`: a aparência da empresa (tema e nome) é lida uma vez por requisição; `negocioDaRequisicao` novo; os 7 chamadores de `renderizarPagina` passam `negocio`.
 - `src/web/estatico/amostras.css`: as oito cores de atalho (ver desvios).
-- Documentação: `premissas.md` (seção 4 atualizada e R21 na tabela), `decisoes.md` (seção 26), `fatos-da-base.md` (dois fatos novos).
+- Documentação: `premissas.md` (seção 4 atualizada e R21 na tabela), `decisoes.md` (seção 31), `fatos-da-base.md` (dois fatos novos).
 
 ## Desvios do plano
 - **Amostras em `amostras.css`, não em `painel.css`.** O próprio plano pede que `painel.css` não tenha cor em hexadecimal (`aparencia-css.test.ts`). Motivo registrado em `decisoes.md`.
@@ -39,3 +39,12 @@ Registrados em `docs/fatos-da-base.md`: mutante de `||` por `&&` só morre com p
 - Cache de `/estatico` de 1 hora em produção: depois da implantação, páginas podem usar o `tokens.css` antigo por até 1 hora. Sem risco de segurança.
 - A letra da marca sobre o realce segue sem 4,5 garantido (limite da PR A); nenhuma tela usa esse par.
 - Impressão não foi revista nesta PR.
+
+## Revisão do Opus (24/12/2026, commit 98aca14) e correções
+- Conflito com a main (decisões e painel.css): resolvido mantendo os dois lados. A seção desta fatia virou 31 (26 é da B1, 27 a 30 da main).
+- Cor pronta ignorava o estilo marcado: os atalhos viraram botões de envio (`name="pronta"`), e `pronta` vale mais que `cor`.
+- Cor repetida na URL dava cor padrão com 200: agora dá 400. Só ausente ou vazio conta como "sem cor".
+- `negocio` virou obrigatório em `OpcoesPagina`; as telas sem empresa passam `null` de forma explícita.
+- Testes novos (`A1.19` e `A1.20`): cor pronta com estilo marcado, cor repetida, publicar pelos campos da prévia, link de exemplo com a cor, seletor e estilo do publicado, nome da cor, e nome no cabeçalho nas oito telas da empresa para o dono e para o administrador atuando. Mutantes desta rodada: `||` por `&&` (8 testes), precedência de `pronta` invertida (1), `negocio: null` na tela Aparência (2); todos mortos.
+- Documentação: referências de seção corrigidas; a frase "R21 fica reservada" saiu.
+

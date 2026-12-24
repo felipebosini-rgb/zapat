@@ -1384,7 +1384,7 @@ describe("OA15. proposta de marcação com orçamento", () => {
     expect(estado[0]?.estado).toBe("cancelado");
   });
 
-  it("orçamento já usado por outra confirmação: o índice único vira 'indisponivel', sem agendamento a mais", async () => {
+  it("orçamento já usado por outra confirmação: o índice único vira 'orcamento_usado', sem agendamento a mais", async () => {
     const c = await cena();
     const orc = await aceitarMechas(c, 35_000);
     const um = await proporOk(s, c, c.conv, dia(), "10:00", opcoes(c, c.mechas));
@@ -1406,7 +1406,7 @@ describe("OA15. proposta de marcação com orçamento", () => {
     );
     const segundaId = copia.rows[0]?.id as string;
     const r = await confirmar(s, c.conv, segundaId);
-    expect(r).toEqual({ ok: false, motivo: "indisponivel" });
+    expect(r).toEqual({ ok: false, motivo: "orcamento_usado" });
     expect(await agendamentosDe(a, c.empresa)).toHaveLength(1);
     const confirmadas = await lerComoDono<{ n: number }>(
       a,

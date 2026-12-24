@@ -34,8 +34,11 @@ export async function executarPlano(
 ): Promise<Execucao[]> {
   const tarefas: Array<{ readonly variante: Variante; readonly indice: number }> = [];
   for (const variante of variantesDe(args)) {
-    for (const [indice] of args.roteiros.entries()) {
-      tarefas.push({ variante, indice });
+    // Cada repetição é uma execução separada: o relatório lista todas (uma linha por falha).
+    for (let repeticao = 0; repeticao < args.repeticoes; repeticao += 1) {
+      for (const [indice] of args.roteiros.entries()) {
+        tarefas.push({ variante, indice });
+      }
     }
   }
   const resultados: Array<Execucao | undefined> = new Array(tarefas.length).fill(undefined);
@@ -99,6 +102,7 @@ export async function rodarSuite(
     esforcos: args.esforcos,
     avisos: args.avisos,
     roteiros: args.roteiros.length,
+    ...(args.repeticoes > 1 ? { repeticoes: args.repeticoes } : {}),
     conjunto: args.conjunto,
     banco: deps.banco,
     geradoEm: (deps.agora ?? (() => new Date()))(),

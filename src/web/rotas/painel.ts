@@ -3,10 +3,12 @@ import { contarEsperandoRecebido } from "../../db/financeiro-dia.ts";
 import { comEmpresa } from "../../db/index.ts";
 import { contarMarcacoesDoLinkHoje } from "../../db/link-resumo.ts";
 import { contarEsperando } from "../../db/orcamentos-painel.ts";
+import { contarPerguntas } from "../../db/respostas.ts";
 import { lerSituacao } from "../../db/secretaria-ligar.ts";
 import { contarAvisos } from "../../db/secretaria-painel.ts";
 import type { EmpresaId } from "../../dominio/empresa-id.ts";
 import {
+  minimoCompleto,
   TEXTO_AVISO_DESLIGADA,
   TEXTO_AVISO_DESLIGADA_EXPLICA,
   TEXTO_AVISO_PARADA,
@@ -24,7 +26,7 @@ import { type HtmlSeguro, html } from "../html.ts";
 import { renderizarPagina } from "../layout.ts";
 import { navegacaoDoPainel } from "../navegacao.ts";
 import { csrfParaFormulario } from "../protecao.ts";
-import { textoDaCota, textoDeConversasQuePrecisam } from "../secretaria-comum.ts";
+import { textoDaCota, textoDeConversasQuePrecisam, textoDePerguntas } from "../secretaria-comum.ts";
 import { empresaEfetiva, type SessaoAtual } from "../sessao.ts";
 import { textoDaContagem } from "./link-painel.ts";
 
@@ -109,11 +111,15 @@ async function avisoDaSecretaria(
   empresaId: EmpresaId,
 ): Promise<HtmlSeguro | ""> {
   try {
-    const { precisaDoDono, cota } = await contarAvisos(empresaId);
-    if (precisaDoDono === 0 && cota === null) {
+    const [{ precisaDoDono, cota }, perguntas] = await Promise.all([
+      contarAvisos(empresaId),
+      contarPerguntas(empresaId),
+    ]);
+    if (precisaDoDono === 0 && cota === null && perguntas === 0) {
       return "";
     }
-    return html`${precisaDoDono > 0 ? html`<p class="ax-nota"><strong>${textoDeConversasQuePrecisam(precisaDoDono)}</strong> <a href="/painel/secretaria/avisos">Ver avisos</a></p>` : ""}${cota === null ? "" : html`<p class="ax-nota">${textoDaCota(cota)} <a href="/painel/secretaria/avisos">Ver avisos</a></p>`}`;
+    // As perguntas de clientes têm frase e link próprios: não entram em "N conversas precisam de você".
+    return html`${precisaDoDono > 0 ? html`<p class="ax-nota"><strong>${textoDeConversasQuePrecisam(precisaDoDono)}</strong> <a href="/painel/secretaria/avisos">Ver avisos</a></p>` : ""}${cota === null ? "" : html`<p class="ax-nota">${textoDaCota(cota)} <a href="/painel/secretaria/avisos">Ver avisos</a></p>`}${perguntas > 0 ? html`<p class="ax-nota"><strong>${textoDePerguntas(perguntas)}</strong> <a href="/painel/secretaria/respostas">Responder</a></p>` : ""}`;
   } catch (erro) {
     const nome = (erro as { name?: unknown }).name;
     req.log.warn(
@@ -137,7 +143,12 @@ async function avisoDaLigacao(req: FastifyRequest, empresaId: EmpresaId): Promis
     const texto = situacao.ligada
       ? html`<strong>${TEXTO_AVISO_PARADA}</strong> ${textoDasFaltas(situacao.minimo)}.`
       : html`<strong>${TEXTO_AVISO_DESLIGADA}</strong> ${TEXTO_AVISO_DESLIGADA_EXPLICA}`;
-    return html`<p class="ax-nota">${texto} <a href="/painel/secretaria">Ver a secretária</a></p>`;
+    // Sem o mínimo completo, o link leva à página que ensina a montar a secretária (Começar). O espaço
+    // antes dele separa os dois links (sem ele, o HTML sai colado: "Ver a secretáriaComeçar").
+    const comecar = minimoCompleto(situacao.minimo)
+      ? ""
+      : html` <a href="/painel/secretaria/comecar">Começar</a>`;
+    return html`<p class="ax-nota">${texto} <a href="/painel/secretaria">Ver a secretária</a>${comecar}</p>`;
   } catch (erro) {
     const nome = (erro as { name?: unknown }).name;
     req.log.warn(

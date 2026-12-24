@@ -87,6 +87,13 @@ export function textoDeConversasQuePrecisam(n: number): string {
   return n === 1 ? "1 conversa precisa de você" : `${n} conversas precisam de você`;
 }
 
+/** "1 pergunta de cliente esperando a sua resposta" / "3 perguntas de clientes esperando a sua resposta". */
+export function textoDePerguntas(n: number): string {
+  return n === 1
+    ? "1 pergunta de cliente esperando a sua resposta"
+    : `${n} perguntas de clientes esperando a sua resposta`;
+}
+
 export function textoDaCota(cota: "cota_80" | "cota_100"): string {
   return cota === "cota_100"
     ? "Você usou todas as conversas do seu plano neste mês. A secretária continua atendendo, e as conversas a mais ficam registradas para a fatura seguinte."

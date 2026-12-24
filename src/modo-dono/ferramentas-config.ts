@@ -12,6 +12,7 @@ import type {
   EntradaMudanca,
   MotivoRecusaDono,
   ProfissionalDaConfiguracao,
+  ServicoDaConfiguracao,
 } from "../db/modo-dono-acoes.ts";
 import {
   AGENDAMENTO_MAX_MINUTOS,
@@ -27,7 +28,14 @@ import {
   haSobreposicao,
   type Intervalo,
 } from "../dominio/horarios.ts";
-import type { TipoPreco } from "../dominio/orcamentos.ts";
+import { type Minimo, minimoCompleto, textoDasFaltas } from "../dominio/ligar-secretaria.ts";
+import { SERVICOS_POR_PROFISSIONAL_MAX } from "../dominio/mudancas.ts";
+import {
+  lerPerguntas,
+  PERGUNTA_ORCAMENTO_MAX,
+  PERGUNTAS_POR_SERVICO_MAX,
+  type TipoPreco,
+} from "../dominio/orcamentos.ts";
 import { INFORMACOES_NEGOCIO_MAX, lerNomeAtendente } from "../dominio/secretaria.ts";
 import type { AmbienteFerramentasDono } from "./ferramentas-dono.ts";
 import {
@@ -37,16 +45,25 @@ import {
   dizerHorario,
   dizerPreco,
   type LinhaDePreco,
+  type LinhaDeServicoInicial,
   type ModoDoTexto,
   type MotivoPrecoDoDono,
+  minutosEscritos,
   montarAtendimento,
   montarDesconto,
+  montarEquipe,
   montarHorario,
   montarInformacao,
+  montarLigacao,
+  montarPerguntas,
   montarPreco,
+  montarSemana,
   montarServico,
   montarServicoNovo,
+  montarServicosIniciais,
   NOME_DO_DIA_NO_TEXTO,
+  type PedidoDeDia,
+  type PessoaDaEquipe,
   perguntaDeDiaAmbiguo,
   type QuemFaz,
   type ResultadoMontagem,
@@ -61,7 +78,7 @@ import {
 import { conferirPorcentagemDoDono } from "./porcentagem-do-dono.ts";
 import { conferirValorDoDono } from "./valor-do-dono.ts";
 
-/** As 8 ferramentas de configuração (os nomes novos da PR C). */
+/** As ferramentas de configuração: as 8 da PR C e as 5 da configuração guiada (etapa 1). */
 export type NomeFerramentaDeConfig =
   | "ver_configuracao"
   | "preparar_preco"
@@ -70,11 +87,22 @@ export type NomeFerramentaDeConfig =
   | "preparar_horario"
   | "preparar_desconto"
   | "preparar_informacao"
-  | "preparar_atendente";
+  | "preparar_atendente"
+  | "preparar_equipe"
+  | "preparar_perguntas_orcamento"
+  | "preparar_ligacao"
+  | "preparar_servicos_iniciais"
+  | "preparar_semana";
 
 export type ResultadoDeConfig =
   | { readonly tipo: "dados"; readonly dados: Record<string, unknown> }
-  | { readonly tipo: "recusa"; readonly codigo: string; readonly orientacao: string }
+  /** `frase` só vem em `nada_muda`: a frase que o dono ouve dita pelo sistema (acerto 5). */
+  | {
+      readonly tipo: "recusa";
+      readonly codigo: string;
+      readonly orientacao: string;
+      readonly frase?: string;
+    }
   | { readonly tipo: "motivo"; readonly motivo: MotivoRecusaDono }
   | { readonly tipo: "preparar"; readonly entrada: EntradaMudanca };
 
@@ -150,6 +178,36 @@ const FALTA_VALOR_SEM_TABELA =
 const VALOR_SOBRANDO =
   "Sob orçamento não tem preço de tabela. Confirme com o dono se é sob orçamento (sem valor) ou preço fixo.";
 
+// Configuração guiada (etapa 1): equipe, perguntas, ligação, serviços iniciais e semana.
+const RESUMO_GRANDE_EQUIPE =
+  "O resumo ficou grande demais para confirmar por mensagem. Diga ao dono: Mande menos pessoas por vez ou use o painel, em Profissionais.";
+const ENTRADA_DA_PESSOA =
+  "Para cada pessoa, mande o código P de quem já está na equipe ou o nome de quem é novo, um dos dois.";
+const NOME_INVALIDO_PESSOA = "O nome da pessoa precisa ter de 1 a 120 letras, numa linha só.";
+const PESSOA_REPETIDA = "A mesma pessoa apareceu duas vezes. Mande cada pessoa uma vez só.";
+const SEM_SERVICO_ATIVO =
+  "Ainda não há serviço cadastrado. Cadastre os serviços antes e diga isso ao dono.";
+const PESSOA_DESATIVADA =
+  "Já existe uma pessoa com esse nome, fora da equipe. Reativar é só no painel, em Profissionais. Diga isso ao dono.";
+const FALTA_SERVICO_DA_PESSOA =
+  "Pergunte ao dono quais serviços essa pessoa faz. Tirar todos os serviços de alguém é só no painel.";
+const FAZ_TUDO_COM_LISTA =
+  "Quando a pessoa faz tudo, mande servicos vazia. Se ela não faz algum serviço, mande faz_tudo false e a lista.";
+/** Nome de quem já está na equipe: manda usar o código (o código vem da conversa, não do modelo). */
+const essaPessoaJaEsta = (codigo: string): string =>
+  `Essa pessoa já está na equipe (código ${codigo}). Use o código dela no lugar do nome.`;
+const PERGUNTA_COM_TEXTO_INVALIDO = `Cada pergunta tem de 1 a ${PERGUNTA_ORCAMENTO_MAX} letras, numa linha só, e são no máximo ${PERGUNTAS_POR_SERVICO_MAX}.`;
+const PERGUNTA_COM_VALOR = "Pergunta com preço ou porcentagem não entra. Diga isso ao dono.";
+const DIA_REPETIDO = "O mesmo dia apareceu duas vezes. Mande cada dia uma vez só.";
+/** Nome de serviço repetido dentro da mesma lista (sem o prefixo "No serviço"). */
+const NOME_REPETIDO_NA_LISTA = (nome: string): string =>
+  `O serviço ${nome} apareceu duas vezes. Mande cada serviço uma vez só.`;
+/** Ligar com o mínimo incompleto: diz o que falta (as faltas vêm de `textoDasFaltas`). */
+const orientacaoDoMinimo = (minimo: Minimo): string =>
+  `Ainda não dá para ligar: ${textoDasFaltas(minimo)}. Diga isso ao dono e pergunte o que falta.`;
+const FALTA_PROFISSIONAL_DA_LISTA = (nomes: string): string =>
+  `Pergunte ao dono quem faz esses serviços (${nomes}).`;
+
 /**
  * Todos os textos fixos que a configuração devolve ao modelo (orientações e recusas). A varredura
  * da guarda de "afirma que gravou" (rodada 2, 4.5) percorre esta lista: cada texto tem de passar.
@@ -182,6 +240,21 @@ export const TEXTOS_FIXOS_DE_CONFIG: readonly string[] = [
   NOME_REPETIDO_OUTRO,
   LIMITE_ZERO,
   VALOR_SOBRANDO,
+  RESUMO_GRANDE_EQUIPE,
+  ENTRADA_DA_PESSOA,
+  NOME_INVALIDO_PESSOA,
+  PESSOA_REPETIDA,
+  SEM_SERVICO_ATIVO,
+  PESSOA_DESATIVADA,
+  FALTA_SERVICO_DA_PESSOA,
+  FAZ_TUDO_COM_LISTA,
+  essaPessoaJaEsta("P1"),
+  PERGUNTA_COM_TEXTO_INVALIDO,
+  PERGUNTA_COM_VALOR,
+  DIA_REPETIDO,
+  NOME_REPETIDO_NA_LISTA("Corte"),
+  orientacaoDoMinimo({ nome: false, servico: false, horario: false, profissional: false }),
+  FALTA_PROFISSIONAL_DA_LISTA("Ju, Bia"),
 ];
 
 // ---------------------------------------------------------------------------------------------
@@ -199,7 +272,12 @@ const motivo = (m: MotivoRecusaDono): ResultadoDeConfig => ({ tipo: "motivo", mo
 /** A montagem vira o resultado da ferramenta: nada muda vira recusa; grande demais vira recusa; senão prepara. */
 function daMontagem(r: ResultadoMontagem, orientacaoSeGrande: string): ResultadoDeConfig {
   if (r.tipo === "nada_muda") {
-    return recusa("nada_muda", `Diga ao dono, com estas palavras: ${r.frase}`);
+    return {
+      tipo: "recusa",
+      codigo: "nada_muda",
+      orientacao: `Diga ao dono, com estas palavras: ${r.frase}`,
+      frase: r.frase,
+    };
   }
   if (!cabeNoResumo(r.entrada.resumo)) {
     return recusa("resumo_grande", orientacaoSeGrande);
@@ -243,8 +321,19 @@ function verConfiguracao(cfg: ConfiguracaoDoDono, assunto: string): ResultadoDeC
             preco: dizerPreco(s.tipoPreco, s.precoCentavos),
             forma: s.tipoPreco,
             situacao: s.ativo ? "ativo" : "desativado",
+            // Só quando tem alguma pergunta (configuração guiada, etapa 1).
+            ...(s.perguntasDoOrcamento.length > 0
+              ? { perguntas_do_orcamento: [...s.perguntasDoOrcamento] }
+              : {}),
           })),
-          profissionais: cfg.profissionais.map((p) => ({ codigo: p.codigo, nome: p.nome })),
+          profissionais: cfg.profissionais.map((p) => ({
+            codigo: p.codigo,
+            nome: p.nome,
+            // Códigos S dos serviços ATIVOS que a pessoa faz.
+            faz: cfg.servicos
+              .filter((s) => s.ativo && p.servicoIds.includes(s.id))
+              .map((s) => s.codigo),
+          })),
         },
       };
     case "horarios":
@@ -285,6 +374,11 @@ function verConfiguracao(cfg: ConfiguracaoDoDono, assunto: string): ResultadoDeC
           tom: cfg.atendimento.tom,
           endereco: cfg.endereco,
           diz_quanto_custa: cfg.atendimento.informarPrecos,
+          ligada: cfg.ligacao.ligada,
+          // Só quando falta algo para ligar.
+          ...(textoDasFaltas(cfg.ligacao.minimo) !== ""
+            ? { falta_para_ligar: textoDasFaltas(cfg.ligacao.minimo) }
+            : {}),
         },
       };
   }
@@ -359,6 +453,102 @@ function prepararPreco(
 // preparar_servico_novo (3.5)
 // ---------------------------------------------------------------------------------------------
 
+/** O resultado de conferir um serviço novo: o preço, ou o código e a orientação da recusa. */
+type ConferidoServicoNovo =
+  | { readonly ok: true; readonly precoCentavos: number }
+  | { readonly ok: false; readonly codigo: string; readonly orientacao: string };
+
+/**
+ * Confere duração, forma, preço e nome já existente de um serviço novo (o nome já foi lido). Serve a
+ * `preparar_servico_novo` e, serviço a serviço, a `preparar_servicos_iniciais`: mesma regra, mesmos textos.
+ * `mensagens` são as que valem para o preço (o turno, ou a janela).
+ */
+function conferirServicoNovo(
+  cfg: ConfiguracaoDoDono,
+  nome: string,
+  duracao: number,
+  tipo: TipoPreco,
+  valor: string | undefined,
+  mensagens: readonly string[],
+): ConferidoServicoNovo {
+  if (duracao < AGENDAMENTO_MIN_MINUTOS || duracao > AGENDAMENTO_MAX_MINUTOS) {
+    return { ok: false, codigo: "duracao_invalida", orientacao: DURACAO_INVALIDA };
+  }
+  let precoCentavos = 0;
+  if (tipo === "sob_orcamento") {
+    if (valor !== undefined) {
+      return { ok: false, codigo: "valor_sobrando", orientacao: VALOR_SOBRANDO };
+    }
+  } else if (valor === undefined) {
+    return { ok: false, codigo: "falta_valor", orientacao: FALTA_VALOR };
+  } else {
+    const conferido = conferirPrecoDoDono(valor, mensagens);
+    if (!conferido.ok) {
+      return {
+        ok: false,
+        codigo: conferido.motivo,
+        orientacao: ORIENTACAO_DO_PRECO[conferido.motivo],
+      };
+    }
+    precoCentavos = conferido.centavos;
+  }
+  const igual = cfg.servicos.find((s) => s.nome.toLowerCase() === nome.toLowerCase());
+  if (igual !== undefined) {
+    if (igual.ativo) {
+      return { ok: false, codigo: "nome_repetido", orientacao: NOME_REPETIDO_NOVO };
+    }
+    return {
+      ok: false,
+      codigo: "servico_desativado_existe",
+      orientacao: `Já existe um serviço com esse nome, fora de uso (código ${igual.codigo}). Pergunte ao dono se quer reativar; se sim, use preparar_servico com situacao ativo.`,
+    };
+  }
+  return { ok: true, precoCentavos };
+}
+
+/** Quem faz o serviço (ou os serviços): a escolha, a pergunta de quem faz, ou a recusa. */
+type EscolhaDeQuemFaz =
+  | { readonly tipo: "ok"; readonly quemFaz: QuemFaz }
+  | { readonly tipo: "falta"; readonly nomes: string }
+  | { readonly tipo: "recusa"; readonly resultado: ResultadoDeConfig };
+
+/**
+ * A lista de códigos P vale se não repete e todos são de profissional ativo. Sem lista: o único
+ * profissional ativo faz; nenhum ativo deixa sem equipe; vários ativos pedem a pergunta.
+ */
+function escolherQuemFaz(cfg: ConfiguracaoDoDono, codigos: readonly string[]): EscolhaDeQuemFaz {
+  if (new Set(codigos).size !== codigos.length) {
+    return { tipo: "recusa", resultado: recusa("entrada_invalida", ENTRADA_INVALIDA) };
+  }
+  const escolhidos: ProfissionalDaConfiguracao[] = [];
+  for (const codigo of codigos) {
+    const profissional = cfg.profissionais.find((p) => p.codigo === codigo);
+    if (profissional === undefined) {
+      return { tipo: "recusa", resultado: motivo("codigo_desconhecido") };
+    }
+    escolhidos.push(profissional);
+  }
+  const ativos = cfg.profissionais;
+  const unico = ativos[0];
+  if (escolhidos.length > 0) {
+    return {
+      tipo: "ok",
+      quemFaz: {
+        tipo: "lista",
+        ids: escolhidos.map((p) => p.id),
+        nomes: escolhidos.map((p) => p.nome),
+      },
+    };
+  }
+  if (ativos.length === 0) {
+    return { tipo: "ok", quemFaz: { tipo: "nenhum" } };
+  }
+  if (ativos.length === 1 && unico !== undefined) {
+    return { tipo: "ok", quemFaz: { tipo: "unico", id: unico.id, nome: unico.nome } };
+  }
+  return { tipo: "falta", nomes: ativos.map((p) => p.nome).join(", ") };
+}
+
 function prepararServicoNovo(
   amb: AmbienteFerramentasDono,
   cfg: ConfiguracaoDoDono,
@@ -368,82 +558,102 @@ function prepararServicoNovo(
   if (nome === null || textoTemFecho(nome)) {
     return recusa("nome_invalido", NOME_INVALIDO_SERVICO);
   }
-  const duracao = e.duracao_min as number;
-  if (duracao < AGENDAMENTO_MIN_MINUTOS || duracao > AGENDAMENTO_MAX_MINUTOS) {
-    return recusa("duracao_invalida", DURACAO_INVALIDA);
-  }
   const tipo = e.tipo as TipoPreco;
-  const valor = texto(e, "valor_escrito_pelo_dono");
-  let precoCentavos = 0;
-  if (tipo === "sob_orcamento") {
-    if (valor !== undefined) {
-      return recusa("valor_sobrando", VALOR_SOBRANDO);
-    }
-  } else if (valor === undefined) {
-    return recusa("falta_valor", FALTA_VALOR);
-  } else {
-    const conferido = conferirPrecoDoDono(valor, amb.mensagensDoDono);
-    if (!conferido.ok) {
-      return recusa(conferido.motivo, ORIENTACAO_DO_PRECO[conferido.motivo]);
-    }
-    precoCentavos = conferido.centavos;
+  const conferido = conferirServicoNovo(
+    cfg,
+    nome,
+    e.duracao_min as number,
+    tipo,
+    texto(e, "valor_escrito_pelo_dono"),
+    amb.mensagensDoDono,
+  );
+  if (!conferido.ok) {
+    return recusa(conferido.codigo, conferido.orientacao);
   }
-  const igual = cfg.servicos.find((s) => s.nome.toLowerCase() === nome.toLowerCase());
-  if (igual !== undefined) {
-    if (igual.ativo) {
-      return recusa("nome_repetido", NOME_REPETIDO_NOVO);
-    }
-    return recusa(
-      "servico_desativado_existe",
-      `Já existe um serviço com esse nome, fora de uso (código ${igual.codigo}). Pergunte ao dono se quer reativar; se sim, use preparar_servico com situacao ativo.`,
-    );
+  const escolha = escolherQuemFaz(cfg, e.profissionais as string[]);
+  if (escolha.tipo === "recusa") {
+    return escolha.resultado;
   }
-  const codigos = e.profissionais as string[];
-  if (new Set(codigos).size !== codigos.length) {
-    return recusa("entrada_invalida", ENTRADA_INVALIDA);
-  }
-  const escolhidos: ProfissionalDaConfiguracao[] = [];
-  for (const codigo of codigos) {
-    const profissional = cfg.profissionais.find((p) => p.codigo === codigo);
-    if (profissional === undefined) {
-      return motivo("codigo_desconhecido");
-    }
-    escolhidos.push(profissional);
-  }
-  const ativos = cfg.profissionais;
-  let quemFaz: QuemFaz;
-  const unico = ativos[0];
-  if (escolhidos.length > 0) {
-    quemFaz = {
-      tipo: "lista",
-      ids: escolhidos.map((p) => p.id),
-      nomes: escolhidos.map((p) => p.nome),
-    };
-  } else if (ativos.length === 0) {
-    quemFaz = { tipo: "nenhum" };
-  } else if (ativos.length === 1 && unico !== undefined) {
-    quemFaz = { tipo: "unico", id: unico.id, nome: unico.nome };
-  } else {
-    const nomes = ativos.map((p) => p.nome).join(", ");
+  if (escolha.tipo === "falta") {
     // Sob orçamento não tem preço para repetir (B2).
     return recusa(
       "falta_profissional",
       tipo === "sob_orcamento"
-        ? `Pergunte ao dono quem faz o serviço (${nomes}).`
-        : `Pergunte ao dono quem faz o serviço (${nomes}) e peça para escrever o preço de novo na mesma mensagem.`,
+        ? `Pergunte ao dono quem faz o serviço (${escolha.nomes}).`
+        : `Pergunte ao dono quem faz o serviço (${escolha.nomes}) e peça para escrever o preço de novo na mesma mensagem.`,
     );
   }
   return daMontagem(
     montarServicoNovo({
       id: randomUUID(),
       nome,
-      duracaoMin: duracao,
+      duracaoMin: e.duracao_min as number,
       tipoPreco: tipo,
-      precoCentavos,
-      quemFaz,
+      precoCentavos: conferido.precoCentavos,
+      quemFaz: escolha.quemFaz,
     }),
     RESUMO_GRANDE_OUTRO,
   );
+}
+
+/**
+ * Cadastra de 1 a 10 serviços de uma vez (`criar_servicos`). Cada um passa pela mesma conferência de
+ * `preparar_servico_novo`; o preço é conferido contra a janela (`mensagensDaJanela`). Qualquer recusa
+ * de um serviço começa com "No serviço <nome>: " (ou com a posição, se o nome é inválido).
+ */
+function prepararServicosIniciais(
+  amb: AmbienteFerramentasDono,
+  cfg: ConfiguracaoDoDono,
+  e: Record<string, unknown>,
+): ResultadoDeConfig {
+  const servicos = e.servicos as Array<{
+    nome: string;
+    duracao_min: number;
+    tipo: TipoPreco;
+    valor_escrito_pelo_dono?: string;
+  }>;
+  const mensagens = amb.mensagensDaJanela ?? amb.mensagensDoDono;
+  const minutos = minutosEscritos(mensagens);
+  const linhas: LinhaDeServicoInicial[] = [];
+  const nomesVistos = new Set<string>();
+  for (const [indice, item] of servicos.entries()) {
+    const nome = lerTextoObrigatorio(item.nome, 120);
+    if (nome === null || textoTemFecho(nome)) {
+      return recusa("nome_invalido", `No serviço ${indice + 1}: ${NOME_INVALIDO_SERVICO}`);
+    }
+    const conferido = conferirServicoNovo(
+      cfg,
+      nome,
+      item.duracao_min,
+      item.tipo,
+      item.valor_escrito_pelo_dono,
+      mensagens,
+    );
+    if (!conferido.ok) {
+      return recusa(conferido.codigo, `No serviço ${nome}: ${conferido.orientacao}`);
+    }
+    const chave = nome.toLowerCase();
+    if (nomesVistos.has(chave)) {
+      return recusa("nome_repetido", NOME_REPETIDO_NA_LISTA(nome));
+    }
+    nomesVistos.add(chave);
+    linhas.push({
+      id: randomUUID(),
+      nome,
+      duracaoMin: item.duracao_min,
+      duracaoSugerida: !minutos.has(item.duracao_min),
+      tipoPreco: item.tipo,
+      precoCentavos: conferido.precoCentavos,
+    });
+  }
+  const escolha = escolherQuemFaz(cfg, e.profissionais as string[]);
+  if (escolha.tipo === "recusa") {
+    return escolha.resultado;
+  }
+  if (escolha.tipo === "falta") {
+    return recusa("falta_profissional", FALTA_PROFISSIONAL_DA_LISTA(escolha.nomes));
+  }
+  return daMontagem(montarServicosIniciais(linhas, escolha.quemFaz), RESUMO_GRANDE_PRECO);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -503,6 +713,12 @@ function prepararServico(cfg: ConfiguracaoDoDono, e: Record<string, unknown>): R
 // preparar_horario (3.5)
 // ---------------------------------------------------------------------------------------------
 
+/** Cada intervalo tem horas válidas e começa antes de terminar, e nenhum cruza outro (`preparar_horario` e `preparar_semana`). */
+function intervalosValidos(horas: readonly Intervalo[]): boolean {
+  const cada = horas.every((i) => ehHoraLocal(i.inicio) && ehHoraLocal(i.fim) && i.inicio < i.fim);
+  return cada && !haSobreposicao(horas);
+}
+
 async function prepararHorario(
   amb: AmbienteFerramentasDono,
   cfg: ConfiguracaoDoDono,
@@ -515,12 +731,7 @@ async function prepararHorario(
     return recusa("entrada_invalida", ENTRADA_INVALIDA);
   }
   const horas: Intervalo[] = intervalos.map((i) => ({ inicio: i.inicio, fim: i.fim }));
-  for (const i of horas) {
-    if (!ehHoraLocal(i.inicio) || !ehHoraLocal(i.fim) || i.inicio >= i.fim) {
-      return recusa("horario_invalido", HORARIO_INVALIDO);
-    }
-  }
-  if (haSobreposicao(horas)) {
+  if (!intervalosValidos(horas)) {
     return recusa("horario_invalido", HORARIO_INVALIDO);
   }
   if (e.toda_semana !== true) {
@@ -645,6 +856,33 @@ function prepararDesconto(
 // preparar_informacao (3.5)
 // ---------------------------------------------------------------------------------------------
 
+/** Para comparar texto que já está: sem acento, sem maiúscula, espaço repetido nem pontuação final. */
+function chaveDoTextoJaEscrito(t: string): string {
+  return t
+    .normalize("NFD")
+    .replace(/\p{M}/gu, "")
+    .toLowerCase()
+    .replace(/\s+/g, " ")
+    .trim()
+    .replace(/[.!?;:,]+$/u, "")
+    .trim();
+}
+
+/**
+ * O texto novo já está no texto de informações por inteiro: é o texto todo ou uma linha dele (correção
+ * 2 da PR C). Trecho parecido, como uma parte de uma linha, não conta.
+ */
+function jaEstaNoTexto(atual: string | null, novo: string): boolean {
+  if (atual === null) {
+    return false;
+  }
+  const chave = chaveDoTextoJaEscrito(novo);
+  if (chave === "") {
+    return false;
+  }
+  return [atual, ...atual.split("\n")].some((parte) => chaveDoTextoJaEscrito(parte) === chave);
+}
+
 function prepararInformacao(
   cfg: ConfiguracaoDoDono,
   e: Record<string, unknown>,
@@ -673,6 +911,13 @@ function prepararInformacao(
     textoLido = lido;
   }
   const atual = cfg.atendimento.informacoesNegocio;
+  // Correção 2 da PR C: acrescentar o que já está no texto, por inteiro, não muda nada.
+  if (modo === "acrescentar" && textoLido !== undefined && jaEstaNoTexto(atual, textoLido)) {
+    return daMontagem(
+      { tipo: "nada_muda", frase: "Isso já está no texto de informações. Nada muda." },
+      RESUMO_GRANDE_OUTRO,
+    );
+  }
   if (trecho !== undefined) {
     const n = trecho.trim() === "" || atual === null ? 0 : ocorrencias(atual, trecho);
     if (n === 0) {
@@ -746,6 +991,225 @@ function prepararAtendente(cfg: ConfiguracaoDoDono, e: Record<string, unknown>):
 }
 
 // ---------------------------------------------------------------------------------------------
+// Configuração guiada (etapa 1): equipe, perguntas, ligação e a semana (3.5, seção 4.3)
+// ---------------------------------------------------------------------------------------------
+
+/** Uma pessoa como o modelo a mandou (o Zod já conferiu o formato). */
+interface PessoaDoPedido {
+  readonly profissional?: string;
+  readonly nome?: string;
+  readonly faz_tudo: boolean;
+  readonly servicos: readonly string[];
+}
+
+const paraServicoDoProfissional = (s: ServicoDaConfiguracao) => ({ id: s.id, nome: s.nome });
+
+/**
+ * `preparar_equipe`: a lista COMPLETA de cada pessoa (código P ou nome novo). Cada pessoa passa pelas
+ * regras da seção 4.3 na ordem; a primeira recusa para tudo. Nada é gravado aqui.
+ */
+function prepararEquipe(cfg: ConfiguracaoDoDono, e: Record<string, unknown>): ResultadoDeConfig {
+  const pedidos = e.pessoas as PessoaDoPedido[];
+  const ativos = cfg.servicos.filter((s) => s.ativo);
+  const pessoas: PessoaDaEquipe[] = [];
+  const vistas = new Set<string>();
+  for (const pedido of pedidos) {
+    const temCodigo = pedido.profissional !== undefined;
+    if (temCodigo === (pedido.nome !== undefined)) {
+      return recusa("entrada_invalida", ENTRADA_DA_PESSOA);
+    }
+    // 2. Código que não é de profissional ativo; a mesma pessoa duas vezes.
+    const existente =
+      pedido.profissional === undefined
+        ? undefined
+        : cfg.profissionais.find((p) => p.codigo === pedido.profissional);
+    if (pedido.profissional !== undefined && existente === undefined) {
+      return motivo("codigo_desconhecido");
+    }
+    const chave =
+      existente !== undefined
+        ? `id:${existente.id}`
+        : `nome:${(lerTextoObrigatorio(pedido.nome, 120) ?? String(pedido.nome)).toLowerCase()}`;
+    if (vistas.has(chave)) {
+      return recusa("pessoa_repetida", PESSOA_REPETIDA);
+    }
+    vistas.add(chave);
+    // 3. Nome de quem é novo.
+    let nomeNovo = "";
+    if (existente === undefined) {
+      const lido = lerTextoObrigatorio(pedido.nome, 120);
+      if (lido === null || textoTemFecho(lido)) {
+        return recusa("nome_invalido", NOME_INVALIDO_PESSOA);
+      }
+      const igualAtivo = cfg.profissionais.find((p) => p.nome.toLowerCase() === lido.toLowerCase());
+      if (igualAtivo !== undefined) {
+        return recusa("nome_repetido", essaPessoaJaEsta(igualAtivo.codigo));
+      }
+      if (cfg.nomesDeProfissionaisInativos.some((n) => n.toLowerCase() === lido.toLowerCase())) {
+        return recusa("pessoa_desativada", PESSOA_DESATIVADA);
+      }
+      nomeNovo = lido;
+    }
+    // 4. Sem serviço ativo não há o que escolher.
+    if (ativos.length === 0) {
+      return recusa("sem_servico_ativo", SEM_SERVICO_ATIVO);
+    }
+    // 5. Faz tudo e lista juntas, ou nenhum dos dois.
+    if (pedido.faz_tudo && pedido.servicos.length > 0) {
+      return recusa("entrada_invalida", FAZ_TUDO_COM_LISTA);
+    }
+    if (!pedido.faz_tudo && pedido.servicos.length === 0) {
+      return recusa("falta_servico", FALTA_SERVICO_DA_PESSOA);
+    }
+    // 6. Códigos S: desconhecido, repetido, desativado.
+    let escolhidos: readonly ServicoDaConfiguracao[] = ativos;
+    if (!pedido.faz_tudo) {
+      const lista: ServicoDaConfiguracao[] = [];
+      const servicosVistos = new Set<string>();
+      for (const codigo of pedido.servicos) {
+        const servico = cfg.servicos.find((x) => x.codigo === codigo);
+        if (servico === undefined) {
+          return motivo("codigo_desconhecido");
+        }
+        if (servicosVistos.has(servico.id)) {
+          return recusa("servico_repetido", SERVICO_REPETIDO);
+        }
+        servicosVistos.add(servico.id);
+        if (!servico.ativo) {
+          return recusa("servico_inativo", SERVICO_INATIVO);
+        }
+        lista.push(servico);
+      }
+      escolhidos = lista;
+    }
+    // 7. Os vínculos com serviço desativado contam no limite, mas não aparecem no resumo.
+    const vinculos = existente?.servicoIds ?? [];
+    const ocultos = cfg.servicos
+      .filter((s) => !s.ativo && vinculos.includes(s.id))
+      .map(paraServicoDoProfissional);
+    if (escolhidos.length + ocultos.length > SERVICOS_POR_PROFISSIONAL_MAX) {
+      return recusa("resumo_grande", RESUMO_GRANDE_EQUIPE);
+    }
+    const depois = escolhidos.map(paraServicoDoProfissional);
+    if (existente === undefined) {
+      pessoas.push({ tipo: "nova", id: randomUUID(), nome: nomeNovo, servicos: depois });
+    } else {
+      pessoas.push({
+        tipo: "existente",
+        id: existente.id,
+        nome: existente.nome,
+        antes: ativos.filter((s) => vinculos.includes(s.id)).map(paraServicoDoProfissional),
+        depois,
+        ocultos,
+      });
+    }
+  }
+  return daMontagem(montarEquipe(pessoas), RESUMO_GRANDE_EQUIPE);
+}
+
+/** `preparar_perguntas_orcamento`: a lista nova vale para os serviços pedidos (ou tira, se vazia). */
+function prepararPerguntasOrcamento(
+  cfg: ConfiguracaoDoDono,
+  e: Record<string, unknown>,
+): ResultadoDeConfig {
+  const servicos: ServicoDaConfiguracao[] = [];
+  const vistos = new Set<string>();
+  for (const codigo of e.servicos as string[]) {
+    const servico = cfg.servicos.find((s) => s.codigo === codigo);
+    if (servico === undefined) {
+      return motivo("codigo_desconhecido");
+    }
+    if (vistos.has(servico.id)) {
+      return recusa("servico_repetido", SERVICO_REPETIDO);
+    }
+    vistos.add(servico.id);
+    if (!servico.ativo) {
+      return recusa("servico_inativo", SERVICO_INATIVO);
+    }
+    servicos.push(servico);
+  }
+  const perguntas = lerPerguntas(e.perguntas);
+  if (perguntas === null) {
+    return recusa("texto_invalido", PERGUNTA_COM_TEXTO_INVALIDO);
+  }
+  for (const pergunta of perguntas) {
+    if (textoTemFecho(pergunta)) {
+      return recusa("texto_invalido", PERGUNTA_COM_TEXTO_INVALIDO);
+    }
+    if (textoTemValor(pergunta)) {
+      return recusa("texto_com_valor", PERGUNTA_COM_VALOR);
+    }
+  }
+  return daMontagem(montarPerguntas(servicos, perguntas), RESUMO_GRANDE_OUTRO);
+}
+
+/**
+ * `preparar_ligacao`: ligar exige o mínimo completo (quando está desligada); desligar não exige nada.
+ * Ligada e sem o mínimo, ligar diz que ela está parada e o que falta. O que já está assim não muda e
+ * vira recusa de "nada_muda" pelo `daMontagem`.
+ */
+function prepararLigacao(cfg: ConfiguracaoDoDono, e: Record<string, unknown>): ResultadoDeConfig {
+  const ligar = e.ligar as boolean;
+  const { ligada, minimo } = cfg.ligacao;
+  if (ligar && !ligada && !minimoCompleto(minimo)) {
+    return recusa("minimo_incompleto", orientacaoDoMinimo(minimo));
+  }
+  // Ligada, mas parada (um serviço desativado depois de ligar): não há o que ligar; diz o que falta.
+  // Código próprio (correção 4 da PR C): `nada_muda` faria a fila calar, e o dono perderia a falta.
+  if (ligar && ligada && !minimoCompleto(minimo)) {
+    return recusa(
+      "ligada_parada",
+      `Diga ao dono, com estas palavras: Eu estou ligada, mas parada: ${textoDasFaltas(minimo)}.`,
+    );
+  }
+  return daMontagem(montarLigacao(ligada, ligar), RESUMO_GRANDE_OUTRO);
+}
+
+/**
+ * `preparar_semana`: os dias agrupados por horário. Um dia só pode aparecer uma vez (em qualquer
+ * grupo). Dia que não veio fica como está. Atendimentos futuros só dos dias que mudam.
+ */
+async function prepararSemana(
+  amb: AmbienteFerramentasDono,
+  cfg: ConfiguracaoDoDono,
+  e: Record<string, unknown>,
+): Promise<ResultadoDeConfig> {
+  const grupos = e.grupos as Array<{
+    dias: string[];
+    intervalos: Array<{ inicio: string; fim: string }>;
+  }>;
+  const pedidos: PedidoDeDia[] = [];
+  const diasVistos = new Set<DiaSemana>();
+  for (const grupo of grupos) {
+    const horas: Intervalo[] = grupo.intervalos.map((i) => ({ inicio: i.inicio, fim: i.fim }));
+    if (!intervalosValidos(horas)) {
+      return recusa("horario_invalido", HORARIO_INVALIDO);
+    }
+    for (const nome of grupo.dias) {
+      const dia = DIA_DO_NOME[nome] as DiaSemana;
+      if (diasVistos.has(dia)) {
+        return recusa("dia_repetido", DIA_REPETIDO);
+      }
+      diasVistos.add(dia);
+      pedidos.push({ dia, intervalos: horas });
+    }
+  }
+  const mudam = diasQueMudamNoHorario(cfg.semana, pedidos);
+  let atendimentos: readonly AtendimentoNaSemana[] = [];
+  if (mudam.length > 0) {
+    const lidos = await amb.acoes.atendimentosFuturosNosDias(amb.ctx, mudam);
+    if (!lidos.ok) {
+      return motivo(lidos.motivo);
+    }
+    atendimentos = lidos.atendimentos;
+  }
+  return daMontagem(
+    montarSemana(cfg.semana, pedidos, atendimentos, cfg.atendimento.informacoesNegocio),
+    RESUMO_GRANDE_OUTRO,
+  );
+}
+
+// ---------------------------------------------------------------------------------------------
 // Entrada única
 // ---------------------------------------------------------------------------------------------
 
@@ -781,5 +1245,15 @@ export async function executarFerramentaDeConfig(
       return prepararInformacao(cfg, e);
     case "preparar_atendente":
       return prepararAtendente(cfg, e);
+    case "preparar_equipe":
+      return prepararEquipe(cfg, e);
+    case "preparar_perguntas_orcamento":
+      return prepararPerguntasOrcamento(cfg, e);
+    case "preparar_ligacao":
+      return prepararLigacao(cfg, e);
+    case "preparar_servicos_iniciais":
+      return prepararServicosIniciais(amb, cfg, e);
+    case "preparar_semana":
+      return prepararSemana(amb, cfg, e);
   }
 }

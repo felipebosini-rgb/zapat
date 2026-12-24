@@ -7,7 +7,12 @@ import {
 } from "../dominio/agenda.ts";
 import { ATOR_LINK_PUBLICO } from "../dominio/atores.ts";
 import type { EmpresaId } from "../dominio/empresa-id.ts";
-import type { AmbienteMp, MotivoDevolucao } from "../dominio/pagamento.ts";
+import {
+  type AmbienteMp,
+  LIMITE_PROPOSTOS_POR_CLIENTE,
+  type MotivoDevolucao,
+  resumirDevolucao,
+} from "../dominio/pagamento.ts";
 import { normalizarTelefone } from "../dominio/telefone.ts";
 import { lerUuid } from "../dominio/uuid.ts";
 import { hashToken, pareceCodigoLink } from "../seguranca/token.ts";
@@ -22,6 +27,7 @@ import {
   cobrancaDoAgendamentoNaTransacao,
   conexaoLigadaNaTransacao,
   criarCobrancaNaTransacao,
+  propostosDoClienteNaTransacao,
 } from "./cobrancas.ts";
 import { type ComEmpresa, comEmpresa as comEmpresaPadrao, type Transacao } from "./com-empresa.ts";
 import { horarioLivreNaTransacao, servicoDoProfissionalNaTransacao } from "./disponibilidade.ts";
@@ -157,6 +163,8 @@ export interface GestaoDoAgendamento {
   readonly reservaAte: string | null;
   /** Endereço do pagamento. Só em `aguardando_pagamento`, e `null` enquanto a cobrança está `criando`. */
   readonly checkoutUrl: string | null;
+  /** Referência da cobrança (a página de pagamento é `/pagamento/<referência>`). Só em `aguardando_pagamento`. */
+  readonly referencia: string | null;
   /** Pago: o agendamento está `confirmado` e a cobrança da cadeia (remarcações incluídas) está paga. */
   readonly pago: boolean;
   /**
@@ -339,20 +347,6 @@ async function cobrancaDoTokenProposto(
 }
 
 /**
- * "Falhou" ganha de "pendente", que ganha de "feita" (havendo várias devoluções da cadeia).
- * Nenhuma devolução = `null`.
- */
-function resumirDevolucao(estados: readonly string[]): "pendente" | "feita" | "falhou" | null {
-  if (estados.includes("falhou")) {
-    return "falhou";
-  }
-  if (estados.includes("pendente")) {
-    return "pendente";
-  }
-  return estados.length > 0 ? "feita" : null;
-}
-
-/**
  * Os campos de pagamento da gestão, lidos da cobrança da cadeia (remarcações incluídas). Só leitura.
  * `reservaAte` e `checkoutUrl` só para `proposto`; o endereço some enquanto a cobrança está `criando`.
  */
@@ -362,13 +356,17 @@ async function pagamentoDaGestao(
   agendamentoId: string,
   status: string,
 ): Promise<
-  Pick<GestaoDoAgendamento, "reservaAte" | "checkoutUrl" | "pago" | "devolucao" | "devolucaoMotivo">
+  Pick<
+    GestaoDoAgendamento,
+    "reservaAte" | "checkoutUrl" | "referencia" | "pago" | "devolucao" | "devolucaoMotivo"
+  >
 > {
   const cadeia = await cobrancaDoAgendamentoNaTransacao(tx, empresaId, agendamentoId);
   if (cadeia === null) {
     return {
       reservaAte: null,
       checkoutUrl: null,
+      referencia: null,
       pago: false,
       devolucao: null,
       devolucaoMotivo: null,
@@ -377,9 +375,10 @@ async function pagamentoDaGestao(
   const { rows: cobrancas } = await tx.query<{
     estado: string;
     checkout_url: string | null;
+    referencia: string;
     reserva_ate: string;
   }>(
-    `SELECT c.estado, c.checkout_url,
+    `SELECT c.estado, c.checkout_url, c.referencia,
             to_char(c.reserva_ate AT TIME ZONE e.fuso_horario, 'YYYY-MM-DD HH24:MI') AS reserva_ate
        FROM public.cobrancas c
        JOIN public.empresas e ON e.id = c.empresa_id
@@ -401,6 +400,7 @@ async function pagamentoDaGestao(
   return {
     reservaAte: proposto ? cobranca.reserva_ate : null,
     checkoutUrl: proposto && cobranca.estado === "aguardando" ? cobranca.checkout_url : null,
+    referencia: proposto ? cobranca.referencia : null,
     pago: status === "confirmado" && cadeia.paga,
     devolucao,
     devolucaoMotivo:
@@ -507,6 +507,14 @@ export function criarLinkMarcacao({
       }
       let conexaoId: string | null = null;
       if (antes.cobrarOnline) {
+        // Antes de travar a conta: o terceiro pedido com reserva aberta é recusado (a recusa é a
+        // genérica do link, como a do limite de futuros).
+        if (
+          (await propostosDoClienteNaTransacao(tx, empresaId, achado.id)) >=
+          LIMITE_PROPOSTOS_POR_CLIENTE
+        ) {
+          return "recusado";
+        }
         conexaoId = cobrancaDisponivel
           ? await conexaoLigadaNaTransacao(tx, empresaId, ambienteDaCobranca)
           : null;

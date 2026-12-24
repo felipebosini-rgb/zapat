@@ -41,6 +41,8 @@ export type CampoCifrado =
   | "historico_modelo.blocos"
   | "propostas_agendamento.cliente_nome"
   | "avisos_dono.resumo"
+  // Respostas guardadas (PR A): a pergunta do cliente que a secretária mandou ao dono.
+  | "perguntas_ao_dono.pergunta"
   // Financeiro (fatia 2.5a): descrição opcional do lançamento e descrição da conta para pagar.
   | "lancamentos.descricao"
   | "contas_avulsas.descricao"

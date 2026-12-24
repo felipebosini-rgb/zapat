@@ -15,6 +15,7 @@ import type {
   ServicoDaConfiguracao,
 } from "../db/modo-dono-acoes.ts";
 import { formatarReais, lerPreco } from "../dominio/dinheiro.ts";
+import { listaComE } from "../dominio/entrevista.ts";
 import { DIAS_NA_TELA, type DiaSemana, type Intervalo, NOMES_DIAS } from "../dominio/horarios.ts";
 import { FECHO_DO_RESUMO, RESUMO_ACAO_MAX, RESUMO_ACAO_MAX_BYTES } from "../dominio/modo-dono.ts";
 import type {
@@ -22,10 +23,11 @@ import type {
   CamposSecretaria,
   CamposServico,
   ItemMudanca,
+  ServicoDoProfissional,
 } from "../dominio/mudancas.ts";
 import { rotuloDoPreco, type TipoPreco } from "../dominio/orcamentos.ts";
 import type { Tom } from "../dominio/secretaria.ts";
-import { contemTermo, normalizarTexto } from "../secretaria/texto.ts";
+import { contemTermo, normalizarComSeparadores, normalizarTexto } from "../secretaria/texto.ts";
 import { conferirValorDoDono, podeSerPreco, valoresEscritosPeloDono } from "./valor-do-dono.ts";
 
 /** O que a montagem devolve: nada muda (a frase para o dono), ou a mudança pronta. */
@@ -68,9 +70,12 @@ function mesmoHorario(a: readonly Intervalo[], b: readonly Intervalo[]): boolean
 // 3.4.1 Resumo que cabe
 // ---------------------------------------------------------------------------------------------
 
-/** Cabe no limite de pontos e de bytes com o fecho? Nunca corta: quem não cabe é recusado. */
-export function cabeNoResumo(resumoSemFecho: string): boolean {
-  const completo = `${resumoSemFecho} ${FECHO_DO_RESUMO}`;
+/**
+ * Cabe no limite de pontos e de bytes com o fecho (o do resumo, por padrão; o da resposta com envio,
+ * `FECHO_DA_RESPOSTA`, na PR C etapa 1)? Nunca corta: quem não cabe é recusado.
+ */
+export function cabeNoResumo(resumoSemFecho: string, fecho: string = FECHO_DO_RESUMO): boolean {
+  const completo = `${resumoSemFecho} ${fecho}`;
   return (
     [...completo].length <= RESUMO_ACAO_MAX &&
     Buffer.byteLength(completo, "utf8") <= RESUMO_ACAO_MAX_BYTES
@@ -376,13 +381,11 @@ export function conferirPrecoDoDono(
 // 3.4.5 e 3.4.6 Texto com valor e texto com fecho
 // ---------------------------------------------------------------------------------------------
 
-/** Valor escrito no texto (R$, reais, porcentagem)? Número de endereço e de telefone passa (D49). */
-export function textoTemValor(texto: string): boolean {
-  // M2 (rodada 2): número com vírgula e duas casas ("50,00") também é valor; "Rua X, 123" não.
-  return /R\$\s*\d|\d\s*(?:reais|real)(?!\p{L})|\d\s*%|\d\s*por\s*cento|\d\s*porcento|\d,\d{2}(?!\d)/iu.test(
-    texto,
-  );
-}
+/**
+ * `textoTemValor` foi para `dominio/respostas.ts` (PR A de respostas guardadas): a secretária do
+ * cliente não pode importar daqui (EN-F1). Esta reexportação mantém os imports de sempre.
+ */
+export { textoTemValor } from "../dominio/respostas.ts";
 
 const VALOR_NO_TEXTO =
   /R\$\s*\d+(?:[.,]\d+)*|\d+(?:[.,]\d+)*\s*(?:reais|real)(?!\p{L})|\d+(?:[.,]\d+)*\s*(?:%|por\s*cento|porcento)|\d+(?:\.\d+)*,\d{2}(?!\d)/giu;
@@ -407,9 +410,20 @@ export function textoGanhaValor(atual: string | null, resultado: string | null):
   return false;
 }
 
-/** O texto começa com o fecho do resumo ("responda sim")? (D54) */
+/**
+ * O texto traz o fecho do resumo ("responda sim")? (D54.) "Só desta vez" não entra aqui: num texto de
+ * informações do negócio ele é legítimo ("Remarcação sem taxa só desta vez no ano").
+ */
 export function textoTemFecho(texto: string): boolean {
   return contemTermo(normalizarTexto(texto), "responda sim");
+}
+
+/**
+ * O texto de uma resposta a cliente traz um fecho: o do resumo ou o "só desta vez" da resposta guardada
+ * (PR C, correção 1). Só a conferência da resposta usa esta função.
+ */
+export function textoTemFechoDaResposta(texto: string): boolean {
+  return textoTemFecho(texto) || contemTermo(normalizarTexto(texto), "so desta vez");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -491,10 +505,14 @@ export function montarPreco(
   );
   if (mudam.length === 0) {
     const primeira = linhas[0];
+    // Dois serviços ou mais: a frase diz quais (acerto 5). Sem nenhuma linha (não chega aqui pela
+    // ferramenta), fica a frase genérica de antes.
     const frase =
       linhas.length === 1 && primeira !== undefined
         ? `${primeira.servico.nome} ${jaEsta(primeira.servico.tipoPreco, primeira.servico.precoCentavos)}. Nada muda.`
-        : "Esses preços já estão assim. Nada muda.";
+        : linhas.length === 0
+          ? "Esses preços já estão assim. Nada muda."
+          : `Os preços de ${listaComE(linhas.map((l) => l.servico.nome))} já estão assim. Nada muda.`;
     return { tipo: "nada_muda", frase };
   }
   const itens: ItemMudanca[] = mudam.map((l) => {
@@ -711,13 +729,18 @@ export function diasQueMudamNoHorario(
   });
 }
 
-export function montarHorario(
+/** Um dia cujo horário muda: o horário de antes e o de depois, em ordem de início. */
+interface MudancaDeDia {
+  readonly dia: DiaSemana;
+  readonly antes: readonly Intervalo[];
+  readonly depois: readonly Intervalo[];
+}
+
+function mudancasDoHorario(
   semana: ConfiguracaoDoDono["semana"],
   pedidos: readonly PedidoDeDia[],
-  atendimentos: readonly AtendimentoNaSemana[],
-  informacoesNegocio: string | null,
-): ResultadoMontagem {
-  const mudam = diasQueMudamNoHorario(semana, pedidos).map((dia) => {
+): MudancaDeDia[] {
+  return diasQueMudamNoHorario(semana, pedidos).map((dia) => {
     const pedido = pedidos.find((p) => p.dia === dia);
     return {
       dia,
@@ -725,39 +748,112 @@ export function montarHorario(
       depois: emOrdem(pedido?.intervalos ?? []),
     };
   });
-  const itens: ItemMudanca[] = mudam.map((m) => ({
-    alvo: "horario",
-    dia: m.dia,
-    antes: m.antes,
-    depois: m.depois,
-  }));
-  if (mudam.length === 0) {
-    return { tipo: "nada_muda", frase: "Esse já é o horário de funcionamento. Nada muda." };
-  }
-  let resumo = `Mudar o horário de toda semana: ${mudam
-    .map((m) => `${NOMES_DIAS[m.dia]} de ${dizerHorario(m.antes)} para ${dizerHorario(m.depois)}`)
-    .join("; ")}.`;
+}
+
+function itensDoHorario(mudam: readonly MudancaDeDia[]): ItemMudanca[] {
+  return mudam.map((m) => ({ alvo: "horario", dia: m.dia, antes: m.antes, depois: m.depois }));
+}
+
+/**
+ * Os avisos de atendimento fora do novo horário e de texto de informações (sem o espaço de antes).
+ * Iguais em `montarHorario` e `montarSemana`.
+ */
+function avisosDoHorario(
+  mudam: readonly MudancaDeDia[],
+  atendimentos: readonly AtendimentoNaSemana[],
+  informacoesNegocio: string | null,
+): string[] {
+  const avisos: string[] = [];
   const novos = new Map<DiaSemana, readonly Intervalo[]>(mudam.map((m) => [m.dia, m.depois]));
   const fora = contarForaDoHorario(atendimentos, novos);
   if (fora === 1) {
-    resumo += " 1 atendimento já marcado fica fora do novo horário e continua marcado.";
+    avisos.push("1 atendimento já marcado fica fora do novo horário e continua marcado.");
   } else if (fora > 1) {
-    resumo += ` ${fora} atendimentos já marcados ficam fora do novo horário e continuam marcados.`;
+    avisos.push(
+      `${fora} atendimentos já marcados ficam fora do novo horário e continuam marcados.`,
+    );
   }
   // D45: o texto de informações cita o dia que muda; o "sim" não muda o texto.
   if (
     informacoesNegocio !== null &&
     mudam.some((m) => contemTermo(normalizarTexto(informacoesNegocio), NOME_DO_DIA_NO_TEXTO[m.dia]))
   ) {
-    resumo +=
-      " O texto de informações cita esse dia e não muda com este sim; peça depois para trocar.";
+    avisos.push(
+      "O texto de informações cita esse dia e não muda com este sim; peça depois para trocar.",
+    );
   }
+  return avisos;
+}
+
+function rotuloDoHorario(mudam: readonly MudancaDeDia[]): string {
   const primeiro = mudam[0];
-  const rotulo =
-    mudam.length === 1 && primeiro !== undefined
-      ? `${NOMES_DIAS[primeiro.dia]}: ${dizerHorario(primeiro.depois)}`
-      : `${mudam.length} dias da semana`;
-  return { tipo: "mudanca", entrada: { tipo: "mudar_horario", itens, resumo, rotulo } };
+  return mudam.length === 1 && primeiro !== undefined
+    ? `${NOMES_DIAS[primeiro.dia]}: ${dizerHorario(primeiro.depois)}`
+    : `${mudam.length} dias da semana`;
+}
+
+const FRASE_HORARIO_IGUAL = "Esse já é o horário de funcionamento. Nada muda.";
+
+export function montarHorario(
+  semana: ConfiguracaoDoDono["semana"],
+  pedidos: readonly PedidoDeDia[],
+  atendimentos: readonly AtendimentoNaSemana[],
+  informacoesNegocio: string | null,
+): ResultadoMontagem {
+  const mudam = mudancasDoHorario(semana, pedidos);
+  if (mudam.length === 0) {
+    return { tipo: "nada_muda", frase: FRASE_HORARIO_IGUAL };
+  }
+  let resumo = `Mudar o horário de toda semana: ${mudam
+    .map((m) => `${NOMES_DIAS[m.dia]} de ${dizerHorario(m.antes)} para ${dizerHorario(m.depois)}`)
+    .join("; ")}.`;
+  resumo += avisosDoHorario(mudam, atendimentos, informacoesNegocio)
+    .map((aviso) => ` ${aviso}`)
+    .join("");
+  return {
+    tipo: "mudanca",
+    entrada: {
+      tipo: "mudar_horario",
+      itens: itensDoHorario(mudam),
+      resumo,
+      rotulo: rotuloDoHorario(mudam),
+    },
+  };
+}
+
+/**
+ * A semana inteira (preparar_semana): o resumo lista os 7 dias como ficam depois do "sim", na ordem
+ * da tela. Os avisos vêm numa linha nova. Mesmos itens e rótulo de `montarHorario`.
+ */
+export function montarSemana(
+  semana: ConfiguracaoDoDono["semana"],
+  pedidos: readonly PedidoDeDia[],
+  atendimentos: readonly AtendimentoNaSemana[],
+  informacoesNegocio: string | null,
+): ResultadoMontagem {
+  const mudam = mudancasDoHorario(semana, pedidos);
+  if (mudam.length === 0) {
+    return { tipo: "nada_muda", frase: FRASE_HORARIO_IGUAL };
+  }
+  const linhas = DIAS_NA_TELA.map((dia) => {
+    const pedido = pedidos.find((p) => p.dia === dia);
+    const depois = pedido !== undefined ? emOrdem(pedido.intervalos) : emOrdem(semana[dia]);
+    return `${NOMES_DIAS[dia]}: ${dizerHorario(depois)}.`;
+  });
+  let resumo = ["Horário de funcionamento:", ...linhas].join("\n");
+  const avisos = avisosDoHorario(mudam, atendimentos, informacoesNegocio);
+  if (avisos.length > 0) {
+    resumo += `\n${avisos.join(" ")}`;
+  }
+  return {
+    tipo: "mudanca",
+    entrada: {
+      tipo: "mudar_horario",
+      itens: itensDoHorario(mudam),
+      resumo,
+      rotulo: rotuloDoHorario(mudam),
+    },
+  };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -790,7 +886,10 @@ export function montarDesconto(p: PedidoDeDesconto): ResultadoMontagem {
   if (p.tipo === "servico") {
     const atual = p.servico.descontoMaximoPct;
     if (atual === p.pctNova) {
-      return { tipo: "nada_muda", frase: "Isso já está assim. Nada muda." };
+      return {
+        tipo: "nada_muda",
+        frase: `O desconto do serviço ${p.servico.nome} já está assim. Nada muda.`,
+      };
     }
     // Sem desconto próprio, o serviço usa o da empresa: a frase diz isso (B2, português).
     const de =
@@ -819,7 +918,16 @@ export function montarDesconto(p: PedidoDeDesconto): ResultadoMontagem {
   const mudaPct = p.pctNova !== undefined && p.pctNova !== p.regras.descontoMaximoPct;
   const mudaLimite = p.limiteNovo !== undefined && p.limiteNovo !== p.regras.limiteDonoCentavos;
   if (!mudaPct && !mudaLimite) {
-    return { tipo: "nada_muda", frase: "Isso já está assim. Nada muda." };
+    // A frase diz o que foi pedido (acerto 5): só porcentagem, só limite, ou os dois.
+    const pediuPct = p.pctNova !== undefined;
+    const pediuLimite = p.limiteNovo !== undefined;
+    const frase =
+      pediuPct && pediuLimite
+        ? "As regras de desconto da empresa já estão assim. Nada muda."
+        : pediuPct
+          ? "O desconto máximo da empresa já está assim. Nada muda."
+          : "O valor acima do qual você decide já está assim. Nada muda.";
+    return { tipo: "nada_muda", frase };
   }
   const frases: string[] = [];
   const antes: CamposRegras = {
@@ -969,7 +1077,17 @@ export function montarAtendimento(
     pedido.dizerQuantoCusta !== undefined && pedido.dizerQuantoCusta !== atual.informarPrecos;
   const mudaEndereco = pedido.endereco !== undefined && pedido.endereco !== atual.endereco;
   if (!mudaNome && !mudaTom && !mudaPrecos && !mudaEndereco) {
-    return { tipo: "nada_muda", frase: "O atendimento já está assim. Nada muda." };
+    // Só os campos pedidos, na ordem do texto (acerto 5). Um campo: "já está"; mais: "já estão".
+    const pedidos = [
+      ...(pedido.nome !== undefined ? ["o nome da atendente"] : []),
+      ...(pedido.tom !== undefined ? ["o tom"] : []),
+      ...(pedido.endereco !== undefined ? ["o endereço"] : []),
+      ...(pedido.dizerQuantoCusta !== undefined ? ["a regra de dizer quanto custa"] : []),
+    ];
+    const lista = listaComE(pedidos);
+    const dita = lista.charAt(0).toUpperCase() + lista.slice(1);
+    const verbo = pedidos.length > 1 ? "já estão" : "já está";
+    return { tipo: "nada_muda", frase: `${dita} ${verbo} assim. Nada muda.` };
   }
   const partes: string[] = [];
   if (mudaNome) {
@@ -1037,4 +1155,294 @@ const PERGUNTA_DO_DIA: Readonly<Record<DiaSemana, string>> = {
 export function perguntaDeDiaAmbiguo(dias: readonly DiaSemana[]): string {
   const unico = dias.length === 1 ? dias[0] : undefined;
   return unico === undefined ? "Só nesta semana ou em todas?" : PERGUNTA_DO_DIA[unico];
+}
+
+// ---------------------------------------------------------------------------------------------
+// Configuração guiada (PR C, etapa 1): minutos escritos, serviços iniciais, equipe, perguntas e
+// ligação. Puro, como o resto do arquivo.
+// ---------------------------------------------------------------------------------------------
+
+const RE_HORA_E_MEIA = /(?<![\p{L}\d])(?:(\d{1,2}|uma|um)\s*)?(?:horas?|h)\s*e\s*meia(?!\p{L})/giu;
+const RE_MEIA_HORA = /(?<!\p{L})meia\s+hora(?!\p{L})/giu;
+/**
+ * Hora e minutos juntos (correção 3 da PR C, sugestão 8). Três formas, cada uma com a sua regra:
+ *  - com "e" ("1h e 30", "1 hora e 30"): vale; "reais", "às" ou "as" depois do número exclui (é preço
+ *    ou horário);
+ *  - colada ("1h30", "1h30 às vezes"): vale; só "reais" depois do número exclui;
+ *  - com espaço ("1h 30"): só vale se depois dos minutos vier "min", "minutos" ou "m" (sem isso, o 30 pode
+ *    ser o preço: "corte 1h 45" é 60). "m" sozinho vale minuto, mas "m²" é área e não conta. "1h 50,00" e "1h 2h" também são 60 e 120.
+ * Os minutos ficam no grupo 2 (com "e"), 3 (colada) ou 4 (com espaço).
+ */
+const RE_HORA_COMPOSTA =
+  /(?<![\p{L}\d])(\d{1,2}|uma|um)\s*(?:horas?|h)(?:\s*e\s*([0-5]?\d)(?!\d)(?!\s*(?:reais|real|às|as)(?!\p{L}))|(?=\d)([0-5]?\d)(?!\d)(?!\s*(?:reais|real)(?!\p{L}))|\s+([0-5]?\d)(?!\d)(?=\s*(?:minutinhos|minutinho|minutos|minuto|mins|min|m(?![\p{L}\d²³]))(?!\p{L})))(?:\s*(?:minutinhos|minutinho|minutos|minuto|mins|min|m(?![\p{L}\d²³]))(?!\p{L}))?/giu;
+const RE_HORA_SIMPLES = /(?<![\p{L}\d])(\d{1,2}|uma|um)\s*(?:horas?|h)(?!\p{L})/giu;
+const RE_MINUTO_SIMPLES =
+  /(?<![\p{L}\d])(\d{1,3})\s*(?:minutinhos|minutinho|minutos|minuto|mins|min|m(?![\p{L}\d²³]))(?!\p{L})/giu;
+
+/** "uma" e "um" valem 1 hora; o resto é o número escrito. */
+const valorDeHora = (texto: string): number =>
+  texto === "uma" || texto === "um" ? 1 : Number(texto);
+
+/**
+ * Anota os minutos de cada achado de `re` e apaga o trecho (vira espaços), para que o trecho
+ * consumido por uma regra não conte de novo na seguinte.
+ */
+function colherMinutos(
+  texto: string,
+  re: RegExp,
+  minutosDe: (achado: RegExpMatchArray) => number,
+  achados: Set<number>,
+): string {
+  for (const achado of texto.matchAll(re)) {
+    achados.add(minutosDe(achado));
+  }
+  return texto.replace(re, (trecho) => " ".repeat(trecho.length));
+}
+
+/**
+ * As durações que o dono escreveu COM unidade, em minutos (cada mensagem lida separada). "30" sem
+ * unidade, preço e dia não contam. "1 hora e 30" e "1h30" são 90; "1h 30" só é 90 com "min" ou "minutos"
+ * depois (senão o 30 pode ser o preço: "corte 1h 45" é 60). "1h 30m" e "45m" também contam (o "m" sem letra
+ * depois); "3 m²" é área e não conta. O trecho dessa hora composta não conta de
+ * novo. Um número logo depois da hora que vem antes de "reais" é preço, não minuto: "barba 1h 30 reais"
+ * é 60.
+ */
+export function minutosEscritos(mensagens: readonly string[]): ReadonlySet<number> {
+  const achados = new Set<number>();
+  for (const mensagem of mensagens) {
+    // Com separadores: a vírgula e o ponto e vírgula separam ("corte 1h, 30 min" não é 1h30).
+    let texto = normalizarComSeparadores(mensagem);
+    texto = colherMinutos(
+      texto,
+      RE_HORA_E_MEIA,
+      (m) => (m[1] === undefined ? 1 : valorDeHora(m[1])) * 60 + 30,
+      achados,
+    );
+    texto = colherMinutos(texto, RE_MEIA_HORA, () => 30, achados);
+    texto = colherMinutos(
+      texto,
+      RE_HORA_COMPOSTA,
+      (m) => valorDeHora(m[1] ?? "") * 60 + Number(m[2] ?? m[3] ?? m[4]),
+      achados,
+    );
+    texto = colherMinutos(texto, RE_HORA_SIMPLES, (m) => valorDeHora(m[1] ?? "") * 60, achados);
+    colherMinutos(texto, RE_MINUTO_SIMPLES, (m) => Number(m[1]), achados);
+  }
+  return achados;
+}
+
+/** Uma linha de serviço novo do pedido inicial (a duração pode ser sugestão). */
+export interface LinhaDeServicoInicial {
+  readonly id: string;
+  readonly nome: string;
+  readonly duracaoMin: number;
+  /** A duração não foi dita pelo dono: o resumo diz "(sugestão)". */
+  readonly duracaoSugerida: boolean;
+  readonly tipoPreco: TipoPreco;
+  readonly precoCentavos: number;
+}
+
+/**
+ * Cadastra 1 a 10 serviços de uma vez (`criar_servicos`). Cada serviço vem com o item `servico_equipe`
+ * logo depois, se há quem faça. Resumo: um cabeçalho e uma linha por serviço.
+ */
+export function montarServicosIniciais(
+  linhas: readonly LinhaDeServicoInicial[],
+  quemFaz: QuemFaz,
+): ResultadoMontagem {
+  const ids =
+    quemFaz.tipo === "lista" ? quemFaz.ids : quemFaz.tipo === "unico" ? [quemFaz.id] : null;
+  const nomes =
+    quemFaz.tipo === "lista" ? quemFaz.nomes : quemFaz.tipo === "unico" ? [quemFaz.nome] : null;
+  const itens: ItemMudanca[] = [];
+  const resumoDeCadaServico: string[] = [];
+  for (const l of linhas) {
+    itens.push({
+      alvo: "servico",
+      id: l.id,
+      nome: l.nome,
+      antes: null,
+      depois: {
+        nome: l.nome,
+        duracaoMin: l.duracaoMin,
+        precoCentavos: l.precoCentavos,
+        tipoPreco: l.tipoPreco,
+      },
+    });
+    if (ids !== null && nomes !== null) {
+      itens.push({ alvo: "servico_equipe", id: l.id, nome: l.nome, antes: [], depois: ids, nomes });
+    }
+    const duracao = `${l.duracaoMin} min${l.duracaoSugerida ? " (sugestão)" : ""}`;
+    const quem = nomes === null ? "" : ` Quem faz: ${nomes.join(", ")}.`;
+    resumoDeCadaServico.push(
+      `${l.nome}: ${duracao}, ${dizerPreco(l.tipoPreco, l.precoCentavos)}.${quem}`,
+    );
+  }
+  const cabecalho =
+    linhas.length === 1 ? "Vou criar 1 serviço:" : `Vou criar ${linhas.length} serviços:`;
+  const primeiro = linhas[0];
+  const rotulo =
+    linhas.length === 1 && primeiro !== undefined
+      ? `Serviço novo: ${primeiro.nome}`
+      : `${linhas.length} serviços novos`;
+  return {
+    tipo: "mudanca",
+    entrada: {
+      tipo: "criar_servicos",
+      itens,
+      resumo: [cabecalho, ...resumoDeCadaServico].join("\n"),
+      rotulo,
+    },
+  };
+}
+
+/** Uma pessoa do pedido de equipe: nova (sem id ainda) ou já na equipe, com os serviços ativos e os ocultos. */
+export type PessoaDaEquipe =
+  | {
+      readonly tipo: "nova";
+      readonly id: string;
+      readonly nome: string;
+      readonly servicos: readonly ServicoDoProfissional[];
+    }
+  | {
+      readonly tipo: "existente";
+      readonly id: string;
+      readonly nome: string;
+      /** Só os serviços ativos, como estão. */
+      readonly antes: readonly ServicoDoProfissional[];
+      /** Só os serviços ativos, como ficam. */
+      readonly depois: readonly ServicoDoProfissional[];
+      /** Vínculos com serviço desativado: não aparecem no resumo, e ficam como estão. */
+      readonly ocultos: readonly ServicoDoProfissional[];
+    };
+
+/** Ordem dos serviços nas listas: nome em minúsculas, depois o id. */
+function emOrdemDeServico(lista: readonly ServicoDoProfissional[]): ServicoDoProfissional[] {
+  return [...lista].sort((a, b) => {
+    const na = a.nome.toLowerCase();
+    const nb = b.nome.toLowerCase();
+    if (na !== nb) {
+      return na < nb ? -1 : 1;
+    }
+    return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+  });
+}
+
+const listaDeServicos = (lista: readonly ServicoDoProfissional[]): string =>
+  lista.length === 0 ? "nenhum serviço" : lista.map((s) => s.nome).join(", ");
+
+const mesmosServicos = (
+  a: readonly ServicoDoProfissional[],
+  b: readonly ServicoDoProfissional[],
+): boolean => a.length === b.length && a.every((s, i) => s.id === b[i]?.id);
+
+/**
+ * A equipe (`mudar_equipe`): uma linha por pessoa nova ou que muda; quem não muda sai do resumo.
+ * Os vínculos ocultos entram no item (antes e depois), mas não no texto.
+ */
+export function montarEquipe(pessoas: readonly PessoaDaEquipe[]): ResultadoMontagem {
+  const itens: ItemMudanca[] = [];
+  const linhas: string[] = [];
+  for (const p of pessoas) {
+    if (p.tipo === "nova") {
+      const servicos = emOrdemDeServico(p.servicos);
+      itens.push({
+        alvo: "profissional",
+        id: p.id,
+        nome: p.nome,
+        antes: null,
+        depois: { nome: p.nome, servicos },
+      });
+      linhas.push(`${p.nome} (novo): ${listaDeServicos(servicos)}.`);
+      continue;
+    }
+    const antes = emOrdemDeServico(p.antes);
+    const depois = emOrdemDeServico(p.depois);
+    if (mesmosServicos(antes, depois)) {
+      continue;
+    }
+    itens.push({
+      alvo: "profissional",
+      id: p.id,
+      nome: p.nome,
+      antes: { servicos: emOrdemDeServico([...antes, ...p.ocultos]) },
+      depois: { servicos: emOrdemDeServico([...depois, ...p.ocultos]) },
+    });
+    linhas.push(`${p.nome}: antes ${listaDeServicos(antes)}, agora ${listaDeServicos(depois)}.`);
+  }
+  if (itens.length === 0) {
+    return { tipo: "nada_muda", frase: "A equipe já está assim. Nada muda." };
+  }
+  return {
+    tipo: "mudanca",
+    entrada: {
+      tipo: "mudar_equipe",
+      itens,
+      resumo: ["Quem atende:", ...linhas].join("\n"),
+      rotulo: "equipe atualizada",
+    },
+  };
+}
+
+const mesmasPerguntas = (a: readonly string[], b: readonly string[]): boolean =>
+  a.length === b.length && a.every((p, i) => p === b[i]);
+
+/**
+ * As perguntas antes do orçamento (`mudar_perguntas`): a mesma lista vale para todos os serviços
+ * dados. Só os que mudam entram no resumo e nos itens.
+ */
+export function montarPerguntas(
+  servicos: readonly ServicoDaConfiguracao[],
+  perguntas: readonly string[],
+): ResultadoMontagem {
+  const mudam = servicos.filter((s) => !mesmasPerguntas(s.perguntasDoOrcamento, perguntas));
+  if (mudam.length === 0) {
+    return {
+      tipo: "nada_muda",
+      frase: `As perguntas antes do orçamento de ${listaComE(servicos.map((s) => s.nome))} já estão assim. Nada muda.`,
+    };
+  }
+  const itens: ItemMudanca[] = mudam.map((s) => ({
+    alvo: "servico_perguntas",
+    id: s.id,
+    nome: s.nome,
+    antes: [...s.perguntasDoOrcamento],
+    depois: [...perguntas],
+  }));
+  const nomes = listaComE(mudam.map((s) => s.nome));
+  let resumo: string;
+  if (perguntas.length === 0) {
+    resumo = `Antes do orçamento de ${nomes}, não vou mais fazer perguntas.`;
+  } else {
+    const linhas = perguntas.map((p) => (/[?.!]$/u.test(p) ? p : `${p}.`));
+    resumo = [`Antes do orçamento de ${nomes}, vou perguntar:`, ...linhas].join("\n");
+    if (mudam.some((s) => s.perguntasDoOrcamento.length > 0)) {
+      resumo += "\nElas entram no lugar das perguntas atuais.";
+    }
+  }
+  return {
+    tipo: "mudanca",
+    entrada: { tipo: "mudar_perguntas", itens, resumo, rotulo: "perguntas do orçamento" },
+  };
+}
+
+/** Ligar ou desligar a secretária (`ligar_secretaria`). Igual ao que já está: nada muda. */
+export function montarLigacao(ligada: boolean, ligar: boolean): ResultadoMontagem {
+  if (ligada === ligar) {
+    return {
+      tipo: "nada_muda",
+      frase: ligar ? "Eu já estou ligada. Nada muda." : "Eu já estou desligada. Nada muda.",
+    };
+  }
+  return {
+    tipo: "mudanca",
+    entrada: {
+      tipo: "ligar_secretaria",
+      itens: [{ alvo: "secretaria", antes: { ligada }, depois: { ligada: ligar } }],
+      resumo: ligar
+        ? "Vou começar a responder os seus clientes. Posso ligar?"
+        : "Vou parar de responder os seus clientes. O que chegar enquanto eu estiver desligada não será respondido por mim, nem depois.",
+      rotulo: ligar ? "secretária ligada" : "secretária desligada",
+    },
+  };
 }

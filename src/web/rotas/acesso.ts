@@ -63,7 +63,13 @@ ${campoTexto({ nome: "senha", rotulo: "Senha", tipo: "password", autocomplete: "
 ${botao("Entrar")}`,
   })}
 <p class="pn-links"><a href="/esqueci-senha">Esqueci minha senha</a></p></div>`;
-  return renderizarPagina({ tema: TEMA_PADRAO, titulo: "Entrar", sobretitulo: "Painel", conteudo });
+  return renderizarPagina({
+    negocio: null,
+    tema: TEMA_PADRAO,
+    titulo: "Entrar",
+    sobretitulo: "Painel",
+    conteudo,
+  });
 }
 
 function paginaEsqueci(csrf: string) {
@@ -77,6 +83,7 @@ ${botao("Enviar link")}`,
   )}
 <p class="pn-links"><a href="/entrar">Voltar para entrar</a></p></div>`;
   return renderizarPagina({
+    negocio: null,
     tema: TEMA_PADRAO,
     titulo: "Esqueci minha senha",
     sobretitulo: "Painel",
@@ -86,6 +93,7 @@ ${botao("Enviar link")}`,
 
 function paginaLinkInvalido(mensagem: string) {
   return renderizarPagina({
+    negocio: null,
     tema: TEMA_PADRAO,
     titulo: "Link inválido",
     sobretitulo: "Nova senha",
@@ -110,6 +118,7 @@ ${campoTexto({ nome: "confirmacao", rotulo: "Repita a nova senha", tipo: "passwo
 ${botao("Salvar nova senha")}`,
   })}</div>`;
   return renderizarPagina({
+    negocio: null,
     tema: TEMA_PADRAO,
     titulo: "Nova senha",
     sobretitulo: "Painel",
@@ -238,6 +247,7 @@ export function registrarAcesso(app: FastifyInstance): void {
         reply,
         400,
         renderizarPagina({
+          negocio: null,
           tema: TEMA_PADRAO,
           titulo: "Esqueci minha senha",
           sobretitulo: "Painel",
@@ -254,6 +264,7 @@ export function registrarAcesso(app: FastifyInstance): void {
       reply,
       200,
       renderizarPagina({
+        negocio: null,
         tema: TEMA_PADRAO,
         titulo: "Verifique seu e-mail",
         sobretitulo: "Painel",
@@ -306,6 +317,7 @@ export function registrarAcesso(app: FastifyInstance): void {
       reply,
       200,
       renderizarPagina({
+        negocio: null,
         tema: TEMA_PADRAO,
         titulo: "Senha salva",
         sobretitulo: "Nova senha",

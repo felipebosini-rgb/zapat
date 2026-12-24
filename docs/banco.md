@@ -181,6 +181,7 @@ Migração com dados (backfill, correção) também é filtrada pela RLS: `UPDAT
 - **Pool.** `set_config(..., false)` ou `SET` de sessão vazam o contexto para o próximo usuário da conexão. Só `comEmpresa`. O pool (`pg`) é importado apenas dentro de `src/db` (regra `noRestrictedImports` do Biome, que também barra `**/db/pool` fora de `src/db`; desligada só em `src/db`, `test` e `vitest.config.ts`).
 - **Limite da RLS por contexto.** `app.empresa_id` é uma variável comum que qualquer SQL executado como `zapat_app` pode alterar (`SELECT set_config(...)`). A RLS protege contra consulta sem filtro e contra bug de código, não contra SQL arbitrário: nunca monte SQL por concatenação (use parâmetros `$1`) e nunca execute SQL vindo de usuário ou do LLM.
 - **Dump e restauração** feitos por superusuário ignoram RLS; trate backups como dado de todas as empresas.
+- **`INSERT ... SELECT` sob RLS não dá erro.** Uma linha de outra empresa copiada por `SELECT` entra com zero linhas, porque a RLS filtra o `SELECT`. Para provar a recusa de uma escrita alheia em teste, use `VALUES`. Origem: PR A de "responda assim sempre", etapa 1, 23/12/2026.
 
 ## Schema `plataforma` (contas, sessões, acesso)
 
@@ -691,7 +692,7 @@ Não reaproveita `precisa_do_dono` porque esse tipo tem o índice "um aberto por
 
 ### Travas (ordem e por quê)
 
-`7301` cliente, `7302` conversa (`mensagens:<conversa>`, `historico_modelo:<conversa>`: o `seq`), `7303` cota, **`7304` orçamentos do telefone** (`orc:<empresa>:<índice hex>`: o limite de 3 pedidos esperando o dono e a troca de desconto) e **`7306` mudanças da empresa** (`mudancas:<empresa>`: só põe em fila as mudanças e os desfazer, sem travar linha; D14). Ordem do turno da secretária: linha da conversa (a vez, `FOR NO KEY UPDATE`), depois `7304`, depois as linhas de `orcamentos`. Aprovar, não orçar e cancelar pelo painel: linha do orçamento (`FOR UPDATE`) e só então `7302` (para o `seq` da mensagem ao cliente); nunca a linha da conversa nem a `7304`, e por isso não há ciclo. `proximoSeqNaTransacao` (em `secretaria-conversas.ts`) é a mesma conta e a mesma trava de sempre, exportada para o painel e para a mensagem com foto.
+`7301` cliente, `7302` conversa (`mensagens:<conversa>`, `historico_modelo:<conversa>`: o `seq`), `7303` cota, **`7304` orçamentos do telefone** (`orc:<empresa>:<índice hex>`: o limite de 3 pedidos esperando o dono e a troca de desconto) e **`7306` mudanças da empresa** (`mudancas:<empresa>`: só põe em fila as mudanças e os desfazer, sem travar linha; D14) e **`7307` perguntas do telefone** (`perguntas:<empresa>:<telefone>`: o limite de 3 perguntas esperando por telefone; tomada só em `criarPergunta`, ver "Respostas guardadas"). Ordem do turno da secretária: linha da conversa (a vez, `FOR NO KEY UPDATE`), depois `7304`, depois as linhas de `orcamentos`. Aprovar, não orçar e cancelar pelo painel: linha do orçamento (`FOR UPDATE`) e só então `7302` (para o `seq` da mensagem ao cliente); nunca a linha da conversa nem a `7304`, e por isso não há ciclo. `proximoSeqNaTransacao` (em `secretaria-conversas.ts`) é a mesma conta e a mesma trava de sempre, exportada para o painel e para a mensagem com foto.
 
 ### Cifra
 
@@ -715,7 +716,7 @@ Preguiçosos: nada roda em segundo plano. `enviado` com `valido_ate <= clock_tim
 ### Limites conhecidos
 
 - A foto de 12 meses atrás deixa de ser servida, mas o arquivo só sai do armazenamento na rotina de limpeza (1.6).
-- Orçamento aceito é usado por uma marcação confirmada só (índice único `propostas_orcamento_usado_idx`); duas confirmações simultâneas do mesmo orçamento em conversas diferentes do mesmo telefone bateriam nesse índice (`23505`) sem tratamento próprio; a conversa por telefone é única enquanto a janela está aberta, então só SQL arbitrário chega aqui.
+- Orçamento aceito é usado por uma marcação confirmada só (índice único `propostas_orcamento_usado_idx`); duas confirmações simultâneas do mesmo orçamento em conversas diferentes do mesmo telefone batem nesse índice (`23505`). Desde a B1 PR C1 isso tem tratamento: a confirmação da secretária recusa com `orcamento_usado`, e a volta de uma reserva pelo `resolver` devolve o pagamento com motivo `orcamento_usado` (ver "Orçamento que volta e reserva da secretária"). Duas confirmações da secretária não chegam aqui (a conversa por telefone é única enquanto a janela está aberta), mas o Pix de uma reserva antiga que confirma antes do "sim" de uma nova chega.
 - `servicosDaSecretaria` ainda devolve o preço interno de serviço "sob orçamento"; a tela e o modelo devem usar `regrasDePreco`, que nunca o expõe.
 - O dono do banco pode desligar o trigger de transição (como nas fatias anteriores); os testes só o fazem para envelhecer um orçamento.
 
@@ -785,7 +786,7 @@ Classe de trava `7305` ("conversa do dono"): `dono:<empresa>:<conta>:<canal>` (a
 
 ### O cérebro do dono (fatia 2.1b, PR B: `src/modo-dono/`)
 
-Sem migração: o cérebro só usa as tabelas e os módulos do PR A. Peças: `entrada.ts` (decide dono ou cliente pelo número, ANTES do modelo, via `perfilDoRemetente`; qualquer dúvida vai para a secretária de clientes, sem mudança, e o dono nunca passa pela dela), `laco-dono.ts` (o turno), `ferramentas-dono.ts` (as 22 ferramentas: as 14 de agenda e orçamento são estritas; as 8 de configuração são conferidas pelo Zod, sem `estrita`), `valor-do-dono.ts` (puro), `prompt-dono.ts`, `guardas-dono.ts`, `confirmacao-dono.ts` e `ambiente-dono.ts` (monta o laço do ambiente; sem `ANTHROPIC_API_KEY` devolve `null` e o adaptador real nunca é criado: o modelo vem de `modeloDoAmbiente` em `src/secretaria/canal.ts`, único arquivo que importa `modelo-anthropic.ts`, teste P15).
+Sem migração: o cérebro só usa as tabelas e os módulos do PR A. Peças: `entrada.ts` (decide dono ou cliente pelo número, ANTES do modelo, via `perfilDoRemetente`; qualquer dúvida vai para a secretária de clientes, sem mudança, e o dono nunca passa pela dela), `laco-dono.ts` (o turno), `ferramentas-dono.ts` (as 25 ferramentas: as 14 de agenda e orçamento são estritas; as 11 de configuração são conferidas pelo Zod, sem `estrita`; na preparação, `preparar_servicos_iniciais` e `preparar_semana` entram no lugar de `preparar_servico_novo` e `preparar_horario`), `valor-do-dono.ts` (puro), `prompt-dono.ts`, `guardas-dono.ts`, `confirmacao-dono.ts` e `ambiente-dono.ts` (monta o laço do ambiente; sem `ANTHROPIC_API_KEY` devolve `null` e o adaptador real nunca é criado: o modelo vem de `modeloDoAmbiente` em `src/secretaria/canal.ts`, único arquivo que importa `modelo-anthropic.ts`, teste P15).
 
 - **O "sim" é do sistema (R17).** No começo do turno, antes de qualquer chamada ao modelo, o laço olha a ação do banco (`acaoDaConversa`). Se as mensagens pendentes são as PRIMEIRAS do dono depois do resumo (`sucedeOResumo`), todas são um "sim" claro para o tipo da ação (`ehSimDoDono`: a lista fechada da R5 mais as palavras do tipo, como "aprova" ou "pode bloquear") e a ação não passou de 15 minutos, `executarAcao` roda e o dono recebe o texto do sistema: o modelo não é chamado. Qualquer outra resposta ("sim, mas às 15h", "não", pergunta, comando novo, mensagem do dono no meio) descarta a ação (vence, se já passou do prazo) e o modelo recebe, em bloco próprio e fora das marcas do dono, o aviso `[o resumo anterior foi descartado; nada foi gravado]`. Ação `executando` no começo do turno é `interrompida` (o processo caiu): o dono é avisado e o modelo não é chamado.
 - **O resumo é do sistema.** Quando uma `preparar_` dá certo, o turno termina e o dono recebe o resumo que o próprio `preparar*` gravou (mesma transação da ação); texto que o modelo tenha escrito junto não é entregue. O laço não grava o resumo outra vez.
@@ -955,7 +956,7 @@ Migração `db/migracoes/20270105000001_ligar_secretaria.sql`. Só acrescenta.
 
 ## Entrevista guiada (fatia 2.1c-2, PR B)
 
-Só o banco e as regras: a conversa que usa isto é a PR C. Migração `20270106000001_entrevista.sql` (só acrescenta; aplica também num banco que já tenha a `20270110000001`, medido sem dados).
+O banco e as regras (PR B); a conversa que usa isto está em "A conversa da entrevista (PR C)", abaixo. Migração `20270106000001_entrevista.sql` (só acrescenta; aplica também num banco que já tenha a `20270110000001`, medido sem dados).
 
 ### Tabela e colunas
 
@@ -978,9 +979,17 @@ Os modelos de ramo ficam em `src/dominio/ramos.ts`, no código, e `src/secretari
 ### Limites conhecidos
 
 - Um serviço desativado entre a leitura e a gravação ainda entra na lista do profissional. Inofensivo: só serviço ativo conta no mínimo e aparece para o cliente.
-- `mudar_equipe` cabe de 60 a 130 vínculos, conforme o tamanho dos nomes: o resumo mostrado ao dono (4.000 caracteres) estoura antes dos dados da ação (20.000). A PR C precisa de um texto próprio para a recusa.
+- `mudar_equipe` cabe de 60 a 130 vínculos, conforme o tamanho dos nomes: o resumo mostrado ao dono (4.000 caracteres) estoura antes dos dados da ação (20.000). A recusa tem texto próprio (PR C).
 - Se alguém liga a secretária enquanto um desfazer ainda grava, a mudança desfeita mostra a nota "Primeira ligação" no histórico sem dever. O e-mail sai com o preço certo.
-- `lerConfiguracao` ainda não traz perguntas nem vínculos (PR C).
+
+### A conversa da entrevista (PR C)
+
+Sem migração. Peças: `src/dominio/entrevista.ts` (textos, próximo passo, `linhaDaEntrevista`), `src/modo-dono/laco-dono.ts` (`seguirEntrevista`, oferta, "pular", teto), `src/web/rotas/secretaria-comecar.ts` (página "Começar"). Decisões: `decisoes.md`, seção 27, "PR C".
+
+- **Dois conjuntos de 27 ferramentas** e dois prompts, cada um com a sua versão. A conversa pode passar por ambos, por isso empresa com entrevista sempre pede à API que descarte o raciocínio antigo inválido.
+- **Custo:** `custoDaEntrevista` (por empresa, contra o teto próprio) e `custoNaConversa` (descontado do teto e do alerta comuns). `conversas_dono` guarda o total cheio.
+- **A linha da entrevista** entra por último na mensagem do turno, só com rótulos e textos fixos: nunca texto escrito pelo dono. Ela diz também em que ferramenta cada resposta é gravada; sem isso, o modelo real perdia a forma de pagamento em 3 de 8 conversas.
+- **Sem linha em `entrevista_config`**, o Modo Dono é o de antes, com três ferramentas a mais.
 
 ## Cobrança na reserva (fatia B1, PRs A e B)
 
@@ -1077,6 +1086,198 @@ Migração `20270110000002_ligar_mercado_pago.sql` (só `mp_autorizacoes`). A re
 Aplique a migração com a aplicação parada: ela troca restrições de `agendamentos` e, com marcações entrando, pode dar `40P01`; nesse caso nada foi gravado, basta repetir.
 
 A migração só soma e alarga. Depois do primeiro `proposto`, o código anterior não conhece o status: não reverta o código mantendo reservas abertas.
+
+## Orçamento que volta e reserva da secretária (fatia B1, PR C1)
+
+Migração `db/migracoes/20270113000001_orcamento_devolvido.sql` (depois de `20270112000001_respostas_guardadas.sql`). Só acrescenta, e recria `propostas_orcamento_usado_idx` com o mesmo nome. Com o código anterior ela continua funcionando (na revisão 1, 1.803 de 1.804 testes passaram; o que falhou foi o de catálogo, que lista as colunas com `UPDATE`). Código: `src/db/secretaria-agenda.ts` (propor, confirmar, desistir, remarcar, `reservasDoCliente`), `src/db/link-marcacao.ts` (o mesmo limite), `src/db/cobrancas.ts` (contagem e barreira de teste), `src/db/pagamentos.ts` (`resolver`, `dadosDoCheckout`), `src/db/conferencias.ts` (`adiantar`), `src/db/pagina-pagamento.ts` e `src/web/rotas/pagamento-publico.ts` (página). Decisões: `decisoes.md`, seção 26, "PR C1".
+
+### Colunas, CHECK e privilégios
+
+Em `propostas_agendamento`:
+
+| Coluna | Tipo | Quem grava |
+| --- | --- | --- |
+| `orcamento_liberado_em` | `timestamptz`, nula | o app, com `GRANT UPDATE` só nesta coluna; o gatilho de `agendamentos` a grava, e o gatilho de transição confere cada troca |
+| `paga_ao_reservar` | `boolean NOT NULL DEFAULT false` | só no `INSERT` (sem `UPDATE`); guarda a forma de pagamento que o resumo disse ao cliente |
+
+- `propostas_orcamento_liberado_valido` (CHECK): `orcamento_liberado_em` nulo, ou `estado = 'confirmada'` com `orcamento_id` preenchido. Só proposta confirmada com orçamento pode ter orçamento devolvido.
+- `devolucoes_motivo_valido` ganha `orcamento_usado` (os outros quatro ficam como estavam).
+
+### Índices de `propostas_agendamento`
+
+| Nome | Colunas e predicado | Para quê |
+| --- | --- | --- |
+| `propostas_orcamento_usado_idx` (único, recriado) | `(empresa_id, orcamento_id)` `WHERE estado = 'confirmada' AND orcamento_id IS NOT NULL AND orcamento_liberado_em IS NULL` | um orçamento, um atendimento: a proposta que já devolveu o orçamento não conta |
+| `propostas_agendamento_resultado_idx` (novo) | `(empresa_id, agendamento_id)` `WHERE agendamento_id IS NOT NULL` | o gatilho de `agendamentos` (`app.agendamento_orcamento`) procura a proposta pelo agendamento; antes não havia índice |
+| `propostas_orcamento_liberado_idx` (novo, correção 1 da revisão) | `(empresa_id, orcamento_id)` `WHERE orcamento_liberado_em IS NOT NULL` | as funções de "vencido na volta" olham as propostas devolvidas do orçamento; sem ele, a busca varre a tabela (medido na revisão 1, 24/12/2026: ver `fatos-da-base.md`) |
+
+### Gatilho `agendamentos_5_orcamento`
+
+`AFTER UPDATE` em `agendamentos`, com `WHEN` só nas transições abaixo. Função `app.agendamento_orcamento()` (`SECURITY INVOKER`, `search_path = pg_catalog`, `REVOKE ... FROM PUBLIC`).
+
+| Transição de `agendamentos` | O que faz com a proposta `confirmada` do agendamento (com `orcamento_id`) |
+| --- | --- |
+| `proposto` → `expirado` ou `cancelado` | solta: `orcamento_liberado_em = clock_timestamp()`, se ainda nulo |
+| `expirado` → `confirmado` | prende: volta a nula. Se outra proposta já usa o orçamento, o índice único recusa (`23505`, constraint `propostas_orcamento_usado_idx`) e a confirmação inteira falha |
+| `confirmado` → `cancelado` | nada: o atendimento aconteceu e o orçamento segue em uso, como antes |
+
+Por que no banco: a reserva sai de `proposto` por quatro caminhos (`liberar`, `desistirDoCheckout`, a secretária e o painel). Com o gatilho, nenhum deles precisa lembrar de devolver o orçamento. O link não entra nesses caminhos, porque o ator dele não altera agendamento de outra origem.
+
+### Ramo novo de `app.propostas_transicao`
+
+Antes do "proposta já resolvida". Vale só quando `OLD.estado = NEW.estado = 'confirmada'` e o único campo que muda é `orcamento_liberado_em`:
+
+| Sentido | Só passa se |
+| --- | --- |
+| nula → preenchida (soltar) | o agendamento está `expirado` ou `cancelado`, tem cobrança e nenhum pagamento com destino `confirmou` |
+| preenchida → nula (prender) | o agendamento está `confirmado` |
+
+Fora disso, segue o erro de sempre (`proposta_ja_resolvida`, `23514`). A checagem de "nenhum pagamento confirmou" vale para o atendimento pago que o dono cancela depois: ele fica `cancelado` com um pagamento `confirmou`, e `app.pagamento_destino_cumprido` não o impede, porque só confere quando o destino muda. Sem a checagem, o orçamento já pago poderia ser solto (teste OD-9 "atendimento pago e depois cancelado pelo dono").
+
+### Duas funções (`STABLE`, `SECURITY INVOKER`, `GRANT EXECUTE` a `zapat_app`)
+
+A definição única para todas as consultas: a RLS da empresa atual vale dentro delas.
+
+| Função | Verdadeira quando |
+| --- | --- |
+| `app.orcamento_vencido_na_volta(p_orcamento)` | o orçamento está `aceito`, com `valido_ate <= clock_timestamp()`, já foi devolvido por uma reserva (há proposta `confirmada` com `orcamento_liberado_em` preenchido) e nenhuma proposta `confirmada` o usa agora |
+| `app.orcamento_livre(p_orcamento)` | o orçamento existe para a empresa, nenhuma proposta `confirmada` o usa agora, e ele não está vencido na volta. Aceito que nunca foi usado não vence, como antes |
+
+Quem usa (`src/db/secretaria-orcamentos.ts` e `src/db/secretaria-agenda.ts`): `app.orcamento_livre` no filtro `naoUsado` de `orcamentosDoCliente` e em `lerOrcamentoAceito` quando a secretária propõe; na confirmação, quem decide é o índice único. `app.orcamento_vencido_na_volta` em `ESTADO_EFETIVO`, que o `orcamentosDoCliente` e `novidadesParaOModelo` usam: o aceito devolvido e vencido sai como `vencido`, e não vira novidade de desconto. `valoresLiberados` chama a função direto e tira só esse caso. A coluna `usado` de `orcamentosDoCliente` tem o mesmo critério de "em uso", escrito à mão (`EXISTS` com `orcamento_liberado_em IS NULL`).
+
+### Motivo `orcamento_usado`
+
+- Tabela de motivos: `MotivoDevolucao` (`src/dominio/pagamento.ts`) e `devolucoes_motivo_valido`. Textos em `TEXTO_DA_DEVOLUCAO` (`src/web/textos-devolucao.ts`, movido de `link-marcacao.ts` sem mudar o texto), com os três estados: pendente "O desconto desta reserva já foi usado em outra. O valor será devolvido."; feita "O valor pago foi devolvido."; falhou "Não conseguimos devolver o valor ainda. Fale com o estabelecimento.".
+- Quem grava: o `resolver` (`src/db/pagamentos.ts`). Na volta de `expirado`, roda em `SAVEPOINT resolver_confirmar`. Se o `23505` veio de `propostas_orcamento_usado_idx`, desfaz até o savepoint e devolve com `orcamento_usado` (`ehOrcamentoJaUsado`). `23P01` (horário) continua `horario_ocupado`. Qualquer outro `23505` sobe como `erro_interno` (o erro original fica em `cause`).
+- Na confirmação da secretária, `motivoDaRecusaDoBanco` devolve `orcamento_usado` para o mesmo índice; a proposta vira `indisponivel`, e o cliente e o agendamento não ficam.
+
+### Ordem das travas (secretária e link)
+
+Na confirmação da secretária (`confirmarProposta`): conversa (`comVez`, primeiro de tudo) → proposta → empresa (`FOR SHARE`) → cliente (trava consultiva 7301) → conta do Mercado Pago (`FOR SHARE`, só se o serviço cobra online) → profissional (`FOR UPDATE`) → orçamento (`FOR SHARE`, se houver) → `INSERT` do agendamento e da cobrança (o gatilho `agendamentos_3_pagamento` confere o valor e a forma) → `UPDATE` da proposta para `confirmada`, com o `agendamento_id`.
+
+No link (`gravarMarcacao`): cliente (7301) → conta (só se cobra online) → profissional → agendamento. A ordem é a mesma nas duas, então não há ciclo.
+
+O "sim" repetido (proposta já `confirmada`) só lê a proposta e o agendamento. Não toma trava além da proposta, porque o gatilho trava agendamento e depois proposta: travar ao contrário criaria um impasse.
+
+A chamada ao Mercado Pago (abrir o pagamento) nunca roda dentro de uma transação: a reserva é gravada, a transação fecha, e só depois a rede é usada.
+
+### Barreira de conta de produção em conversa de teste
+
+`NASCEU_EM_TESTE_COM_CONTA_REAL` (`src/db/cobrancas.ts`): a reserva nasceu de proposta `confirmada` numa conversa `teste` e a conta é de `producao`. `dadosDoCheckout` (`src/db/pagamentos.ts`) é a porta de toda abertura de pagamento: nesse caso devolve nulo, e `criarAbrirPagamento` solta o horário sem chamar o Mercado Pago. A situação `teste` da reserva (e a página, que não mostra o botão) já evitam a abertura; esta barreira é a que segura um defeito.
+
+### Limites conhecidos
+
+- Orçamento que vence com uma proposta aberta sobre ele: o "sim" ainda vale o valor da proposta (`§3.8` do plano), mas, até 15 minutos, `valoresLiberados` deixa de dizer o valor. Achado 9 da revisão 1, para tratar antes da C2.
+- Índices e CHECK novos são criados sem `CONCURRENTLY`: travam as duas tabelas por instantes. Aceitável com o volume atual.
+- Migração só para frente: o `migrate:down` é só um aviso. Reverter é reverter o código da C1, com as reservas abertas resolvidas antes.
+
+### Para testes
+
+`test/ajudantes/pagamento.ts` (`semearOrcamentoAceito`, `semearPropostaComOrcamento`, além dos de reserva). Testes: `orcamento-devolvido-banco.test.ts` (casos OD), `orcamento-devolvido.test.ts`, `reserva-*.test.ts` (casos C1 e R2 do plano), `pagina-pagamento*.test.ts` (casos P3). O teste de migração (OD-13) roda o arquivo `.sql` inteiro numa transação com `ROLLBACK`, sobre base com reserva em uso.
+
+## Respostas guardadas (fatia 2.1c-3, PR A: banco e regras)
+
+Migração `db/migracoes/20270112000001_respostas_guardadas.sql` (depois de `20270110000002_ligar_mercado_pago.sql`). Só acrescenta: duas tabelas, funções e gatilhos novos, e recria os CHECKs de tipo e de letra com os mesmos nomes. Decisões: `decisoes.md`, seção 28.
+
+### Tabelas e privilégios (RLS + FORCE por `app.aplicar_rls_empresa`, chave estrangeira composta)
+
+| Tabela | O app tem | Observação |
+|---|---|---|
+| `respostas_guardadas` | `SELECT`, `INSERT`, `UPDATE (pergunta, texto, ativa, alterada_por, alterada_em)` | Pergunta de 1 a 200 letras, em uma linha; texto de 1 a 600 letras, com quebras de linha; sem `DELETE`; auditada. Em claro, como `secretaria_config.informacoes_negocio`, porque vai a todo contexto |
+| `perguntas_ao_dono` | `SELECT`, `INSERT`, `UPDATE (estado, decidida_por, decidida_em, resposta_id, guardou, entregue_conversa_id, entregue_seq)` | A pergunta do cliente fica cifrada (`perguntas_ao_dono.pergunta`, de 34 a 633 bytes, byte 0 = `0x01`); sem `DELETE`; auditada |
+
+As duas têm `UNIQUE (empresa_id, id)`. `perguntas_ao_dono` tem chaves compostas com `conversas (empresa_id, id)`, com `mensagens (empresa_id, conversa_id, seq)` (a entrega) e com `respostas_guardadas (empresa_id, id)`.
+
+### Gatilhos
+
+`respostas_guardadas`:
+- `_0_exigir_ator` e `_1_ator_pessoa` (`app.recusa_link_secretaria_pagamento()`, que recusa os atores 001 (link), 002 (secretária) e 004 (pagamento) com `42501`; o 003, de avisos, o banco não conhece: D21).
+- `_2_valida` (`app.respostas_guardadas_valida`): quem cria ou altera é o ator da sessão (`criada_por` no INSERT, `alterada_por` no UPDATE, `42501` se não bater). A hora é `clock_timestamp()` em milissegundos (D18). No INSERT, `alterada_por` e `alterada_em` ficam nulos. Identidade (`id`, `empresa_id`, `criada_por`, `criada_em`) não muda (`23514`).
+- `_teto` (`respostas_guardadas_teto`, AFTER, só quando a linha fica ativa): se `app.tamanho_das_respostas()` passa de 4.000, dá `23514` com a restrição `respostas_guardadas_teto`. Desativar nunca estoura o teto. Quem grava tem de segurar a trava 7306 (`mudancas:<empresa>`) antes: sem ela, duas transações não se enxergam e passariam do teto juntas (sonda da revisão 1: 4.826 letras). Todos os caminhos do app tomam a 7306.
+- `_auditoria`.
+
+`perguntas_ao_dono`:
+- `_0_exigir_ator`.
+- `_1_valida` (`app.perguntas_ao_dono_valida`): o INSERT só passa com o ator 002 (a secretária), nasce `esperando` e exige que a conversa tenha o mesmo `telefone_indice` (`23514`). Decisão só com ator que não seja 001, 002 nem 004 (`42501`), e `decidida_por` tem de ser o ator da sessão. Estado sai de `esperando` uma vez e não volta (`23514`). Identidade (`id`, `empresa_id`, `conversa_id`, `telefone_indice`, `pergunta`, `criada_em`) não muda. A conversa da entrega tem de ser do mesmo telefone.
+- `_auditoria`.
+- O gatilho recusa só os atores 001, 002 e 004. Ver "Limites conhecidos".
+
+### Forma de cada estado (CHECK)
+
+- `esperando`: nenhum campo de decisão nem de entrega.
+- `respondida`: `decidida_por` e `decidida_em` preenchidos, `guardou` preenchido, e `guardou` igual a ter `resposta_id`. Sem guardar, tem de haver entrega: "só desta vez" sem entrega não faria nada.
+- `dispensada`: `decidida_*` preenchidos e `guardou`, `resposta_id` e entrega nulos.
+- `entregue_conversa_id` e `entregue_seq` andam juntos.
+
+Índices parciais: `perguntas_ao_dono_esperando_criada_idx` (`empresa_id`, `criada_em`) e `perguntas_ao_dono_esperando_telefone_idx` (`empresa_id`, `telefone_indice`), ambos `WHERE estado = 'esperando'`.
+
+### Teto de 4.000 letras
+
+`app.tamanho_das_respostas()` (`STABLE`, `search_path = pg_catalog`) soma `char_length` de `'- Pergunta: ' || pergunta || E'\n  Resposta: ' || texto || E'\n'` das respostas ativas. É o mesmo formato de `formatarRespostas` (`src/dominio/respostas.ts`), e um teste compara os dois com acento, quebra de linha e emoji. Uma resposta de 200 e outra de 600 letras ocupam 826. Quem passa do teto recebe `lista_cheia` (`src/db/mudancas-config.ts`, que traduz a restrição `respostas_guardadas_teto`).
+
+### Tipos e letras novos
+
+- `acoes_dono_tipo_valido` e `mudancas_config_tipo_valido` aceitam `guardar_resposta` e `mudar_resposta`.
+- `referencias_dono`: a letra `Q` (pergunta, `tipo = 'pergunta'`) e a letra `R` (resposta, `tipo = 'resposta'`), nos três CHECKs (`codigo`, `tipo` e letra do tipo).
+
+### Funções e onde moram
+
+- `src/dominio/respostas.ts` (sem banco; a secretária do cliente importa): limites, `formatarRespostas`, `textoParaCliente`, `temContato`, `perguntaNormalizada` e a leitura de texto por letras (pontos de código).
+- `src/db/respostas.ts` (`criarRespostas`): `criarPergunta` (trava a vez, depois 7307; "repetida" antes de "limite"; recusa pergunta acima de 600 bytes), `perguntasEsperando`, `perguntasDoTelefone`, `respostasAtivas`, `novidadesDeRespostas`, `entregasDaConversa`, `responderPeloPainel`, `mudarPeloPainel`, `dispensarPergunta`. `decidirPergunta` trava a pergunta (`FOR UPDATE`), entrega se `enviar` e grava a decisão; sem entrega e sem resposta guardada, devolve `janela_fechada` e nada é gravado.
+- `src/db/mudancas-config.ts`, `aplicarItemResposta`: SAVEPOINT `resposta_item`. Criar recusa `ja_alterado` se o id já existe. Desativar e reativar conferem `ativa` antes de gravar; trocar confere `ativa`, a pergunta e o texto antes de gravar, e recusa como `ja_alterado` uma resposta desativada; estouro do teto vira `lista_cheia`. Toda recusa volta ao SAVEPOINT.
+- `src/db/entrega-cliente.ts`: `entregarMensagem`, movida de `orcamentos-painel.ts` sem mudar o comportamento. Devolve também o `seq`.
+- `src/modo-dono/conferir-resposta.ts`: `conferirResposta`, na camada do dono (a secretária do cliente não importa). Confere o texto e depois a pergunta; a ordem é vazia ou longa, valor, contato (só ao guardar) e texto recusado (fecho do resumo e as outras recusas da guarda de saída). A pergunta guardada passa pelas mesmas conferências. Se a pergunta do cliente ou a guardada fala de preço (`falaDePreco`, com as palavras de `PALAVRAS_DE_PRECO`; o "quanto" de tempo não conta), o texto também passa pela guarda com "custa " antes de cada número.
+- `src/db/modo-dono-acoes.ts`: `prepararGuardarResposta` (monta o texto ao cliente com `textoParaCliente`; recusa `dado_invalido` se a pergunta guardada ou o texto não estiverem no resumo, sempre; com envio, também se o texto ao cliente não estiver), `executarGuardarResposta` (uma transação; ver "Ordem das travas") e a opção `"so_desta_vez"` em `executarAcao`.
+
+### Consultas de leitura da PR B (sem migração nova)
+
+A PR B não muda o banco. `src/db/respostas.ts` ganha quatro leituras, todas por `criarRespostas`:
+
+- `todasAsRespostas(empresaId)`: ativas e desativadas, ordem `ativa DESC, criada_em, id`. Usada pela lista do painel.
+- `respostaPorId(empresaId, id)`: uma resposta, para editar.
+- `perguntaPorId(empresaId, id)`: uma pergunta de qualquer estado, com `legivel` (falso quando a pergunta não decifra) e `janelaAberta` (`JANELA_ABERTA_SQL`, a mesma conta de `perguntasEsperando`). A tela decide pelo `legivel`, e não por comparar o texto com "indisponível".
+- `contarPerguntas(empresaId)`: perguntas em `esperando`. Usada pelo aviso na Secretária e nos Avisos (`src/web/rotas/secretaria.ts`) e pelo início do painel (`src/web/rotas/painel.ts`).
+
+Quem lê o quê: o painel (`src/web/rotas/secretaria-respostas.ts`) usa as quatro. O laço da conversa (`src/secretaria/laco.ts`) e o simulador (`src/web/rotas/secretaria-simulador.ts`) usam as leituras que já existiam: `respostasAtivas`, `novidadesDeRespostas`, `perguntasDoTelefone` e `entregasDaConversa`. As pendências do Modo Dono (`verPendencias`, em `src/db/modo-dono-acoes.ts`) usam `perguntasEsperando`.
+
+### Pelo Modo Dono (PR C)
+
+Sem migração nova: o Modo Dono só usa as tabelas e as travas da PR A e da PR B. Quem decide a pergunta é `executarGuardarResposta` (`src/db/modo-dono-acoes.ts`), chamada por `executarAcao` quando a ação é `guardar_resposta`. Ela chama `decidirPergunta` (`src/db/respostas.ts`), que trava a pergunta, entrega se for o caso e grava a decisão. Em "guardar", antes, `mudancas.aplicar` grava a resposta com o resumo próprio do histórico.
+
+- **"Só desta vez"** chega como `opcao = "so_desta_vez"` em `executarAcao`. Só vale para `guardar_resposta` com envio: `opcaoRecusada` confere a ação aberta antes de consumir o "sim", e devolve `opcao_invalida` sem mexer nela. Com a opção, `executarGuardarResposta` não chama `mudancas.aplicar`: não há linha em `mudancas_config` nem resposta para desfazer. A ação termina `confirmada` com `guardou = false`, e o alvo é a pergunta.
+- **`opcao_invalida`** é devolvido antes de a ação ser consumida (ela segue aberta). O laço (`src/modo-dono/laco-dono.ts`) só passa a opção quando `aceitaSoDestaVez` é verdadeiro, então na prática não chega ali; se chegasse, o laço descartaria o resumo.
+- **Ordem das travas**, a mesma da seção "Ordem das travas" abaixo: 7306 (`travarMudancasDaEmpresa`), depois a linha de `respostas_guardadas` (só em "guardar", dentro de `mudancas.aplicar`), depois a linha de `perguntas_ao_dono` (`FOR UPDATE`, em `decidirPergunta`), depois 7302 (`entregarMensagem`). No Modo Dono, "só desta vez" também toma a 7306, porque a transação é a mesma e a trava vem antes da opção; no painel, não toma.
+- **Recusas com a ação já consumida** (ex.: `janela_fechada`, `ja_decidido`) desfazem até o SAVEPOINT `resposta` e terminam a ação `falhou` na mesma transação.
+
+### Ordem das travas
+
+Estende a D14:
+
+1. 7306 (`travarMudancasDaEmpresa`): no painel, quando a decisão grava uma resposta (envio e guardar, troca e desativação, em `responderPeloPainel` e `mudarPeloPainel`); na conversa, em `executarGuardarResposta`, nos dois modos.
+2. Linha de `respostas_guardadas` (`FOR NO KEY UPDATE`, dentro de `aplicarItemResposta`).
+3. Linha de `perguntas_ao_dono` (`FOR UPDATE`, em `decidirPergunta`).
+4. 7302, o `seq` da mensagem (dentro de `entregarMensagem`).
+
+No painel, "só desta vez" não toma 7306 nem a linha de resposta, porque não grava nada: vai direto à pergunta e à 7302. Dispensar toma só `FOR UPDATE` na pergunta. Por que essa ordem: com a 7302 antes da pergunta, duas decisões na mesma pergunta ("guardar" e "só desta vez") formam ciclo e uma delas recebe `40P01`. Medido pelo teste determinístico `RE-29` (uma transação segura a linha, a segunda decisão chega, e ao soltar a linha o ciclo se fecha). A corrida de duas decisões ao mesmo tempo (`RE-1`) não pegou a inversão, por isso não basta.
+
+`criarPergunta` usa outra ordem e nenhuma das acima: primeiro a linha da conversa (a vez, `FOR NO KEY UPDATE`, `travarVez`), depois a 7307 (`perguntas:<empresa>:<telefone>`). Ela não toma 7306 nem 7302 e não segura linha de resposta nem de pergunta existente (só insere uma pergunta nova), por isso não entra nos ciclos descritos acima.
+
+### Limites conhecidos
+
+- Os gatilhos recusam os atores 001 (link), 002 (secretária) e 004 (pagamento) para criar, alterar e decidir (achado 1 da revisão 1; antes o 004 passava). O ator 003 (aviso de mudança) continua passando: o banco não o conhece (D21), e o código também não o usa nessas funções. `exigirPessoa`, em `src/db/respostas.ts`, recusa 001, 002 e 004.
+- `criarPergunta` tem chamador desde a PR B: a ferramenta `perguntar_ao_dono` (`src/secretaria/ferramentas.ts`). O laço do dono passa `"so_desta_vez"` desde a PR C (ver "Pelo Modo Dono (PR C)", acima).
+- Na PR C, o resumo de janela fechada (plano 5.2) mostra a pergunta guardada e o texto por escrito: sem eles, o preparo recusa com `dado_invalido`. A comparação entre a pergunta guardada e a original é exata, sem normalizar (achado 5 da revisão 2).
+- `lerTextoObrigatorio` (`src/dominio/agenda.ts`) conta unidades UTF-16, e por isso recusa a partir de 101 emojis num campo de 200 letras. As respostas não passam por ele: usam a leitura por letras.
+
+### Para testes
+
+- Arquivos: `test/respostas-banco.test.ts`, `respostas-mudancas.test.ts`, `respostas-dominio.test.ts`, `respostas-entrega.test.ts`, `respostas-fronteira.test.ts`, `respostas-carga.test.ts`, `respostas-conferir.test.ts`, `respostas-acao.test.ts`, `respostas-lacunas.test.ts` (os testes que faltavam na revisão 1: entrega, vez, listas, letras e auditoria); da PR B, `respostas-conversa.test.ts` (conversa, avisos, R5, falhas), `respostas-prompt.test.ts` (sem banco), `respostas-guardas.test.ts` (preço com ponto e gratuidade), `respostas-painel.test.ts` e `respostas-listas.test.ts` (painel e leituras); e o caso do desfazer com a lista cheia em `mudancas-web.test.ts` (RE-W1).
+- Ajudantes em `test/ajudantes/respostas.ts`: `semearResposta`, `semearPergunta`, `encherAte` e `envelhecerResposta`, que desliga só o gatilho de validação para recuar a data.
+- Teste que recria `mudancas_config_tipo_valido` tem de incluir `guardar_resposta` e `mudar_resposta` (ver `fatos-da-base.md`).
+
+### Reversão
+
+Só acrescenta. Voltar o código deixa as tabelas sem uso (migração só para frente, premissas, seção 8).
 
 ## Migrações
 

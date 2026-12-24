@@ -20,10 +20,12 @@ export const FRASE_SEM_CHAVE = "Suíte pulada: ANTHROPIC_API_KEY não definida."
 export const AJUDA = `Uso: pnpm secretaria:suite [opções]
 
   --modo so_haiku|so_sonnet|haiku_com_subida|todos   (padrão: haiku_com_subida)
-  --conjunto padrao|orcamentos|todos   quais roteiros rodar (padrão: padrao, os 22 de sempre;
-                          orcamentos: os 8 da fatia de orçamentos, orc-01 a orc-08; todos: os 30)
-  --roteiro NOME     um roteiro (nome inteiro ou o número, ex.: 03 ou orc-03); vários separados por
-                     vírgula. Com --conjunto, só os do conjunto; sem ele, qualquer um dos 30
+  --conjunto padrao|orcamentos|todos|respostas   quais roteiros rodar (padrão: padrao, os 22 de
+                          sempre; orcamentos: os 8 da fatia de orçamentos, orc-01 a orc-08; todos:
+                          os 34; respostas: os 4 das respostas guardadas, res-01 a res-04)
+  --roteiro NOME     um roteiro (nome inteiro ou o número, ex.: 03, orc-03 ou res-02); vários separados
+                     por vírgula. Com --conjunto, só os do conjunto; sem ele, qualquer um dos 34
+  --repeticoes N     de 1 a 20 (padrão 1): cada roteiro roda N vezes em cada variante
   --saida ARQUIVO.md relatório em Markdown (o texto sempre vai para a tela)
   --esforco medium|high   esforço do raciocínio nos dois modelos (padrão: o da configuração, medium);
                           "medium,high" roda os dois e acrescenta a comparação ao relatório
@@ -48,6 +50,8 @@ export interface ArgumentosDaSuite {
   readonly modos: readonly Modo[];
   readonly conjunto: NomeDeConjunto;
   readonly roteiros: readonly Roteiro[];
+  /** Quantas vezes cada roteiro roda em cada variante (1 a 20). */
+  readonly repeticoes: number;
   readonly saida: string | null;
   readonly esforcos: readonly (EsforcoDaSuite | null)[];
   readonly avisos: readonly AvisoDasGuardas[];
@@ -81,6 +85,7 @@ export function lerArgumentos(
         modo: { type: "string" },
         conjunto: { type: "string" },
         roteiro: { type: "string" },
+        repeticoes: { type: "string" },
         saida: { type: "string" },
         esforco: { type: "string" },
         aviso: { type: "string" },
@@ -115,7 +120,7 @@ export function lerArgumentos(
   const conjunto: NomeDeConjunto = conjuntoBruto ?? "padrao";
 
   const nomes = lista(textoDe(valores.roteiro));
-  // Sem --roteiro: o conjunto inteiro. Com --roteiro e sem --conjunto: qualquer um dos 30.
+  // Sem --roteiro: o conjunto inteiro. Com --roteiro e sem --conjunto: qualquer um dos 34.
   const universo: readonly Roteiro[] =
     roteiros ??
     roteirosDoConjunto(nomes.length > 0 && conjuntoBruto === undefined ? "todos" : conjunto);
@@ -130,6 +135,15 @@ export function lerArgumentos(
       }
       return achado;
     });
+  }
+
+  const repBruto = textoDe(valores.repeticoes);
+  const repeticoes = repBruto === undefined ? 1 : Number(repBruto);
+  if (repBruto !== undefined && !/^\d+$/.test(repBruto)) {
+    throw new ErroDeArgumento("--repeticoes deve ser um inteiro de 1 a 20");
+  }
+  if (!Number.isInteger(repeticoes) || repeticoes < 1 || repeticoes > 20) {
+    throw new ErroDeArgumento("--repeticoes deve ser um inteiro de 1 a 20");
   }
 
   const esforcoBruto = lista(textoDe(valores.esforco));
@@ -169,6 +183,7 @@ export function lerArgumentos(
     modos,
     conjunto,
     roteiros: unicos(escolhidos),
+    repeticoes,
     saida: textoDe(valores.saida) ?? null,
     esforcos,
     avisos,

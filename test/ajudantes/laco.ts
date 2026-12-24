@@ -1,4 +1,5 @@
 import { type ConfigAmbienteSecretaria, lerConfigSecretaria } from "../../src/config.ts";
+import type { Respostas } from "../../src/db/respostas.ts";
 import type { Conversa } from "../../src/db/secretaria-conversas.ts";
 import { criarSecretariaLigar } from "../../src/db/secretaria-ligar.ts";
 import type { EmpresaId } from "../../src/dominio/empresa-id.ts";
@@ -52,6 +53,8 @@ export interface OpcoesMundoDoLaco {
   readonly avisoDasGuardas?: "system" | "user";
   /** A situação da secretária (R20); padrão: lida do banco do teste. */
   readonly situacao?: (empresaId: EmpresaId) => Promise<{ readonly atende: boolean }>;
+  /** As respostas do negócio (fatia 2.1c-3). Padrão: sem respostas (como os testes antigos). */
+  readonly respostas?: Respostas | undefined;
 }
 
 export async function montarMundoDoLaco(
@@ -95,6 +98,7 @@ export async function montarMundoDoLaco(
     log: { info: registrar("info"), warn: registrar("warn"), error: registrar("error") },
     relogio: () => relogio.ms,
     ...(o.avisoDasGuardas === undefined ? {} : { avisoDasGuardas: o.avisoDasGuardas }),
+    ...(o.respostas === undefined ? {} : { respostas: o.respostas }),
     situacao: o.situacao ?? criarSecretariaLigar({ comEmpresa: a.comEmpresa }).lerSituacao,
   });
   return {

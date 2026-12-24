@@ -233,6 +233,55 @@ const CONTEXTO_FRACO =
 const PALAVRA_DE_IDENTIFICACAO =
   /(?<![a-z])(?:protocolo|codigo|cod|senha|pedido|cpf|cnpj|rg|cep|tel|telefone|fone|celular|whatsapp|zap|numero|num|nro|id|ramal|sala|bloco|apto|apartamento|quarto|placa|agencia|ticket|boleto|matricula|inscricao|serie|lote|endereco|rua|avenida|av|km|andar|conjunto|cj|ano)(?![a-z])/u;
 
+// Um ou dois algarismos antes do ponto ("8" em "8.30").
+const UM_OU_DOIS_ALGARISMOS = /^\d{1,2}$/u;
+// "por" logo antes do número ("sai por 45.50"): preço fechado, nunca horário.
+const POR_LOGO_ANTES = /(?:^|[^a-z])por\s*$/u;
+// "amanhã" logo antes do número ("amanhã 14.30"): horário.
+const AMANHA_LOGO_ANTES = /(?:^|[^a-z])amanha\s*$/u;
+// Palavra de funcionamento na frase ("funciona", "funcionamento", "expediente"): horário.
+const PALAVRA_DE_FUNCIONAMENTO =
+  /(?<![a-z])(?:funciona(?:m|mos)?|funcionamento|expediente)(?![a-z])/u;
+// Verbo ou substantivo de preço junto do número com ponto ("sai", "vale", "taxa"): dinheiro.
+const PRECO_JUNTO_DO_PONTO = /(?<![a-z])(?:sai|saem|vale|valem|taxa)(?![a-z])/u;
+
+/**
+ * "14.30" ou "15.12" que se lê como horário ou data, e não como dinheiro: tem a forma de um dos dois
+ * e a frase fala de agenda (ou o número vem logo depois de "até", "entre", "a partir das"...), sem palavra
+ * de preço. Na dúvida é dinheiro: barrar custa uma nova escrita, deixar passar custa um preço errado (R4).
+ */
+function ehHoraOuDataComPonto(
+  n: { readonly inteiro: string; readonly ponto: string | undefined; readonly antes: string },
+  s: string,
+  inicio: number,
+): boolean {
+  if (n.ponto === undefined || !UM_OU_DOIS_ALGARISMOS.test(n.inteiro)) {
+    return false;
+  }
+  const a = Number(n.inteiro);
+  const b = Number(n.ponto);
+  const forma = (a <= 23 && b <= 59) || (a >= 1 && a <= 31 && b >= 1 && b <= 12);
+  if (!forma) {
+    return false;
+  }
+  const frase = fraseDe(s, inicio);
+  if (
+    PRECO_NA_FRASE.test(frase) ||
+    PRECO_JUNTO_DO_PONTO.test(frase) ||
+    POR_LOGO_ANTES.test(n.antes)
+  ) {
+    return false;
+  }
+  // So conta a palavra de agenda que vem ANTES do numero: "Fica 20.00, posso agendar?" e preco.
+  const antesNaFrase = fraseDe(n.antes, inicio);
+  return (
+    ANTES_DE_HORA.test(n.antes) ||
+    AMANHA_LOGO_ANTES.test(n.antes) ||
+    PALAVRA_DE_AGENDA.test(antesNaFrase) ||
+    PALAVRA_DE_FUNCIONAMENTO.test(antesNaFrase)
+  );
+}
+
 interface NumeroAchado {
   readonly inicio: number;
   /** Fim do número já com o "reais"/"R$" que o acompanha, se houver. */
@@ -450,8 +499,11 @@ function lerNumeros(texto: string, comEstimativa = false): NumeroAchado[] {
     const horarioDaFaixa = comEstimativa && ehHorarioSemUnidade(lidos, faixa, s);
     const bloqueado = n.bloqueadoAntes || n.bloqueadoDepois || unidadeDaFaixa || horarioDaFaixa;
     const curto = n.inteiro.replaceAll(".", "").length <= DIGITOS_MAX_NO_CONTEXTO;
-    const noContexto =
-      curto && !bloqueado && n.ponto === undefined && CONTEXTO_DE_PRECO.test(n.antes);
+    // "30.00" vale como "30,00" depois de uma palavra de preço, salvo o que se lê como hora ou data.
+    const pontoDeDinheiro =
+      n.ponto === undefined ||
+      (!ehHoraOuDataComPonto(n, s, n.inicio) && !bloqueadoPelaUnidade(n.depois, true));
+    const noContexto = curto && !bloqueado && pontoDeDinheiro && CONTEXTO_DE_PRECO.test(n.antes);
     let naEstimativa = false;
     let outraMoeda = false;
     if (comEstimativa) {
@@ -465,7 +517,7 @@ function lerNumeros(texto: string, comEstimativa = false): NumeroAchado[] {
       naEstimativa =
         (curto &&
           !bloqueado &&
-          n.ponto === undefined &&
+          pontoDeDinheiro &&
           !DEPOIS_QUE_NAO_E_PRECO_NA_ESTIMATIVA.test(n.depois) &&
           (CONTEXTO_DE_ESTIMATIVA.test(n.antes) ||
             APROXIMADO_ANTES.test(n.antes) ||
@@ -560,8 +612,122 @@ const VALOR_POR_EXTENSO = new RegExp(
 // parecidos que o dono escreve nas informações do negócio podem ser repetidos.
 const GRATUIDADE =
   /(?<![a-z])(?:gratis|gratuit[oa]s?|de graca|sem custo|sem cobranca|cortesia|por conta da casa|nao cobramos|nao cobro)(?![a-z])/gu;
+// Quebra de linha não conta como espaço aqui: "Temos estacionamento\nGrátis" é frase nova (plano 4.5).
 const GRATIS_DE_COMODIDADE =
-  /(?:estacionamento|estacionar|wifi|wi fi|cafe|cafezinho|agua)\s+(?:\w+\s+)?$/u;
+  /(?:estacionamento|estacionar|wifi|wi fi|cafe|cafezinho|agua)[^\S\r\n]+(?:\w+[^\S\r\n]+)?$/u;
+// Comodidade, uma palavra só ("wi-fi" vira "wifi" antes).
+const EH_COMODIDADE = /^(?:estacionamento|estacionar|wifi|internet|cafe|cafezinho|agua)$/u;
+// Vocabulário fechado da frase que diz que uma comodidade é grátis. Tudo o que não está aqui (corte,
+// avaliação, lavagem, número...) pode ser um serviço de graça, e barra.
+const PALAVRA_NEUTRA =
+  /^(?:oi|ola|sim|nao|claro|da|dar|pode|podem|deixar|temos|tem|gente|nos|ha|o|a|os|as|um|uma|e|que|nosso|nossa|servimos|oferecemos|oferece|confirmou|responsavel|paga|pagar|precisa|nada|fica|ficar|tranquil[oa]|pelo|pela|ao|na|no|em|do|de|aqui|la|ai|tambem|inclusive|voce|voces|para|pra|nem|ou|entao|sem|ali|tranquilamente|ele|proprio|privativo|coberto|perto|sao|agora)$/u;
+// Lugar: só depois de "ao/na/no/em/da/do/de" ("do salão") ou antes de "tem/oferece" ("o salão tem").
+const EH_LUGAR =
+  /^(?:lado|frente|loja|rua|salao|barbearia|clinica|oficina|estudio|consultorio|estabelecimento|negocio|predio|local|espaco|recepcao|sala|espera)$/u;
+// "Sala", "espaço" e "local" também podem ser o serviço de quem aluga ("a sala tem internet"): só depois de preposição.
+const LUGAR_QUE_PODE_SER_SERVICO = /^(?:sala|espaco|local)$/u;
+const PREPOSICAO_DE_LUGAR = /^(?:ao|na|no|em|da|do|de)$/u;
+const ARTIGO = /^(?:o|a|os|as|nosso|nossa|nossos|nossas)$/u;
+const TEM = /^(?:tem|oferece)$/u;
+// Para quem ou para quê: só depois de "para/pra" ou de "deixar" ("deixar o carro").
+const PARA_QUEM = /^(?:clientes?|carros?|motos?)$/u;
+const ANTES_DE_PARA_QUEM = /^(?:para|pra|deixar)$/u;
+// "wi-fi" e "wi fi" lidos como uma palavra só ("wifi"): uma troca só, nas duas pontas do "grátis".
+const WI_FI = /(?<![a-z])wi[- ]fi(?![a-z])/gu;
+// Comodidade colada depois do "grátis", sem vírgula: "é grátis o estacionamento", "não cobramos pelo café".
+const COMODIDADE_COLADA_DEPOIS =
+  /^ +(?:nada +)?(?:(?:o|a|pelo|pela|de) +)?(?:estacionamento|estacionar|wifi|internet|cafe|cafezinho|agua)(?![a-z])/u;
+// Fim da frase do "grátis": ponto, "!", "?", quebra de linha e emoji (e o seletor U+FE0F). ";" e
+// dois-pontos não fecham a frase: a lista que vem depois deles é vista por `abreLista`.
+const FIM_DE_FRASE = /[.!?\n\r]|\p{Extended_Pictographic}|\uFE0F/gu;
+const PALAVRA_OU_NUMERO = /[\p{L}\p{N}]+/gu;
+// Sinais de lista logo depois da última palavra da frase. ":)" e ":(" (com ou sem hífen) são carinha.
+const DOIS_PONTOS_DE_LISTA = /:(?!-?[()])/u;
+// 👇 👉 ➡ ⬇: emoji que aponta para uma lista.
+const EMOJI_QUE_APONTA = /[\u{1F447}\u{1F449}\u27A1\u2B07]/u;
+// Ponto, "!" ou "?" fecham a frase. Nas reticências, uma lista logo depois ainda barra.
+const PONTO_QUE_FECHA = /^\s*[.!?](?!\.)/u;
+// Linha nova com marcador: "- ", "* ", "• ", "· ", "▪ ", "+ ", "1. ", "1) " ou emoji no começo.
+const LINHA_COM_MARCADOR =
+  /^[^\p{L}\p{N}]*[\n\r][^\S\r\n]*(?:[-*•·▪+] |\d+[.)] |\p{Extended_Pictographic})/u;
+
+/** A frase em volta de `inicio..fim`, sem os sinais que a fecham. */
+function limitesDaFrase(s: string, inicio: number, fim: number): readonly [number, number] {
+  let de = 0;
+  for (const m of s.matchAll(FIM_DE_FRASE)) {
+    if (m.index >= fim) {
+      return [de, m.index];
+    }
+    if (m.index < inicio) {
+      de = m.index + m[0].length;
+    }
+  }
+  return [de, s.length];
+}
+
+/** As palavras de um trecho, com as gratuidades trocadas por espaço (o "grátis" não conta como palavra). */
+function palavrasDe(trecho: string): string[] {
+  return trecho.replace(GRATUIDADE, " ").match(/[\p{L}\p{N}]+/gu) ?? [];
+}
+
+/**
+ * Depois da frase do "grátis", começa uma lista? Vale a pontuação entre a última palavra da frase (a que
+ * vem antes do ponto, do emoji ou da quebra de linha que a fecha) e a próxima letra ou número: dois-pontos,
+ * emoji que aponta ou linha nova com marcador. Ponto, "!" e "?" fecham a frase e não abrem lista.
+ * Uma passada por palavras a cada "grátis" do texto.
+ */
+function abreLista(depois: string): boolean {
+  const fim = depois.search(FIM_DE_FRASE);
+  const frase = fim === -1 ? depois : depois.slice(0, fim);
+  let depoisDaUltimaPalavra = 0;
+  for (const palavra of frase.matchAll(PALAVRA_OU_NUMERO)) {
+    depoisDaUltimaPalavra = palavra.index + palavra[0].length;
+  }
+  const resto = depois.slice(depoisDaUltimaPalavra);
+  const pontuacao = /^[^\p{L}\p{N}]*/u.exec(resto)?.[0] ?? "";
+  if (DOIS_PONTOS_DE_LISTA.test(pontuacao) || EMOJI_QUE_APONTA.test(pontuacao)) {
+    return true;
+  }
+  if (PONTO_QUE_FECHA.test(resto)) {
+    return false;
+  }
+  return LINHA_COM_MARCADOR.test(resto);
+}
+
+/**
+ * O "grátis" é de uma comodidade: a comodidade vem antes dele na frase ou colada depois ("não cobramos
+ * pelo estacionamento"), e a frase inteira não tem palavra fora do vocabulário fechado. Uma lista logo
+ * depois da frase barra (`abreLista`). Lê palavra por palavra, em tempo proporcional ao texto.
+ */
+function gratuidadeDeComodidade(s: string, inicio: number, fim: number, achado: string): boolean {
+  const [de, ate] = limitesDaFrase(s, inicio, fim);
+  const trechoAntes = s.slice(de, inicio).replace(WI_FI, "wifi");
+  const trechoDepois = s.slice(fim, ate).replace(WI_FI, "wifi");
+  if (abreLista(s.slice(fim))) {
+    return false;
+  }
+  const palavrasAntes = palavrasDe(trechoAntes);
+  const palavras = [...palavrasAntes, ...palavrasDe(trechoDepois)];
+  // "gratuita" só concorda com internet e água: com as outras, o "grátis" é de outra coisa.
+  if (achado.startsWith("gratuita") && !palavras.some((p) => p === "internet" || p === "agua")) {
+    return false;
+  }
+  const antesDoArtigo = (i: number): string =>
+    (ARTIGO.test(palavras[i - 1] ?? "") ? palavras[i - 2] : palavras[i - 1]) ?? "";
+  return (
+    (palavrasAntes.some((p) => EH_COMODIDADE.test(p)) ||
+      COMODIDADE_COLADA_DEPOIS.test(trechoDepois)) &&
+    palavras.every(
+      (p, i) =>
+        EH_COMODIDADE.test(p) ||
+        PALAVRA_NEUTRA.test(p) ||
+        (EH_LUGAR.test(p) &&
+          (PREPOSICAO_DE_LUGAR.test(antesDoArtigo(i)) ||
+            (!LUGAR_QUE_PODE_SER_SERVICO.test(p) && TEM.test(palavras[i + 1] ?? "")))) ||
+        (PARA_QUEM.test(p) && ANTES_DE_PARA_QUEM.test(antesDoArtigo(i))),
+    )
+  );
+}
 
 // Valor por extenso SEM "reais", depois de uma palavra de estimativa ou de preço ("fica quatrocentos",
 // "seria trinta e cinco"). Só com orçamentos ligados. Números de um dígito ("fica dois", "seria uma")
@@ -614,12 +780,33 @@ export function citaValorNaoConferivel(texto: string, comEstimativa = false): bo
   if (VALOR_POR_EXTENSO.test(s) || (comEstimativa && temExtensoDePreco(s))) {
     return true;
   }
+  // Cada ocorrência de "grátis" tem de passar; a regra antiga continua valendo, e a nova só soma.
   for (const m of s.matchAll(GRATUIDADE)) {
-    if (!GRATIS_DE_COMODIDADE.test(s.slice(0, m.index))) {
+    const fim = m.index + m[0].length;
+    const passa =
+      GRATIS_DE_COMODIDADE.test(s.slice(0, m.index)) ||
+      gratuidadeDeComodidade(s, m.index, fim, m[0]);
+    if (!passa) {
       return true;
     }
   }
   return false;
+}
+
+/**
+ * A frase só barra por causa da gratuidade: sem "grátis" e parecidos (trocados por espaço), a
+ * conferência de valor passa. "Custa vinte reais" com "grátis" continua barrado por valor e não entra aqui.
+ */
+export function barradaSoPelaGratuidade(texto: string): boolean {
+  if (!citaValorNaoConferivel(texto, true)) {
+    return false;
+  }
+  return !citaValorNaoConferivel(tirarGratuidades(texto), true);
+}
+
+/** O texto preparado (sem acento, minúsculo) com as gratuidades ("grátis", "de graça"...) trocadas por espaço. */
+export function tirarGratuidades(texto: string): string {
+  return prepararParaValores(texto).replace(GRATUIDADE, " ");
 }
 
 const PERCENTUAL =
@@ -875,12 +1062,30 @@ export function cortarResposta(texto: string, max = RESPOSTA_MAX_CARACTERES): st
 // Tudo junto
 // ---------------------------------------------------------------------------------------------
 
+/** Vai ao fim do aviso de valor quando a resposta tem horário com ponto. */
+export const AVISO_DO_HORARIO_COM_PONTO = " Se o número for um horário, escreva com h, como 14h30.";
+
+/** Número com forma de hora com ponto ("14.30", "9.05", "23.59"): até 23 e de 00 a 59. */
+const HORA_COM_PONTO = /(?<![\d.,:/])(?:[01]?\d|2[0-3])\.[0-5]\d(?!\d|[.,:/]\d)/u;
+
+/** O texto tem algum número com forma de hora com ponto. A guarda não muda: só serve ao aviso. */
+export function citaHoraComPonto(texto: string): boolean {
+  return HORA_COM_PONTO.test(prepararParaValores(texto));
+}
+
 /**
  * Acréscimo ao aviso ao modelo quando a barra veio SÓ da estimativa sem moeda (conversa com orçamentos
  * ligados): o número pode ser um horário ou uma quantidade e o modelo precisa saber como escrevê-lo.
  */
 export const AVISO_DA_ESTIMATIVA_SEM_MOEDA =
   "Se o número for um horário, escreva com h (ex.: 14h); se for uma quantidade, diga a unidade (ex.: 2 aparelhos).";
+
+/**
+ * Aviso ao modelo quando a barra veio SÓ do "grátis" sem dizer o quê (o motivo de valor é o de sempre).
+ * Sem ele, o modelo não sabe o que consertar: repete "é gratuito" sem o nome e a conversa cala.
+ */
+export const AVISO_DA_GRATUIDADE =
+  "Sua resposta foi barrada: ela diz que algo é grátis sem dizer o quê, ou dá de graça um serviço. Se for estacionamento, wi-fi, internet, café ou água, e isso estiver nas informações ou nas respostas do negócio, escreva o nome dele junto da palavra grátis, na mesma frase (por exemplo: 'o estacionamento é gratuito'). Serviço nunca é de graça. Reescreva a resposta ao cliente.";
 
 /**
  * A resposta foi barrada só porque a conversa tem orçamentos ligados e o número não tem moeda? Vale

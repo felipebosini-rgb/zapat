@@ -13,6 +13,7 @@ import {
 } from "../config.ts";
 import { obterCofre } from "../db/chaves.ts";
 import { comEmpresa as comEmpresaPadrao } from "../db/com-empresa.ts";
+import { criarRespostas, type Respostas } from "../db/respostas.ts";
 import { criarSecretariaAgenda, type SecretariaAgenda } from "../db/secretaria-agenda.ts";
 import { criarSecretariaConfig, type SecretariaConfig } from "../db/secretaria-config.ts";
 import { criarSecretariaConversas, type SecretariaConversas } from "../db/secretaria-conversas.ts";
@@ -104,6 +105,11 @@ export interface OpcoesSecretaria {
    * desligados, em vez de montar um módulo com outro pool. Ausente sem injeção: montado aqui.
    */
   readonly orcamentos?: SecretariaOrcamentos;
+  /**
+   * As respostas do negócio (fatia 2.1c-3). Mesma regra dos orçamentos: ausente com `conversas` e
+   * `agenda` injetadas, não há respostas; ausente sem injeção, montado aqui com o pool e o cofre.
+   */
+  readonly respostas?: Respostas;
   /** Onde moram as fotos (só para o módulo montado aqui). `null` = sem armazenamento. */
   readonly armazenamento?: ArmazenamentoFotos | null;
   /** Só ids e códigos: nunca texto de conversa, entrada de ferramenta, bloco do modelo ou chave. */
@@ -138,6 +144,11 @@ export function criarSecretaria(opcoes: OpcoesSecretaria): Secretaria {
           armazenamento: opcoes.armazenamento ?? null,
         })
       : undefined);
+  const respostas =
+    opcoes.respostas ??
+    (opcoes.conversas === undefined && opcoes.agenda === undefined
+      ? criarRespostas({ comEmpresa: comEmpresaPadrao, cofre: cofre ?? obterCofre() })
+      : undefined);
   return criarLaco({
     modelo: opcoes.modelo,
     saida: opcoes.saida,
@@ -147,6 +158,7 @@ export function criarSecretaria(opcoes: OpcoesSecretaria): Secretaria {
     configEmpresa,
     situacao,
     ...(orcamentos === undefined ? {} : { orcamentos }),
+    ...(respostas === undefined ? {} : { respostas }),
     log: opcoes.log ?? SEM_LOG,
     agora: opcoes.relogio ?? Date.now,
     ...(opcoes.avisoDasGuardas === undefined ? {} : { avisoDasGuardas: opcoes.avisoDasGuardas }),

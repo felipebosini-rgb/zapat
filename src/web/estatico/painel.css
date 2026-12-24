@@ -21,6 +21,8 @@
 .pn-opcoes .ax-caixa{margin-top:0}
 .pn-coluna{flex-direction:column;gap:2px}
 .pn-bloco{display:grid;gap:8px}
+.pn-pagina{display:grid;gap:16px}
+.pn-pagina>*{margin:0}
 .pn-bloco h2{margin:0;font:650 20px/1.2 var(--ax-f-titulo);color:var(--marca-texto)}
 .pn-hora{font:500 14px var(--ax-f-mono);white-space:nowrap}
 .pn-filtro{display:flex;flex-wrap:wrap;gap:12px;align-items:flex-end}
@@ -168,3 +170,8 @@
 .pn-seletor-cor{width:72px;height:44px;padding:2px;border:1px solid var(--ax-linha);border-radius:var(--ax-raio);background:var(--ax-papel)}
 .pn-acoes{display:flex;flex-wrap:wrap;gap:12px;align-items:center;margin-top:16px}
 .pn-acoes form{margin:0}
+.pn-quebra{white-space:pre-wrap;overflow-wrap:anywhere}
+/* A1 (PR B, revisão): atalhos de cor são botões de envio; o alvo de toque das ações da prévia tem 44 px. */
+button.pn-cor-escolha{width:100%;background:none;font:inherit;text-align:left;cursor:pointer}
+.pn-acoes a{display:inline-flex;align-items:center;min-height:44px}
+.ax-campo .pn-seletor-cor{width:72px}

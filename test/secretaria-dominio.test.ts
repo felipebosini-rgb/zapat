@@ -75,6 +75,7 @@ describe("domínio da secretária: constantes e listas fechadas", () => {
       "erro_modelo",
       "laco",
       "conversa_longa",
+      "nao_sei_responder",
     ]) {
       expect(MOTIVOS_DONO).toContain(doSistema);
       expect(MOTIVOS_DONO_DO_MODELO as readonly string[]).not.toContain(doSistema);

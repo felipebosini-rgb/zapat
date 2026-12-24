@@ -128,10 +128,12 @@ export const TIPOS_REFERENCIA = [
   "bloqueio",
   "orcamento",
   "conversa",
+  "pergunta",
+  "resposta",
 ] as const;
 export type TipoReferencia = (typeof TIPOS_REFERENCIA)[number];
 
-/** A letra de cada tipo: P, S, A, B, O e C. */
+/** A letra de cada tipo: P, S, A, B, O, C, Q (pergunta ao dono) e R (resposta guardada). */
 export const LETRA_DA_REFERENCIA: Readonly<Record<TipoReferencia, string>> = {
   profissional: "P",
   servico: "S",
@@ -139,10 +141,12 @@ export const LETRA_DA_REFERENCIA: Readonly<Record<TipoReferencia, string>> = {
   bloqueio: "B",
   orcamento: "O",
   conversa: "C",
+  pergunta: "Q",
+  resposta: "R",
 };
 
 /** Igual ao `CHECK referencias_dono_codigo_valido`: uma letra e 1 a 3 dígitos, sem zero à esquerda. */
-const FORMATO_CODIGO = /^[PSABOC][1-9][0-9]{0,2}$/;
+const FORMATO_CODIGO = /^[PSABOCQR][1-9][0-9]{0,2}$/;
 
 /** O código curto bem formado ("A3"), ou `null`. Aceita minúsculas e espaços nas pontas. */
 export function lerCodigo(valor: unknown): string | null {
@@ -197,6 +201,8 @@ export const RESULTADOS_DE_FALHA = [
   "recusado",
   "nome_repetido",
   "minimo_incompleto",
+  "lista_cheia",
+  "janela_fechada",
 ] as const;
 export type ResultadoDeFalha = (typeof RESULTADOS_DE_FALHA)[number];
 export type ResultadoDaAcao = "ok" | ResultadoDeFalha;
@@ -207,6 +213,22 @@ export type ResultadoDaAcao = "ok" | ResultadoDeFalha;
 
 /** O fecho de todo resumo: o que o "sim" faz e quanto tempo vale. */
 export const FECHO_DO_RESUMO = "Responda sim para confirmar. Vale por 15 minutos.";
+
+/**
+ * O fecho do resumo de uma resposta guardada COM envio (PR C, etapa 1): "sim" envia e guarda, "só
+ * desta vez" só envia. Fora disso, o fecho é `FECHO_DO_RESUMO`.
+ */
+export const FECHO_DA_RESPOSTA =
+  'Quer que eu responda assim sempre? Responda "sim" para enviar e guardar, "só desta vez" para enviar sem guardar, ou "não" para não fazer nada. Vale por 15 minutos.';
+
+/** O fecho que o resumo de uma ação leva. Única fonte do fecho (guardar, executar e conferir). */
+export function fechoDaAcao(tipo: TipoAcao, enviar: boolean): string {
+  return tipo === "guardar_resposta" && enviar ? FECHO_DA_RESPOSTA : FECHO_DO_RESUMO;
+}
+
+/** O "só desta vez" chegou antes de o dono ver o resumo (antes dos 3 s da fila): não vale, a ação segue aberta. */
+export const TEXTO_SO_DESTA_VEZ_CEDO =
+  'Essa resposta chegou antes de você ver o resumo acima e não valeu. Se o resumo estiver certo, responda "só desta vez" de novo.';
 
 /** A ação ficou `executando` e o processo caiu: ninguém sabe se gravou. */
 export const TEXTO_ACAO_INTERROMPIDA =
@@ -232,6 +254,9 @@ export const FILA_MAX_CARACTERES = 9000;
 /** Um "sim" que chega antes disto, depois da criação de uma ação da fila, não vale (D75). */
 export const ESPERA_DO_RESUMO_DA_FILA_MS = 3000;
 
+/** Quantas mensagens do dono a janela do preço de `preparar_servicos_iniciais` pode levar (1 a 10). */
+export const JANELA_DO_PRECO_MAX = 10;
+
 /** Um pedido guardado na fila: a ferramenta e a entrada, como o modelo mandou. */
 export interface PedidoNaFila {
   readonly nome: string;
@@ -245,6 +270,11 @@ export interface FilaDaAcao {
   readonly seqsDoPedido: readonly number[];
   /** Esta ação foi preparada pelo sistema depois de um "sim" (vale a espera de D75). */
   readonly daFila: boolean;
+  /**
+   * As mensagens do dono que valem para o preço do pedido de `preparar_servicos_iniciais` (a janela,
+   * de 1 a `JANELA_DO_PRECO_MAX`). Ausente nas ações antigas.
+   */
+  readonly seqsDaJanela?: readonly number[];
 }
 
 export const FILA_VAZIA: FilaDaAcao = { pedidos: [], seqsDoPedido: [], daFila: false };
@@ -307,7 +337,22 @@ export function lerFila(valor: unknown): FilaDaAcao | null {
   if (typeof daFila !== "boolean") {
     return null;
   }
-  return { pedidos: lidos, seqsDoPedido: seqsLidos, daFila };
+  // Chave ausente: a fila é a de antes (sem janela). Presente: 1 a `JANELA_DO_PRECO_MAX` seqs válidos.
+  if (valor.seqsDaJanela === undefined) {
+    return { pedidos: lidos, seqsDoPedido: seqsLidos, daFila };
+  }
+  const janela = valor.seqsDaJanela;
+  if (!Array.isArray(janela) || janela.length < 1 || janela.length > JANELA_DO_PRECO_MAX) {
+    return null;
+  }
+  const seqsJanela: number[] = [];
+  for (const s of janela) {
+    if (typeof s !== "number" || !Number.isInteger(s) || s < 1) {
+      return null;
+    }
+    seqsJanela.push(s);
+  }
+  return { pedidos: lidos, seqsDoPedido: seqsLidos, daFila, seqsDaJanela: seqsJanela };
 }
 
 /**
@@ -346,6 +391,14 @@ export const TEXTO_HA_MAIS_PEDIDOS =
 export const TEXTO_PEDIDO_SEM_RESUMO =
   "Parte do que você pediu ficou sem resumo, porque não consegui preparar. Mande essa parte de novo, em outra mensagem.";
 
+/**
+ * A fila acabou sem resumo novo e sem pedido sem resumo: todos os pedidos já estavam como o dono quer
+ * (`nada_muda`). Sem esta frase, o dono fica sem saber se o pedido foi feito (correção 4 da PR C, achado 3).
+ * Hoje o laço diz a frase de cada pedido (`fraseNadaMuda`, acerto 5); esta fica só de reserva, para quando
+ * a fila não tiver frase nenhuma.
+ */
+export const TEXTO_PEDIDO_JA_FEITO = "O outro pedido já estava como você queria.";
+
 /** O "não", outra mensagem, resumo vencido ou falha derrubou a fila: o resto não foi feito (D76). */
 export const TEXTO_FILA_DESCARTADA =
   "O resto do que você pediu naquela mensagem também ficou sem fazer. Se ainda quiser, mande de novo.";
@@ -361,6 +414,13 @@ export const AVISO_FILA_DESCARTADA =
 /** Resposta de ferramenta para um pedido que está na fila: o sistema mostra o resumo depois (D74). */
 export const PROXIMO_PASSO_NA_FILA =
   "O sistema mostra o resumo deste pedido ao dono depois do sim do resumo anterior. Não escreva mais nada neste turno.";
+
+/**
+ * Resposta de ferramenta para um pedido igual (mesmo nome e mesma entrada, com as chaves em qualquer
+ * ordem) a outro desta resposta: não entra na fila e não é recusa, então não avisa o dono.
+ */
+export const PROXIMO_PASSO_REPETIDO =
+  "Este pedido é igual a outro desta resposta e não será feito de novo. Não escreva mais nada neste turno.";
 
 /** Por que uma ação não deu certo, em texto para o dono (um por resultado fechado). */
 const TEXTO_DA_FALHA: Readonly<Record<ResultadoDeFalha, string>> = {
@@ -386,6 +446,8 @@ const TEXTO_DA_FALHA: Readonly<Record<ResultadoDeFalha, string>> = {
   nome_repetido: "já existe um serviço com esse nome",
   minimo_incompleto:
     "ainda falta completar o básico para eu poder atender. Veja o que falta em Secretária, no painel",
+  lista_cheia: "a lista de respostas está cheia (4.000 letras)",
+  janela_fechada: "já passaram 24 horas da última mensagem do cliente",
 };
 
 /**
@@ -393,11 +455,44 @@ const TEXTO_DA_FALHA: Readonly<Record<ResultadoDeFalha, string>> = {
  * (ali o nome repetido é de profissional, não de serviço).
  */
 export function textoDaFalha(resultado: ResultadoDeFalha, tipo?: TipoAcao): string {
+  if (tipo === "guardar_resposta") {
+    const proprio = TEXTO_DA_FALHA_DA_RESPOSTA[resultado as FalhaDaResposta];
+    if (proprio !== undefined) {
+      return proprio;
+    }
+  }
   const motivo =
     resultado === "nome_repetido" && tipo === "mudar_equipe"
       ? "já existe um profissional com esse nome"
       : TEXTO_DA_FALHA[resultado];
   return `Não deu: ${motivo}. Nada foi gravado.`;
+}
+
+/** As três falhas de "guardar resposta" têm texto próprio (sem o "Não deu:" e sem o "Nada foi gravado."). */
+type FalhaDaResposta = "lista_cheia" | "ja_decidido" | "janela_fechada";
+const TEXTO_DA_FALHA_DA_RESPOSTA: Readonly<Record<FalhaDaResposta, string>> = {
+  lista_cheia:
+    "A lista de respostas está cheia (4.000 letras). Desative uma antes de guardar outra. Nada foi enviado.",
+  ja_decidido: "Essa pergunta já foi respondida ou dispensada. Nada foi enviado de novo.",
+  janela_fechada:
+    "Não deu para enviar: já passaram 24 horas da última mensagem do cliente. A pergunta continua na lista.",
+};
+
+/**
+ * O texto de uma resposta do dono. `guardou` é "vale para os próximos"; `entregue` é "a mensagem
+ * saiu". "Só desta vez" sem entrega não existe (a janela fechada falha antes de gravar): quem chama
+ * não passa esse caso.
+ */
+export function textoDaRespostaDoDono(p: {
+  readonly guardou: boolean;
+  readonly entregue: boolean;
+}): string {
+  if (!p.guardou) {
+    return "Pronto. O cliente recebeu a resposta. Não guardei para os próximos.";
+  }
+  return p.entregue
+    ? "Pronto. O cliente recebeu a resposta, e eu vou responder assim sempre."
+    : "Guardei a resposta. O cliente não recebeu, porque já passaram 24 horas da última mensagem dele.";
 }
 
 /** O resultado é um dos fechados? */
@@ -427,6 +522,8 @@ const TEXTO_DO_SUCESSO: Readonly<Record<TipoAcao, string>> = {
   mudar_equipe: "Pronto, mudança gravada",
   mudar_perguntas: "Pronto, mudança gravada",
   ligar_secretaria: "Pronto, mudança gravada",
+  guardar_resposta: "Pronto, mudança gravada",
+  mudar_resposta: "Pronto, mudança gravada",
 };
 
 /**
@@ -485,6 +582,8 @@ export const PALAVRAS_EXTRAS_DO_SIM: Readonly<Record<TipoAcao, readonly string[]
   mudar_perguntas: [],
   // Vazio de propósito: o mesmo tipo serve para desligar, e "pode ligar" num resumo de desligar seria um "sim" errado.
   ligar_secretaria: [],
+  guardar_resposta: [],
+  mudar_resposta: [],
 };
 
 /** Frases que, nas mudanças de configuração, valem como "sim" (D38). Já normalizadas. */
@@ -531,7 +630,7 @@ export const TEXTO_LIMITE_DO_TURNO_DONO =
 
 /** O aviso que volta ao modelo (mensagem `system`) quando a resposta dele afirma que gravou. */
 export const AVISO_AFIRMA_QUE_GRAVOU =
-  "Sua resposta foi barrada: ela diz que algo já foi gravado. Quem grava é o sistema, só depois do sim do dono. Reescreva sem dizer que bloqueou, marcou, remarcou, cancelou, aprovou, recusou, liberou, mudou, cadastrou ou desativou: use uma ferramenta preparar_ ou responda só o que as consultas mostraram.";
+  "Sua resposta foi barrada: ela diz que algo já foi gravado. Quem grava é o sistema, só depois do sim do dono. Reescreva sem dizer que bloqueou, marcou, remarcou, cancelou, aprovou, recusou, liberou, mudou, cadastrou, desativou, respondeu ao cliente, enviou ou guardou uma resposta: use uma ferramenta preparar_ ou responda só o que as consultas mostraram.";
 
 /**
  * "DD/MM às HH:MM" de um instante no fuso da empresa (o fim da janela de 24 horas do dono). Fuso
@@ -587,9 +686,17 @@ export const TERMOS_VERBO_PRIMEIRA_PESSOA: readonly string[] = [
   "troquei",
   "criei",
   "cadastrei",
+  "liguei",
+  "desliguei",
   "atualizei",
   "desativei",
   "reativei",
+  // Respostas guardadas (PR C, correção 1): o modelo não pode dizer que respondeu ao cliente.
+  "respondi",
+  "guardei",
+  "enviei a resposta",
+  "enviei sua resposta",
+  "mandei a resposta",
 ];
 
 export const TERMOS_AFIRMA_GRAVOU: readonly string[] = [
@@ -621,13 +728,38 @@ export const TERMOS_AFIRMA_GRAVOU: readonly string[] = [
   "pronto orcamento aprovado",
   "pronto conversa liberada",
   "pronto mudanca gravada",
+  // Respostas guardadas (PR C, correção 1). "ja esta guardada", "ja esta respondida" e "ja esta
+  // desativada" NÃO entram: são verdadeiras sobre respostas antigas (a própria orientação de
+  // `nada_muda` manda dizer "já está desativada"). Limite aceito: o modelo pode dizer isso sobre
+  // uma resposta que já existia; não sobre uma que ele acabou de mandar.
+  "ja ficou guardada",
+  "ja ficou respondida",
+  "ja ficou respondido",
+  "ja foi enviada",
+  "ja ficou enviada",
+  "ja ficou trocada",
+  "ja ficou desativada",
+  "o cliente recebeu a resposta",
+  "o cliente ja recebeu",
+  "resposta enviada",
+  "pronto resposta guardada",
+  "pronto respondido",
+  "pronto guardado",
+  "pronto guardada",
+  // Envio ao cliente (PR C, correção 2): "pronto, enviei ao cliente" e "a resposta foi enviada".
+  // "resposta foi enviada" barra também frases verdadeiras, como "Nenhuma resposta foi enviada ainda.";
+  // o efeito é uma reescrita (limite aceito), não um bloqueio.
+  "pronto enviei",
+  "pronto enviado",
+  "pronto enviada",
+  "resposta foi enviada",
 ];
 
 /**
  * O que, logo antes de um termo de `TERMOS_VERBO_PRIMEIRA_PESSOA` (normalizado, com espaço em volta),
- * o NEGA: "não marquei", "ainda não bloqueei". Uma ocorrência negada não afirma nada; outra ocorrência
+ * o NEGA: "não marquei", "ainda não bloqueei", "nem guardei". Uma ocorrência negada não afirma nada; outra ocorrência
  * do mesmo termo, ou de outro, sem negação, continua barrando. Os demais termos nunca são negados.
  */
 // "ainda nao" é redundante: todo "ainda nao X" termina em "nao X", e "nao" sozinho já é checado.
 // Fica aqui só como documentação do que a guarda aceita como negação.
-export const PREFIXOS_DE_NEGACAO: readonly string[] = ["nao", "ainda nao"];
+export const PREFIXOS_DE_NEGACAO: readonly string[] = ["nao", "ainda nao", "nem"];

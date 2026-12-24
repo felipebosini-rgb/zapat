@@ -242,3 +242,103 @@ describe("A1.18 amostras: cada atalho tem a cor de CORES_SUGERIDAS", () => {
     expect(amostras).toContain(`.pn-cor-${slug}{background:${hex}}`);
   });
 });
+
+describe("A1.19 revisão: cor pronta, estilo marcado e campos da prévia", () => {
+  it("a cor pronta vale com o estilo marcado (Firme publicado, Delicado marcado, Azul tocado)", async () => {
+    const s = await logadoComo("dono@a.test");
+    const r = await obter(s, "/painel/aparencia?estilo=delicado&cor=%2315434d&pronta=%231565c0");
+    expect(r.statusCode).toBe(200);
+    expect(r.body).toContain('data-estilo="delicado"');
+    expect(r.body).toContain('href="/tema/v1/1565c0.css"');
+  });
+
+  it("cor pronta fora do formato dá 400", async () => {
+    const s = await logadoComo("dono@a.test");
+    const r = await obter(s, "/painel/aparencia?estilo=delicado&pronta=red");
+    expect(r.statusCode).toBe(400);
+    expect(r.body).toContain("Escolha uma cor da lista ou pelo seletor.");
+  });
+
+  it("cor repetida na URL dá 400, e não vira a cor padrão", async () => {
+    const s = await logadoComo("dono@a.test");
+    const r = await obter(s, "/painel/aparencia?estilo=delicado&cor=%23ff0000&cor=%2300ff00");
+    expect(r.statusCode).toBe(400);
+    expect(r.body).not.toContain("/tema/v1/8a6f5a.css");
+  });
+
+  it("a página de exemplo com só a cor (sem estilo) dá 400", async () => {
+    const s = await logadoComo("dono@a.test");
+    const r = await obter(s, "/painel/aparencia/cliente?cor=%23ffd400");
+    expect(r.statusCode).toBe(400);
+  });
+
+  it("publicar a partir dos campos da própria prévia grava o que a prévia mostrou", async () => {
+    const s = await logadoComo("dono@a.test");
+    const previa = await obter(s, "/painel/aparencia?estilo=delicado&cor=%23e53935");
+    const estilo = /name="estilo" value="(firme|delicado)"/.exec(previa.body)?.[1];
+    const corDaPrevia = /name="cor" value="(#[0-9a-f]{6})"/.exec(previa.body)?.[1];
+    expect(estilo).toBe("delicado");
+    expect(corDaPrevia).toBe("#e53935");
+    const p = await postarLogado(s, "/painel/aparencia", {
+      estilo: estilo ?? "",
+      cor: corDaPrevia ?? "",
+    });
+    expect(p.statusCode).toBe(303);
+    expect(await lerTema(empA)).toEqual({ estilo: "delicado", cor: cor("#e53935") });
+  });
+
+  it("o link para a página de exemplo leva a cor da prévia", async () => {
+    const s = await logadoComo("dono@a.test");
+    const r = await obter(s, "/painel/aparencia?estilo=delicado&cor=%23e53935");
+    expect(r.body).toContain("/painel/aparencia/cliente?estilo=delicado&amp;cor=%23e53935");
+  });
+
+  it("a tela mostra o estilo publicado marcado e a cor publicada no seletor", async () => {
+    const s = await logadoComo("dono@a.test");
+    await postarLogado(s, "/painel/aparencia", { estilo: "delicado", cor: "#ffd400" });
+    const r = await obter(s, "/painel/aparencia");
+    expect(r.body).toMatch(/value="delicado" checked/);
+    expect(r.body).toContain('name="cor" value="#ffd400"');
+    expect(r.body).toContain("Publicado agora: <strong>Delicado</strong>, cor escolhida.");
+  });
+
+  it("o nome da cor de atalho é o da lista", async () => {
+    const s = await logadoComo("dono@a.test");
+    await postarLogado(s, "/painel/aparencia", { estilo: "delicado", cor: "#1565c0" });
+    const r = await obter(s, "/painel/aparencia");
+    expect(r.body).toContain("Publicado agora: <strong>Delicado</strong>, azul.");
+  });
+});
+
+describe("A1.20 revisão: nome do negócio no cabeçalho em todas as telas da empresa", () => {
+  const TELAS = [
+    "/painel",
+    "/painel/aparencia",
+    "/painel/financeiro",
+    "/painel/agenda",
+    "/painel/empresa",
+    "/painel/secretaria",
+    "/painel/link",
+    "/painel/profissionais",
+  ];
+  const CABECALHO = '<span class="ax-cab-negocio">Salão da Ju</span>';
+
+  it.each(TELAS)("o dono vê o nome em %s", async (url) => {
+    const s = await logadoComo("dono@a.test");
+    const r = await obter(s, url);
+    expect(r.statusCode, url).toBe(200);
+    expect(r.body, url).toContain(CABECALHO);
+  });
+
+  it("o administrador atuando na empresa vê o nome em todas essas telas", async () => {
+    await contaComSenha(a.dono, { email: "adm@ax.test", papel: "admin_axiordos", nome: "Admin" });
+    const s = await logadoComo("adm@ax.test");
+    const atuar = await postarLogado(s, "/admin/atuar", { empresa_id: empA });
+    expect(atuar.statusCode).toBe(303);
+    for (const url of TELAS) {
+      const r = await obter(s, url);
+      expect(r.statusCode, url).toBe(200);
+      expect(r.body, url).toContain(CABECALHO);
+    }
+  });
+});

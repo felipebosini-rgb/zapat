@@ -39,7 +39,11 @@ const secretaria = criarSecretariaDoAmbiente({
   saida: { entregar: async () => {} },
   log: logSecretaria,
 });
-const modoDono = criarModoDonoDoAmbiente({ log: logSecretaria });
+// O link de "quero configurar" aponta para o painel (a mesma origem pública que os e-mails usam).
+const modoDono = criarModoDonoDoAmbiente({
+  log: logSecretaria,
+  linkDeComecar: `${config.painelUrlBase}/painel/secretaria/comecar`,
+});
 // As fotos de orçamento: a MESMA pasta que a secretária usa (`criarSecretariaDoAmbiente` lê o mesmo
 // `FOTOS_DIR`), para o dono ver no painel a foto que o cliente mandou. Em produção, sem `FOTOS_DIR`,
 // não há armazenamento (o Object Storage entra na 1.6): a foto é recusada e o painel responde 404.
@@ -52,8 +56,20 @@ const logPagamento: LogPagamento = {
   warn: (campos, msg) => logDoServidor?.warn(campos, msg),
   error: (campos, msg) => logDoServidor?.error(campos, msg),
 };
+// O falso só existe com `MERCADO_PAGO_MODO=falso`: no real não há falso nem controle para o simulador
+// (`criarPagamentoOnline` só expõe a simulação com `modo === "falso"`, e a página não tem o botão).
+const mercadoPagoFalso = configMercadoPago?.modo === "falso" ? criarMercadoPagoFalso() : null;
+const mercadoPagoReal =
+  configMercadoPago === null || configMercadoPago.modo === "falso"
+    ? null
+    : criarMercadoPago({
+        clientId: configMercadoPago.clientId,
+        clientSecret: configMercadoPago.clientSecret,
+        ambiente: configMercadoPago.ambiente,
+      });
+const provedorDoPagamento = mercadoPagoFalso ?? mercadoPagoReal;
 const pagamento: PagamentoOnline | null =
-  configMercadoPago === null
+  configMercadoPago === null || provedorDoPagamento === null
     ? null
     : criarPagamentoOnline({
         config: configMercadoPago,
@@ -61,16 +77,10 @@ const pagamento: PagamentoOnline | null =
         comEmpresa,
         cofre: obterCofre(),
         executor: executorPadrao,
-        provedor:
-          configMercadoPago.modo === "falso"
-            ? criarMercadoPagoFalso()
-            : criarMercadoPago({
-                clientId: configMercadoPago.clientId,
-                clientSecret: configMercadoPago.clientSecret,
-                ambiente: configMercadoPago.ambiente,
-              }),
+        provedor: provedorDoPagamento,
         relogio: () => new Date(),
         log: logPagamento,
+        simulador: mercadoPagoFalso?.controle,
       });
 const app = await criarServidor({
   config,

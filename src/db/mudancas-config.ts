@@ -25,6 +25,7 @@ import {
   type TipoMudanca,
   tipoAceitaItens,
 } from "../dominio/mudancas.ts";
+import type { TextoDaResposta } from "../dominio/respostas.ts";
 import { lerUuid } from "../dominio/uuid.ts";
 import type { ComEmpresa, Transacao } from "./com-empresa.ts";
 import {
@@ -79,7 +80,8 @@ export type ResultadoAplicar =
         | "nao_encontrado"
         | "nome_repetido"
         | "dado_invalido"
-        | "minimo_incompleto";
+        | "minimo_incompleto"
+        | "lista_cheia";
     };
 
 export type ResultadoDesfazer =
@@ -95,7 +97,8 @@ export type ResultadoDesfazer =
         | "preco_zerado"
         | "minimo_incompleto"
         | "tem_agendamento"
-        | "versao_nova";
+        | "versao_nova"
+        | "lista_cheia";
     };
 
 export interface CursorDeMudancas {
@@ -137,7 +140,8 @@ type MotivoDaConferencia =
   | "dado_invalido"
   | "preco_zerado"
   | "minimo_incompleto"
-  | "tem_agendamento";
+  | "tem_agendamento"
+  | "lista_cheia";
 
 type Conferencia =
   | {
@@ -250,6 +254,131 @@ function ehErroDeBanco(e: unknown, codigo: string, constraint?: string): boolean
 
 function ehTipoDeMudanca(tipo: string): tipo is TipoMudanca {
   return (TIPOS_MUDANCA as readonly string[]).includes(tipo);
+}
+
+export type ItemResposta = Extract<ItemMudanca, { alvo: "resposta" }>;
+
+/**
+ * `ja_alterado` traz a divergência (o que o banco tem agora) quando há; `criar` com id que já existe
+ * não tem divergência para mostrar (`null`).
+ */
+export type ResultadoItemResposta =
+  | { readonly ok: true }
+  | { readonly ok: false; readonly motivo: "lista_cheia" | "nao_encontrado" }
+  | {
+      readonly ok: false;
+      readonly motivo: "ja_alterado";
+      readonly divergencia: ItemResposta | null;
+    };
+
+/**
+ * Uma resposta guardada, gravada dentro da transação de quem chama (que já segura a trava 7306).
+ * Criar: o id não pode existir. Trocar: a resposta tem de estar ativa e com a pergunta e o texto
+ * iguais aos de `antes`. Desativar ou reativar: `ativa` tem de ser igual a `antes.ativa`. Em todos, a
+ * gravação põe `alterada_por` (criar põe `criada_por`). O teto de 4.000 letras (o gatilho do banco,
+ * `respostas_guardadas_teto`) vira `lista_cheia`. Toda recusa volta ao SAVEPOINT e nada fica gravado.
+ */
+export async function aplicarItemResposta(
+  tx: Transacao,
+  empresaId: EmpresaId,
+  item: ItemResposta,
+  contaId: ContaId,
+): Promise<ResultadoItemResposta> {
+  await tx.query("SAVEPOINT resposta_item");
+  const recusar = async (
+    r: Exclude<ResultadoItemResposta, { readonly ok: true }>,
+  ): Promise<ResultadoItemResposta> => {
+    await tx.query("ROLLBACK TO SAVEPOINT resposta_item");
+    return r;
+  };
+  try {
+    if (item.antes === null) {
+      const depois = item.depois as TextoDaResposta;
+      const existe = await tx.query("SELECT 1 FROM public.respostas_guardadas WHERE id = $1", [
+        item.id,
+      ]);
+      if (existe.rows.length > 0) {
+        return await recusar({ ok: false, motivo: "ja_alterado", divergencia: null });
+      }
+      await tx.query(
+        `INSERT INTO public.respostas_guardadas (id, empresa_id, pergunta, texto, criada_por)
+         VALUES ($1, $2, $3, $4, $5)`,
+        [item.id, empresaId, depois.pergunta, depois.texto, contaId],
+      );
+    } else {
+      const r = await tx.query<{ pergunta: string; texto: string; ativa: boolean }>(
+        `SELECT pergunta, texto, ativa FROM public.respostas_guardadas
+          WHERE id = $1 FOR NO KEY UPDATE`,
+        [item.id],
+      );
+      const linha = r.rows[0];
+      if (!linha) {
+        return await recusar({ ok: false, motivo: "nao_encontrado" });
+      }
+      if ("ativa" in item.antes) {
+        const ativaAntes = item.antes.ativa;
+        const ativaDepois = (item.depois as { readonly ativa: boolean }).ativa;
+        if (linha.ativa !== ativaAntes) {
+          return await recusar({
+            ok: false,
+            motivo: "ja_alterado",
+            divergencia: {
+              alvo: "resposta",
+              id: item.id,
+              nome: item.nome,
+              antes: { ativa: ativaAntes },
+              depois: { ativa: linha.ativa },
+            },
+          });
+        }
+        await tx.query(
+          "UPDATE public.respostas_guardadas SET ativa = $2, alterada_por = $3 WHERE id = $1",
+          [item.id, ativaDepois, contaId],
+        );
+      } else {
+        const antes = item.antes as TextoDaResposta;
+        const depois = item.depois as TextoDaResposta;
+        // Trocar uma resposta desativada deixaria o dono achando que ela vale: recusa.
+        if (!linha.ativa) {
+          return await recusar({
+            ok: false,
+            motivo: "ja_alterado",
+            divergencia: {
+              alvo: "resposta",
+              id: item.id,
+              nome: item.nome,
+              antes: { ativa: true },
+              depois: { ativa: false },
+            },
+          });
+        }
+        if (linha.pergunta !== antes.pergunta || linha.texto !== antes.texto) {
+          return await recusar({
+            ok: false,
+            motivo: "ja_alterado",
+            divergencia: {
+              alvo: "resposta",
+              id: item.id,
+              nome: item.nome,
+              antes,
+              depois: { pergunta: linha.pergunta, texto: linha.texto },
+            },
+          });
+        }
+        await tx.query(
+          "UPDATE public.respostas_guardadas SET pergunta = $2, texto = $3, alterada_por = $4 WHERE id = $1",
+          [item.id, depois.pergunta, depois.texto, contaId],
+        );
+      }
+    }
+    await tx.query("RELEASE SAVEPOINT resposta_item");
+    return { ok: true };
+  } catch (e) {
+    if (ehErroDeBanco(e, "23514", "respostas_guardadas_teto")) {
+      return await recusar({ ok: false, motivo: "lista_cheia" });
+    }
+    throw e;
+  }
 }
 
 /** A empresa existe? Leitura simples, sem trava (empresa inexistente: `nao_encontrado`). */
@@ -760,6 +889,21 @@ async function conferirEGravar(
     // Cobrança na reserva (etapa 3): depois do D20, o item que tira o preço fixo acima de zero
     // com a cobrança ligada ganha o desligamento. Gravação e retorno usam os itens efetivos.
     const efetivos = acrescentarDesligamentoDaCobranca(itens, servicos);
+
+    // Respostas guardadas (PR A): cada item grava pelo seu caminho (o SAVEPOINT é dele); a recusa
+    // desta rotina termina tudo, como as outras.
+    for (const item of efetivos) {
+      if (item.alvo !== "resposta") {
+        continue;
+      }
+      const r = await aplicarItemResposta(tx, empresaId, item, atorId);
+      if (!r.ok) {
+        return await recusar(
+          r.motivo,
+          r.motivo === "ja_alterado" && r.divergencia !== null ? [r.divergencia] : [],
+        );
+      }
+    }
 
     // Gravação: serviços (atualiza e cria), perguntas, equipe, profissionais, horários, regras,
     // secretária, empresa.

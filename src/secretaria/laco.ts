@@ -16,6 +16,7 @@
  *    ou chave; nada aqui lê `e.message` para decidir coisa alguma.
  */
 import type { ConfigAmbienteSecretaria } from "../config.ts";
+import { ErroRespostas, type Respostas } from "../db/respostas.ts";
 import type { PropostaAberta, SecretariaAgenda } from "../db/secretaria-agenda.ts";
 import type { SecretariaConfig } from "../db/secretaria-config.ts";
 import {
@@ -29,6 +30,7 @@ import {
 import type { OrcamentoDoCliente, SecretariaOrcamentos } from "../db/secretaria-orcamentos.ts";
 import type { EmpresaId } from "../dominio/empresa-id.ts";
 import { conferirFoto } from "../dominio/orcamentos.ts";
+import type { TextoDaResposta } from "../dominio/respostas.ts";
 import {
   type ContextoConversa,
   LIMITE_MENSAGENS_CLIENTE_POR_CONVERSA,
@@ -54,10 +56,16 @@ import {
 import {
   AVISO_AO_MODELO,
   AVISO_DA_ESTIMATIVA_SEM_MOEDA,
+  AVISO_DA_GRATUIDADE,
+  AVISO_DO_HORARIO_COM_PONTO,
   aplicarGuardas,
   barradaSoPelaEstimativa,
+  barradaSoPelaGratuidade,
+  citaHoraComPonto,
   type EntradaGuardas,
+  type MotivoBarrado,
   textoMostraAProposta,
+  tirarGratuidades,
   valoresCitados,
 } from "./guardas-saida.ts";
 import {
@@ -80,6 +88,7 @@ import {
 import {
   blocoDeFotos,
   blocoDeNovidades,
+  blocoDeRespostas,
   blocosDoCliente,
   linhaDeContexto,
   MENSAGEM_FIXA,
@@ -117,6 +126,11 @@ export interface OpcoesLaco {
   readonly situacao: (empresaId: EmpresaId) => Promise<{ readonly atende: boolean }>;
   /** Os orçamentos (fatia 2.1a). Ausente: orçamentos desligados para todas as conversas. */
   readonly orcamentos?: SecretariaOrcamentos;
+  /**
+   * As respostas do negócio (fatia 2.1c-3). Ausente: a conversa não lê respostas, nem no contexto nem
+   * nos avisos, e a conferência do "sim" não olha as entregas (como antes).
+   */
+  readonly respostas?: Respostas;
   readonly log: LogSecretaria;
   /** Milissegundos desde qualquer origem fixa (o turno desiste aos 150 s). */
   readonly agora: () => number;
@@ -331,6 +345,44 @@ export async function entradaDasGuardas(a: {
  */
 const TOLERANCIA_DA_ENTREGA_MS = 30_000;
 
+/**
+ * O aviso ao modelo de uma resposta barrada. Quando o motivo é valor e a barra veio só do "grátis" sem
+ * dizer o quê (e a frase sem a gratuidade não cita outro valor nem percentual), o modelo recebe o
+ * aviso que manda nomear a comodidade (`AVISO_DA_GRATUIDADE`). Os demais casos seguem como antes.
+ */
+export function avisoDaBarrada(
+  entrada: EntradaGuardas,
+  motivo: MotivoBarrado,
+  texto: string,
+): string {
+  if (
+    (motivo === "valor_fora_da_tabela" || motivo === "valor_com_precos_desligados") &&
+    barradaSoPelaGratuidade(texto)
+  ) {
+    const semGratuidade = aplicarGuardas({ ...entrada, texto: tirarGratuidades(texto) });
+    const outroValor =
+      !semGratuidade.ok &&
+      (semGratuidade.motivo === "percentual" ||
+        semGratuidade.motivo === "valor_fora_da_tabela" ||
+        semGratuidade.motivo === "valor_com_precos_desligados" ||
+        semGratuidade.motivo === "valor_minimo_sem_a_partir_de");
+    if (!outroValor) {
+      return AVISO_DA_GRATUIDADE;
+    }
+  }
+  const aviso = barradaSoPelaEstimativa(entrada)
+    ? `${AVISO_AO_MODELO[motivo]} ${AVISO_DA_ESTIMATIVA_SEM_MOEDA}`
+    : AVISO_AO_MODELO[motivo];
+  // Horário com ponto barrado como valor ("Fica 14.30"): o aviso diz como escrever. Se o aviso da
+  // estimativa já diz isso, não repete. A guarda não muda (correção 3A, achado 5).
+  const valorBarrado =
+    motivo === "valor_fora_da_tabela" || motivo === "valor_com_precos_desligados";
+  if (valorBarrado && citaHoraComPonto(texto) && !aviso.includes("Se o número for um horário")) {
+    return `${aviso}${AVISO_DO_HORARIO_COM_PONTO}`;
+  }
+  return aviso;
+}
+
 /** Monta o laço. Nada aqui importa o SDK: só a porta do modelo. */
 export function criarLaco(o: OpcoesLaco): Secretaria {
   const { conversas, agenda, config } = o;
@@ -502,6 +554,18 @@ export function criarLaco(o: OpcoesLaco): Secretaria {
     // Orçamentos ligados: o vencimento é gravado de forma preguiçosa (melhor esforço; só tipo no log)
     // e o modelo fica sabendo, em blocos próprios do sistema, das fotos e do que o dono decidiu.
     const blocosDoSistema: BlocoOpaco[] = [];
+    // "Desde" = a última mensagem do cliente antes das pendentes: o que o dono decidiu depois dela o
+    // modelo ainda não sabe (a hora das linhas do histórico não é exposta; a do cliente é anterior ou
+    // igual, então no máximo repete o que já foi dito, nunca deixa de dizer). Lida UMA vez, para os
+    // orçamentos e as respostas.
+    const primeiraDoTurno = Math.min(...seqsPendentes);
+    const transcricaoDoDesde =
+      ligados || o.respostas !== undefined
+        ? await conversas.transcricao(empresaId, conversaId)
+        : [];
+    const desde =
+      transcricaoDoDesde.filter((m) => m.autor === "cliente" && m.seq < primeiraDoTurno).at(-1)
+        ?.criadaEm ?? null;
     if (ligados) {
       try {
         await orcamentos.vencerOrcamentos(empresaId);
@@ -519,14 +583,6 @@ export function criarLaco(o: OpcoesLaco): Secretaria {
       if (bloco !== null) {
         blocosDoSistema.push({ type: "text", text: bloco });
       }
-      // "Desde" = a última mensagem do cliente antes das pendentes: o que o dono decidiu depois dela
-      // o modelo ainda não sabe (a hora das linhas do histórico não é exposta; a do cliente é
-      // anterior ou igual, então no máximo repete o que já foi dito, nunca deixa de dizer).
-      const primeira = Math.min(...seqsPendentes);
-      const desde =
-        (await conversas.transcricao(empresaId, conversaId))
-          .filter((m) => m.autor === "cliente" && m.seq < primeira)
-          .at(-1)?.criadaEm ?? null;
       const novidades = blocoDeNovidades(
         await orcamentos.novidadesParaOModelo(ctx, desde),
         await tomDaEmpresa(empresaId),
@@ -534,6 +590,44 @@ export function criarLaco(o: OpcoesLaco): Secretaria {
       );
       if (novidades !== null) {
         blocosDoSistema.push({ type: "text", text: novidades });
+      }
+    }
+    // Respostas do negócio (fatia 2.1c-3): o que mudou desde `desde` (ou desde a abertura, no primeiro
+    // turno) e, só no primeiro turno, as perguntas do telefone que ainda esperam. Falha na leitura: tenta
+    // mais uma vez na hora (correção 3A, achado 3). Se falhar de novo, o erro sobe e o turno falha como
+    // quando `transcricao` falha: a mensagem do cliente não entra no histórico e fica pendente, e o aviso
+    // sai no próximo turno, porque `desde` não andou. Só tipo e código vão ao log.
+    if (o.respostas !== undefined) {
+      const respostas = o.respostas;
+      const lerRespostas = async () => ({
+        novidades: await respostas.novidadesDeRespostas(ctx, desde ?? conversa.abertaEm),
+        esperando: desde === null ? await respostas.perguntasDoTelefone(ctx) : [],
+      });
+      let lido: Awaited<ReturnType<typeof lerRespostas>>;
+      try {
+        lido = await lerRespostas();
+      } catch (erro) {
+        if (ehVezPerdida(erro)) {
+          throw erro;
+        }
+        o.log.warn(
+          {
+            ...campos,
+            tipo: erro instanceof Error ? erro.name : "desconhecido",
+            codigo: erro instanceof ErroRespostas ? erro.codigo : "inesperado",
+          },
+          "leitura das respostas do negócio falhou; tentando de novo",
+        );
+        lido = await lerRespostas();
+      }
+      const bloco = blocoDeRespostas({
+        respostas: lido.novidades.respostas,
+        entregas: lido.novidades.entregas,
+        dispensadas: lido.novidades.dispensadas,
+        esperando: lido.esperando,
+      });
+      if (bloco !== null) {
+        blocosDoSistema.push({ type: "text", text: bloco });
       }
     }
 
@@ -633,6 +727,9 @@ export function criarLaco(o: OpcoesLaco): Secretaria {
       }
       const primeira = Math.min(...seqsPendentes);
       const transcricaoDaConversa = await conversas.transcricao(empresaId, conversaId);
+      // Respostas do negócio levadas a esta conversa (fatia 2.1c-3, R5): a resposta do dono não é a
+      // mensagem que mostrou a proposta. Leitura que falha sobe: sem ela, o "sim" não confirma.
+      const entregas = o.respostas === undefined ? [] : await o.respostas.entregasDaConversa(ctx);
       // 1. A proposta foi MOSTRADA: a última mensagem da secretária, depois da proposta e antes da
       //    resposta do cliente, que traz a hora e o dia do resumo. A mensagem fixa de "vou chamar o
       //    responsável" (guarda barrada 2x, teto, tempo...) não tem hora nem dia: não conta, e a
@@ -641,6 +738,7 @@ export function criarLaco(o: OpcoesLaco): Secretaria {
         .filter(
           (m) =>
             m.autor === "secretaria" &&
+            !entregas.includes(m.seq) &&
             m.seq > proposta.seqMensagemCliente &&
             m.seq < primeira &&
             textoMostraAProposta(m.texto, resumo),
@@ -649,7 +747,12 @@ export function criarLaco(o: OpcoesLaco): Secretaria {
       if (mostrada === undefined) {
         return false;
       }
-      // 2. A resposta é a seguinte: as mensagens tratadas agora são as primeiras do cliente depois dela.
+      // 2. Uma resposta do dono foi entregue depois da proposta mostrada e antes do "sim": o "sim" é
+      //    para outra coisa, então não confirma o horário (mostra o resumo de novo).
+      if (entregas.some((seq) => seq > mostrada.seq && seq < primeira)) {
+        return false;
+      }
+      // 3. A resposta é a seguinte: as mensagens tratadas agora são as primeiras do cliente depois dela.
       if (!seqsPendentes.every((s) => s > mostrada.seq)) {
         return false;
       }
@@ -679,7 +782,7 @@ export function criarLaco(o: OpcoesLaco): Secretaria {
           return false;
         }
       }
-      // 3. É um "sim" claro (todas as mensagens tratadas agora).
+      // 4. É um "sim" claro (todas as mensagens tratadas agora).
       if (!pendentes.every((p) => ehSimClaro(p.texto, { tipo: proposta.tipo }))) {
         return false;
       }
@@ -714,6 +817,8 @@ export function criarLaco(o: OpcoesLaco): Secretaria {
       }
       const primeira = Math.min(...seqsPendentes);
       const transcricaoDaConversa = await conversas.transcricao(empresaId, conversaId);
+      // Respostas do negócio entregues (fatia 2.1c-3, R5): não contam como o valor mostrado.
+      const entregas = o.respostas === undefined ? [] : await o.respostas.entregasDaConversa(ctx);
       const horas = new Map(
         transcricaoDaConversa.filter((m) => m.autor === "cliente").map((m) => [m.seq, m.criadaEm]),
       );
@@ -730,12 +835,16 @@ export function criarLaco(o: OpcoesLaco): Secretaria {
         .filter(
           (m) =>
             m.autor === "secretaria" &&
+            !entregas.includes(m.seq) &&
             m.seq < primeira &&
             m.criadaEm.getTime() >= depoisDoEnvio &&
             valoresCitados(m.texto).includes(valor),
         )
         .at(-1);
       if (mostrada === undefined) {
+        return false;
+      }
+      if (entregas.some((seq) => seq > mostrada.seq && seq < primeira)) {
         return false;
       }
       if (!seqsPendentes.every((s) => s > mostrada.seq)) {
@@ -767,6 +876,7 @@ export function criarLaco(o: OpcoesLaco): Secretaria {
       ...(orcamentos === undefined
         ? {}
         : { orcamentos: { modulo: orcamentos, ligados, conferirAceite } }),
+      ...(o.respostas === undefined ? {} : { respostas: o.respostas }),
       pedirReforco: async (): Promise<"subiu" | "ja_em_reforco" | "nao_disponivel"> => {
         if (estado.modeloAtual === config.modeloReforco || estado.subiuEm !== null) {
           return "ja_em_reforco";
@@ -873,7 +983,7 @@ export function criarLaco(o: OpcoesLaco): Secretaria {
       }
     };
 
-    // As 9 de sempre; mais as 4 dos orçamentos só se a conversa os tem ligados.
+    // As 10 de sempre; mais as 4 dos orçamentos só se a conversa os tem ligados.
     const ferramentasDoPedido = ligados
       ? [...DEFINICOES_FERRAMENTAS, ...DEFINICOES_ORCAMENTO]
       : DEFINICOES_FERRAMENTAS;
@@ -1123,9 +1233,7 @@ export function criarLaco(o: OpcoesLaco): Secretaria {
         await encerrarComDono("nao_sei_responder", "guarda");
         break;
       }
-      const aviso = barradaSoPelaEstimativa(entradaGuardas)
-        ? `${AVISO_AO_MODELO[guardas.motivo]} ${AVISO_DA_ESTIMATIVA_SEM_MOEDA}`
-        : AVISO_AO_MODELO[guardas.motivo];
+      const aviso = avisoDaBarrada(entradaGuardas, guardas.motivo, texto);
       if (avisoComoSystem) {
         await anexar("system", [{ type: "text", text: aviso }]);
       } else {
@@ -1184,6 +1292,22 @@ export function criarLaco(o: OpcoesLaco): Secretaria {
         );
       }
     }
+    // Respostas do negócio (fatia 2.1c-3): as ativas agora, congeladas na abertura. Se não leu, abre sem
+    // elas (só o tipo do erro vai ao log).
+    let respostasAgora: TextoDaResposta[] = [];
+    if (o.respostas !== undefined) {
+      try {
+        respostasAgora = (await o.respostas.respostasAtivas(empresaId)).map((r) => ({
+          pergunta: r.pergunta,
+          texto: r.texto,
+        }));
+      } catch (erro) {
+        o.log.error(
+          { empresaId, tipo: erro instanceof Error ? erro.name : "desconhecido" },
+          "falha ao ler as respostas do negócio; conversa aberta sem elas",
+        );
+      }
+    }
     const aberta = await conversas.abrirOuAcharConversa({
       empresaId,
       canal: m.canal,
@@ -1195,6 +1319,7 @@ export function criarLaco(o: OpcoesLaco): Secretaria {
         configEmpresa,
         configEmpresa.nomeAtendente,
         ligadosAgora,
+        respostasAgora,
       ),
       versaoPrompt: VERSAO_DO_PROMPT,
       ...(ligadosAgora ? { orcamentosLigados: true } : {}),

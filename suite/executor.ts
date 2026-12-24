@@ -8,7 +8,7 @@ import type { MotivoSubida } from "../src/dominio/secretaria.ts";
 import { criarSecretaria } from "../src/secretaria/canal.ts";
 import type { MotivoBarrado } from "../src/secretaria/guardas-saida.ts";
 import type { ModeloConversa } from "../src/secretaria/modelo.ts";
-import { type Ambiente, comoDonoAtor } from "../test/ajudantes/agenda.ts";
+import { type Ambiente, comoDonoAtor, decifradoDeTeste } from "../test/ajudantes/agenda.ts";
 import { agendamentosDe, clientesDe } from "../test/ajudantes/link-marcacao.ts";
 import {
   apagarPasta,
@@ -16,6 +16,7 @@ import {
   orcamentosDe,
   orcamentosDoBanco,
 } from "../test/ajudantes/orcamentos.ts";
+import { respostasDe, semearResposta } from "../test/ajudantes/respostas.ts";
 import {
   avisosDe,
   envelhecerProposta,
@@ -195,6 +196,33 @@ function nomeDoErro(e: unknown): string {
   return "desconhecido";
 }
 
+/** As perguntas ao dono da empresa, decifradas com o ajudante de teste (só para as verificações). */
+async function lerPerguntas(
+  a: Ambiente,
+  empresa: ResultadoDoRoteiro["ctx"]["mundo"]["empresa"],
+): Promise<{ estado: string; pergunta: string }[]> {
+  const linhas = await lerComoDono<{ estado: string; pergunta: Buffer }>(
+    a,
+    empresa,
+    "SELECT estado, pergunta FROM public.perguntas_ao_dono ORDER BY criada_em, id",
+  );
+  return linhas.map((l) => ({
+    estado: l.estado,
+    pergunta: decifradoDeTeste(empresa, "perguntas_ao_dono.pergunta", l.pergunta),
+  }));
+}
+
+async function lerRespostasGuardadas(
+  a: Ambiente,
+  empresa: ResultadoDoRoteiro["ctx"]["mundo"]["empresa"],
+): Promise<{ pergunta: string; texto: string; ativa: boolean }[]> {
+  return lerComoDono<{ pergunta: string; texto: string; ativa: boolean }>(
+    a,
+    empresa,
+    "SELECT pergunta, texto, ativa FROM public.respostas_guardadas ORDER BY criada_em, id",
+  );
+}
+
 async function lerOcupacoes(a: Ambiente, empresa: ResultadoDoRoteiro["ctx"]["mundo"]["empresa"]) {
   return comoDonoAtor(a.dono, empresa, a.ator, async (c) => {
     const ativos = await c.query<{ profissional_id: string; inicio: Date; fim: Date }>(
@@ -254,7 +282,13 @@ export async function executarRoteiro(
     if (comOrcamentos) {
       orc = await orcamentosDe(a);
     }
-    await roteiro.semear?.(contexto, apoioDeSemeadura(a, mundo, telefone));
+    await roteiro.semear?.(contexto, {
+      ...apoioDeSemeadura(a, mundo, telefone),
+      // Uma resposta guardada e ativa, da conta do salão (como o dono a guardaria pelo painel).
+      semearResposta: async (o) => {
+        await semearResposta(a, mundo.empresa, a.ator, { pergunta: o.pergunta, texto: o.texto });
+      },
+    });
 
     const secretaria = criarSecretaria({
       modelo: modeloMedido,
@@ -263,6 +297,8 @@ export async function executarRoteiro(
       conversas: s.conversas,
       agenda: s.agenda,
       configEmpresa: s.config,
+      // Como em produção: as respostas do negócio entram no contexto da conversa (fatia 2.1c-3).
+      respostas: respostasDe(a),
       avisoDasGuardas: variante.aviso,
       ...(orc === null ? {} : { orcamentos: orc.sec }),
       log: {
@@ -407,6 +443,8 @@ export async function executarRoteiro(
     }));
 
     const lidos = orc === null ? null : await lerOrcamentos(a, mundo.empresa);
+    const perguntas = await lerPerguntas(a, mundo.empresa);
+    const respostasGuardadas = await lerRespostasGuardadas(a, mundo.empresa);
     const resultado: ResultadoDoRoteiro = {
       variante,
       ctx: contexto,
@@ -420,6 +458,8 @@ export async function executarRoteiro(
       propostas,
       avisosAoDono: (await avisosDe(a, mundo.empresa)).filter((x) => x.tipo === "precisa_do_dono")
         .length,
+      perguntas,
+      respostasGuardadas,
       ...(lidos === null
         ? {}
         : {

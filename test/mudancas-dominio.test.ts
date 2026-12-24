@@ -383,7 +383,7 @@ describe("MP-D9 equipe", () => {
 
 describe("MP-D10 tipoAceitaItens: cada tipo da tabela, com um caso que aceita e um que recusa", () => {
   const tipoEhUm = (tipo: TipoMudanca) => TIPOS_MUDANCA.includes(tipo);
-  it("os 11 tipos existem na lista fechada (os 7 de antes e os 4 da entrevista, nesta ordem)", () => {
+  it("os 13 tipos existem na lista fechada (os 11 de antes e os 2 das respostas guardadas, nesta ordem)", () => {
     expect(TIPOS_MUDANCA).toEqual([
       "mudar_preco",
       "criar_servico",
@@ -396,6 +396,8 @@ describe("MP-D10 tipoAceitaItens: cada tipo da tabela, com um caso que aceita e 
       "mudar_equipe",
       "mudar_perguntas",
       "ligar_secretaria",
+      "guardar_resposta",
+      "mudar_resposta",
     ]);
     expect(tipoEhUm("mudar_preco")).toBe(true);
   });

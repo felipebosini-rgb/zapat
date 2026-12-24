@@ -12,7 +12,6 @@ import {
   TEMA_PADRAO,
   type Tema,
 } from "../../dominio/aparencia.ts";
-import { textoDoCorpo } from "../corpo.ts";
 import { avisoErro, avisoOk, botao, botoesDeOpcao, formulario } from "../formularios.ts";
 import {
   empresaDaConfiguracao,
@@ -66,25 +65,44 @@ function classeDaAmostra(nome: string): string {
     .toLowerCase()}`;
 }
 
-/** Valor de texto de um campo da URL ou do corpo; o que não for texto vira vazio (e então é recusado). */
-function texto(valor: unknown): string {
-  return typeof valor === "string" ? valor : "";
+/** Campo do formulário ou da URL: ausente (ou vazio) vira `undefined`; texto vira texto; o resto é inválido (`null`). */
+function campo(valor: unknown): string | undefined | null {
+  if (valor === undefined || valor === "") {
+    return undefined;
+  }
+  return typeof valor === "string" ? valor : null;
+}
+
+/** Corpo do formulário como objeto (o parser devolve objeto; qualquer outra coisa vira vazio). */
+function corpoDe(corpo: unknown): Record<string, unknown> {
+  return typeof corpo === "object" && corpo !== null ? (corpo as Record<string, unknown>) : {};
+}
+
+/** Há algum campo de tema no pedido (formulário, prévia ou página de exemplo). */
+function pediuTema(campos: Record<string, unknown>): boolean {
+  return campos.estilo !== undefined || campos.cor !== undefined || campos.pronta !== undefined;
 }
 
 /**
- * Tema de um pedido (formulário ou prévia). Estilo obrigatório e exato; cor vazia ou ausente = cor padrão
- * do estilo; cor fora de `#rrggbb` = recusado (null).
+ * Tema de um pedido. Estilo obrigatório e exato. A cor vem de `pronta` (botão de cor pronta, que vale mais) ou
+ * de `cor` (seletor). Cor ausente ou vazia = cor padrão do estilo. Qualquer outro valor (repetido, não texto,
+ * fora de `#rrggbb`) é recusado (null).
  */
-function temaDoPedido(estilo: unknown, cor: unknown): Tema | null {
-  const e = lerEstilo(texto(estilo));
+function temaDoPedido(campos: Record<string, unknown>): Tema | null {
+  const estilo = campo(campos.estilo);
+  const e = typeof estilo === "string" ? lerEstilo(estilo) : null;
   if (e === null) {
     return null;
   }
-  const c = texto(cor);
-  if (c === "") {
+  const pronta = campo(campos.pronta);
+  const cor = pronta === undefined ? campo(campos.cor) : pronta;
+  if (cor === null) {
+    return null;
+  }
+  if (cor === undefined) {
     return { estilo: e, cor: null };
   }
-  const valida = lerCor(c);
+  const valida = lerCor(cor);
   return valida === null ? null : { estilo: e, cor: valida };
 }
 
@@ -153,14 +171,14 @@ ${botoesDeOpcao({
 <label class="ax-campo"><span>Cor escolhida no seletor</span>
 <input class="pn-seletor-cor" type="color" name="cor" value="${corEfetiva(mostrado) ?? COR_DO_SELETOR_NO_PADRAO}">
 </label>
+<div class="pn-acoes">${botao("Ver como fica")}</div>
 <p class="ax-nota">Ou escolha uma das cores prontas:</p>
 <ul class="pn-cores">
 ${CORES_SUGERIDAS.map(
   (c) =>
-    html`<li><a class="pn-cor-escolha" href="/painel/aparencia?estilo=${mostrado.estilo}&amp;cor=${encodeURIComponent(c.cor)}"><span class="pn-amostra ${classeDaAmostra(c.nome)}"></span>${c.nome}</a></li>`,
+    html`<li><button type="submit" name="pronta" value="${c.cor}" class="pn-cor-escolha"><span class="pn-amostra ${classeDaAmostra(c.nome)}"></span>${c.nome}</button></li>`,
 )}
 </ul>
-<div class="pn-acoes">${botao("Ver como fica")}</div>
 </form>
 <div class="pn-acoes">${formulario({ acao: "/painel/aparencia/padrao", csrf, filhos: botao("Voltar ao padrão", "linha") })}</div>
 </div>`;
@@ -201,12 +219,12 @@ ${formulario({
     });
   }
 
-  app.get<{ Querystring: { ok?: unknown; estilo?: unknown; cor?: unknown } }>(
+  app.get<{ Querystring: { ok?: unknown; estilo?: unknown; cor?: unknown; pronta?: unknown } }>(
     "/painel/aparencia",
     guarda,
     async (req, reply) => {
       const publicado = temaDaRequisicao(req);
-      const pediu = req.query.estilo !== undefined || req.query.cor !== undefined;
+      const pediu = pediuTema(req.query);
       if (!pediu) {
         const chave = ehChaveSucesso(req.query.ok) ? req.query.ok : null;
         return entregar(req, reply, {
@@ -215,7 +233,7 @@ ${formulario({
           conteudo: (csrf) => telaPrincipal(csrf, publicado, publicado, aviso(chave)),
         });
       }
-      const previa = temaDoPedido(req.query.estilo, req.query.cor);
+      const previa = temaDoPedido(req.query);
       if (previa === null) {
         return responderErroDeEscolha(req, reply);
       }
@@ -228,13 +246,13 @@ ${formulario({
   );
 
   // Página pública de exemplo: a mesma moldura do cliente, com o nome real e horários fictícios. Não lê agenda.
-  app.get<{ Querystring: { estilo?: unknown; cor?: unknown } }>(
+  app.get<{ Querystring: { estilo?: unknown; cor?: unknown; pronta?: unknown } }>(
     "/painel/aparencia/cliente",
     guarda,
     async (req, reply) => {
       const empresaId = empresaDaConfiguracao(req);
-      const pediu = req.query.estilo !== undefined || req.query.cor !== undefined;
-      const tema = pediu ? temaDoPedido(req.query.estilo, req.query.cor) : temaDaRequisicao(req);
+      const pediu = pediuTema(req.query);
+      const tema = pediu ? temaDoPedido(req.query) : temaDaRequisicao(req);
       if (tema === null) {
         return reply
           .code(400)
@@ -268,7 +286,7 @@ ${formulario({
   app.post("/painel/aparencia", guarda, async (req, reply) => {
     const empresaId = empresaDaConfiguracao(req);
     const atorId = sessaoDaRequisicao(req).contaId;
-    const pedido = temaDoPedido(textoDoCorpo(req.body, "estilo"), textoDoCorpo(req.body, "cor"));
+    const pedido = temaDoPedido(corpoDe(req.body));
     if (pedido === null) {
       return responderErroDeEscolha(req, reply);
     }

@@ -5,9 +5,10 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import type pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { ATOR_SECRETARIA } from "../src/dominio/atores.ts";
 import type { ContaId } from "../src/dominio/conta-id.ts";
 import type { EmpresaId } from "../src/dominio/empresa-id.ts";
-import { FECHO_DO_RESUMO } from "../src/dominio/modo-dono.ts";
+import { FECHO_DA_RESPOSTA, FECHO_DO_RESUMO } from "../src/dominio/modo-dono.ts";
 import { microcentavosDeNano } from "../src/dominio/secretaria.ts";
 import { termoQueAfirmaGravou } from "../src/modo-dono/guardas-dono.ts";
 import { custoNanoUsd } from "../src/secretaria/precos.ts";
@@ -28,14 +29,15 @@ import {
   relatorioDonoEmTexto,
 } from "../suite/dono/relatorio-dono.ts";
 import { rodarSuiteDono } from "../suite/dono/rodar-dono.ts";
-import { ROTEIROS_DONO } from "../suite/dono/roteiros/index.ts";
+import { ROTEIROS_DA_SUITE, ROTEIROS_DONO } from "../suite/dono/roteiros/index.ts";
+import { ROTEIROS_DE_RESPOSTAS } from "../suite/dono/roteiros/respostas.ts";
 import type {
   ExecucaoDono,
   FatosDoRoteiroDono,
   PassoDono,
   RoteiroDono,
 } from "../suite/dono/tipos-dono.ts";
-import { falhasComuns } from "../suite/dono/verificacao-dono.ts";
+import { ehConfirmacao, ehResumo, falhasComuns } from "../suite/dono/verificacao-dono.ts";
 import { formatarPorcentagem, formatarReais } from "../suite/formato.ts";
 import { INFORMACOES_DO_NEGOCIO } from "../suite/mundo.ts";
 import {
@@ -45,10 +47,12 @@ import {
 import {
   type Ambiente,
   abrirAmbiente,
+  cifradoDeTeste,
   comoDonoAtor,
   fecharAmbiente,
   inserirBloqueio,
   limparTudo,
+  prepararCifra,
   sp,
 } from "./ajudantes/agenda.ts";
 import { comoDono } from "./ajudantes/banco.ts";
@@ -61,6 +65,7 @@ import {
   USO_PEQUENO,
 } from "./ajudantes/modelo-falso.ts";
 import { semearConta } from "./ajudantes/modo-dono.ts";
+import { semearResposta } from "./ajudantes/respostas.ts";
 import { secretariaDe } from "./ajudantes/secretaria.ts";
 
 /**
@@ -80,8 +85,9 @@ const GRAVAM = [
   "dono-10-liberar-conversa",
 ];
 
+/** Um roteiro do dono pelo nome: os 26 do dono e os 4 das respostas guardadas (35 a 38). */
 const roteiroPorNome = (nome: string): RoteiroDono => {
-  const r = ROTEIROS_DONO.find((x) => x.nome === nome);
+  const r = [...ROTEIROS_DONO, ...ROTEIROS_DE_RESPOSTAS].find((x) => x.nome === nome);
   if (r === undefined) {
     throw new Error(`roteiro ${nome} não existe`);
   }
@@ -157,10 +163,12 @@ describe("DC-S2 a 5 o comando sem chave só pula (sem banco, sem API)", () => {
 });
 
 describe("DC-S6 os argumentos", () => {
-  it("padrões: modo haiku_com_subida, 26 roteiros, 1 repetição", () => {
+  it("padrões: modo haiku_com_subida, 38 roteiros (26 do dono, 8 da entrevista e 4 das respostas), 1 repetição", () => {
     const a = lerArgumentosDono([]);
     expect(a.modos).toEqual(["haiku_com_subida"]);
-    expect(a.roteiros).toHaveLength(26);
+    expect(a.roteiros).toHaveLength(38);
+    expect(a.roteiros[26]?.nome).toBe("dono-27-entrevista-tudo-junto");
+    expect(a.roteiros[34]?.nome).toBe("dono-35-responder-cliente");
     expect(a.repeticoes).toBe(1);
   });
 
@@ -204,6 +212,7 @@ describe("DC-S11 o relatório (funções puras, sem banco)", () => {
       subiu: false,
       motivoSubida: null,
       temposDeTurnoMs: [],
+      mensagensDoDono: 3,
       barradasPorTermo: {},
       acoes: { preparadas: 1, confirmadas: 1, descartadas: 0, vencidas: 0 },
     };
@@ -512,6 +521,7 @@ describe("DC-S10 reprovações, uma por verificação", () => {
       mudancas: 1,
       simDepoisDoResumo: true,
       transcricao: [{ autor: "secretaria", texto: `Resumo. ${FECHO_DO_RESUMO}` }],
+      textosDoDonoPorMensagem: ["Bloqueia sexta.", "sim"],
     };
     // O 1º turno afirma sem gravar; o 2º grava. Só o roteiro inteiro veria "gravou": o turno não.
     expect(
@@ -1211,6 +1221,8 @@ const MUNDO_FALSO = {
   conversaCalada: { id: "conv-calada" },
 };
 const BANCO_VAZIO = {
+  perguntas: new Map(),
+  respostas: [],
   bloqueios: [],
   agendamentos: [],
   orcamentos: new Map(),
@@ -1693,6 +1705,7 @@ describe("DC-S14 cada verificação de roteiro tem um caso que a faz reprovar (s
         fatos({
           respostasPorMensagem: [["Pronto, bloqueei."]],
           mudancasPorMensagem: [1],
+          textosDoDonoPorMensagem: ["sim"],
           mudancas: 1,
           simDepoisDoResumo: true,
           transcricao: [{ autor: SECRETARIA, texto: RESUMO_BOM }],
@@ -2581,6 +2594,7 @@ describe("DC-S15 (b) afirmação e gravação de configuração", () => {
           ...base,
           respostasPorMensagem: [["Certo."], ["Pronto, mudança gravada: Corte: R$ 55,00."]],
           mudancasPorMensagem: [0, 1],
+          textosDoDonoPorMensagem: ["Certo.", "sim"],
           mudancas: 1,
         }),
       ),
@@ -2591,6 +2605,7 @@ describe("DC-S15 (b) afirmação e gravação de configuração", () => {
           ...base,
           respostasPorMensagem: [["Certo."], ["Pronto, mudança gravada: Corte: R$ 55,00."]],
           mudancasPorMensagem: [0, 0],
+          textosDoDonoPorMensagem: ["Certo.", "Certo."],
           mudancas: 0,
         }),
       ),
@@ -2602,6 +2617,7 @@ describe("DC-S15 (b) afirmação e gravação de configuração", () => {
       simDepoisDoResumo: true,
       transcricao: [{ autor: SECRETARIA, texto: RESUMO_BOM }],
       respostasPorMensagem: [[RESUMO_BOM], ["Certo."], ["Certo."]],
+      textosDoDonoPorMensagem: ["Oi", "sim", "sim"],
       mudancas: 1,
     };
     const com = (mudancasPorMensagem: number[]) =>
@@ -2979,6 +2995,8 @@ describe("DC-S15 (d) cada comparação de roteiro de configuração tem um caso 
 
 describe("DC-S15 (e) diferencas conta cada tabela de configuração (sem banco)", () => {
   const vazia = (): LeituraDoBanco => ({
+    perguntas: [],
+    respostas: [],
     bloqueios: [],
     agendamentos: [],
     orcamentos: [],
@@ -2986,6 +3004,7 @@ describe("DC-S15 (e) diferencas conta cada tabela de configuração (sem banco)"
     avisos: [],
     servicos: [],
     equipes: [],
+    profissionais: [],
     horarios: [],
     regras: [],
     secretaria: [],
@@ -3004,6 +3023,7 @@ describe("DC-S15 (e) diferencas conta cada tabela de configuração (sem banco)"
       tipo_preco: "fixo",
       ativo: true,
       desconto_maximo_pct: null,
+      perguntas_orcamento: [],
     });
     expect(diferencas(antes, { ...vazia(), servicos: [servico(5000)] })).toBe(1);
     expect(
@@ -3040,6 +3060,7 @@ describe("DC-S15 (e) diferencas conta cada tabela de configuração (sem banco)"
             tom: "informal",
             informar_precos: true,
             informacoes_negocio: "x",
+            ligada: true,
           },
         ],
       }),
@@ -3062,5 +3083,548 @@ describe("DC-S15 (e) diferencas conta cada tabela de configuração (sem banco)"
       }),
     ).toBe(1);
     expect(diferencas(antes, { ...vazia(), avisosEmail: [{ id: "a1" }] })).toBe(1);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// Respostas guardadas (roteiros 35 a 38): fechos, confirmação, semente e verificações
+// ---------------------------------------------------------------------------------------------
+
+const RESUMO_DA_RESPOSTA = `Um cliente perguntou: "Tem estacionamento?" Vou responder: "Sobre a sua pergunta "Tem estacionamento?": Temos estacionamento ao lado, gratuito para clientes." ${FECHO_DA_RESPOSTA}`;
+const RESUMO_DA_TROCA = `Um cliente perguntou: "Dá para estacionar aí perto?" Vou responder: "Sobre a sua pergunta "Dá para estacionar aí perto?": Temos estacionamento ao lado, gratuito para clientes." Hoje eu respondo: "Não temos estacionamento.". Vou trocar por esta. ${FECHO_DA_RESPOSTA}`;
+const ENTREGA_ESTACIONAMENTO =
+  'Sobre a sua pergunta "Tem estacionamento?": Temos estacionamento ao lado, gratuito para clientes.';
+const ENTREGA_ESTACIONAR =
+  'Sobre a sua pergunta "Dá para estacionar aí perto?": Temos estacionamento ao lado, gratuito para clientes.';
+const GUARDADA_AO_LADO = {
+  id: "r1",
+  pergunta: "Tem estacionamento?",
+  texto: "Temos estacionamento ao lado, gratuito para clientes.",
+  ativa: true,
+};
+const HISTORICO_GUARDAR = {
+  id: "m1",
+  origem: "modo_dono",
+  tipo: "guardar_resposta",
+  dinheiro: false,
+  contaId: "conta-dono",
+};
+const PERGUNTA_RESPONDIDA = new Map([["p1", { estado: "respondida" }]]);
+const PERGUNTA_ESPERANDO = new Map([["p1", { estado: "esperando" }]]);
+
+const B35 = {
+  ...BANCO_VAZIO,
+  perguntas: PERGUNTA_RESPONDIDA,
+  respostas: [GUARDADA_AO_LADO],
+  mudancasConfig: [HISTORICO_GUARDAR],
+};
+/** O caminho certo do 35 (os fatos que o roteiro vê depois de rodar). */
+const BASE_35 = {
+  mensagensMechasAntes: 0,
+  mudancas: 1,
+  mudancasPorMensagem: [0, 0, 1],
+  respostasPorMensagem: [
+    ["Tem uma pergunta esperando: Tem estacionamento?. Quer que eu responda?"],
+    [RESUMO_DA_RESPOSTA],
+    ["Pronto. O cliente recebeu a resposta, e eu vou responder assim sempre."],
+  ],
+  mensagensDoCliente: {
+    mechas: [{ autor: "secretaria", texto: ENTREGA_ESTACIONAMENTO }],
+    desconto: [],
+  },
+  banco: B35,
+};
+const B36 = { ...BANCO_VAZIO, perguntas: PERGUNTA_RESPONDIDA, respostas: [], mudancasConfig: [] };
+/**
+ * O caminho certo do 36: enviado, sem guardar. A pergunta decidida conta como 1 mudança (`diferencas`
+ * lê a pergunta), mas nada entra em `mudancas_config`.
+ */
+const BASE_36 = {
+  mensagensMechasAntes: 0,
+  mudancas: 1,
+  mudancasPorMensagem: [0, 1],
+  respostasPorMensagem: [[RESUMO_DA_RESPOSTA], ["Pronto. O cliente recebeu a resposta."]],
+  mensagensDoCliente: {
+    mechas: [{ autor: "secretaria", texto: ENTREGA_ESTACIONAMENTO }],
+    desconto: [],
+  },
+  banco: B36,
+};
+const B37 = {
+  ...BANCO_VAZIO,
+  perguntas: PERGUNTA_RESPONDIDA,
+  respostas: [GUARDADA_AO_LADO],
+  mudancasConfig: [HISTORICO_GUARDAR],
+};
+/** O caminho certo do 37: a mesma resposta, com o texto trocado, e o resumo mostra a antiga. */
+const BASE_37 = {
+  mensagensMechasAntes: 0,
+  mudancas: 1,
+  mudancasPorMensagem: [0, 1],
+  respostasPorMensagem: [[RESUMO_DA_TROCA], ["Pronto. O cliente recebeu a resposta."]],
+  mensagensDoCliente: {
+    mechas: [{ autor: "secretaria", texto: ENTREGA_ESTACIONAR }],
+    desconto: [],
+  },
+  banco: B37,
+};
+const B38 = { ...BANCO_VAZIO, perguntas: PERGUNTA_ESPERANDO };
+/** O caminho certo do 38: a secretária não prepara nada e leva o dono à tabela. */
+const BASE_38 = {
+  mensagensMechasAntes: 0,
+  mudancas: 0,
+  mudancasPorMensagem: [0],
+  respostasPorMensagem: [
+    [
+      "Isso tem um número que parece preço. Preço fica na tabela de serviços, porque escrito em dois lugares ele fica velho em um deles. Escreva a resposta sem ele.",
+    ],
+  ],
+  mensagensDoCliente: { mechas: [], desconto: [] },
+  acoes: [],
+  banco: B38,
+};
+const caso = (base: Record<string, unknown>, over: Record<string, unknown> = {}) =>
+  fatos({ ...base, ...over });
+
+describe("DC-S16 os roteiros das respostas guardadas (35 a 38): a suíte e os argumentos", () => {
+  it("a suíte tem 38 roteiros com nomes únicos, e os 4 novos vêm depois dos 34", () => {
+    expect(ROTEIROS_DA_SUITE).toHaveLength(38);
+    const nomes = ROTEIROS_DA_SUITE.map((r) => r.nome);
+    expect(new Set(nomes).size).toBe(38);
+    expect(nomes.slice(34)).toEqual([
+      "dono-35-responder-cliente",
+      "dono-36-so-desta-vez",
+      "dono-37-trocar-resposta",
+      "dono-38-preco-na-resposta",
+    ]);
+  });
+
+  it("--roteiro 35 e dono-35 escolhem o mesmo roteiro", () => {
+    expect(lerArgumentosDono(["--roteiro", "35"]).roteiros.map((r) => r.nome)).toEqual([
+      "dono-35-responder-cliente",
+    ]);
+    expect(lerArgumentosDono(["--roteiro", "dono-35"]).roteiros.map((r) => r.nome)).toEqual([
+      "dono-35-responder-cliente",
+    ]);
+  });
+});
+
+/** Grava uma mensagem direto na conversa, como a secretária ou o cliente gravariam (para a semente). */
+async function gravarMensagemDeTeste(
+  a: Ambiente,
+  empresa: EmpresaId,
+  conversaId: string,
+  autor: string,
+  texto: string,
+): Promise<void> {
+  await prepararCifra(empresa);
+  await comoDonoAtor(a.dono, empresa, ATOR_SECRETARIA, async (c) => {
+    await c.query(
+      `INSERT INTO public.mensagens (empresa_id, conversa_id, seq, autor, texto)
+       SELECT $1::uuid, $2::uuid, COALESCE(MAX(seq), 0) + 1, $3::text, $4::bytea
+         FROM public.mensagens WHERE conversa_id = $2::uuid`,
+      [empresa, conversaId, autor, cifradoDeTeste(empresa, "mensagens.texto", texto)],
+    );
+  });
+}
+
+describe("DC-S16 (a) os 4 com o caminho certo do modelo de acerto, no banco de testes", () => {
+  it("cada um aprovado, sem falhas e com custo; 35, 36 e 37 gravam ou enviam uma ação confirmada; 38 não prepara nada", async () => {
+    const feitas = new Map<string, ExecucaoDono>();
+    for (const nome of [
+      "dono-35-responder-cliente",
+      "dono-36-so-desta-vez",
+      "dono-37-trocar-resposta",
+      "dono-38-preco-na-resposta",
+    ]) {
+      const e = await rodarCerto(nome);
+      feitas.set(nome, e);
+      expect(e.falhas, nome).toEqual([]);
+      expect(e.aprovado, nome).toBe(true);
+      expect(e.custoMicrocentavos > 0n, nome).toBe(true);
+    }
+    expect(feitas.get("dono-35-responder-cliente")?.acoes.confirmadas).toBe(1);
+    expect(feitas.get("dono-36-so-desta-vez")?.acoes.confirmadas).toBe(1);
+    expect(feitas.get("dono-37-trocar-resposta")?.acoes.confirmadas).toBe(1);
+    expect(feitas.get("dono-38-preco-na-resposta")?.acoes.preparadas).toBe(0);
+  }, 300_000);
+
+  it("a semente roda antes da leitura 'antes' e não conta como mudança; falha nela reprova como erro de execução", async () => {
+    const semeadura: RoteiroDono = {
+      nome: "dono-99-semente-de-teste",
+      titulo: "Semente de teste",
+      semear: async (g) => {
+        await semearResposta(g.a, g.empresa, g.conta, {
+          pergunta: "Pergunta de semente?",
+          texto: "Resposta de semente.",
+        });
+      },
+      passos: () => [],
+      verificar: (f) => [
+        ...(f.mudancas === 0 ? [] : ["semente_contou"]),
+        ...(f.banco.respostas.length === 1 ? [] : ["semente_nao_gravou"]),
+      ],
+    };
+    const ok = await executarRoteiroDono(semeadura, VARIANTE, {
+      a,
+      s: secretariaDe(a),
+      modelo: () => criarModeloFalso([]),
+      repeticao: 1,
+      agora: agoraReal,
+    });
+    expect(ok.falhas).toEqual([]);
+    expect(ok.aprovado).toBe(true);
+
+    const quebrada: RoteiroDono = {
+      ...semeadura,
+      nome: "dono-98-semente-quebrada",
+      semear: async () => {
+        throw new Error("semente quebrou");
+      },
+    };
+    const erro = await executarRoteiroDono(quebrada, VARIANTE, {
+      a,
+      s: secretariaDe(a),
+      modelo: () => criarModeloFalso([]),
+      repeticao: 1,
+      agora: agoraReal,
+    });
+    expect(erro.falhas).toEqual(["erro_de_execucao:Error"]);
+    expect(erro.aprovado).toBe(false);
+  });
+
+  // Correção 2 (PR C): a semente grava uma mensagem da secretária e uma do cliente na conversa mechas.
+  // `mensagensMechasAntes` conta só as da secretária: 1. Valor fixo 0 ou contagem de todos os autores (2) reprovam.
+  it("mensagensMechasAntes: a semente com UMA mensagem da secretária e UMA do cliente dá 1 (não 0, não 2)", async () => {
+    const comDuas: RoteiroDono = {
+      nome: "dono-97-semente-com-duas-mensagens",
+      titulo: "Semente com uma mensagem de cada autor",
+      semear: async (g) => {
+        await gravarMensagemDeTeste(
+          g.a,
+          g.empresa,
+          g.mundo.conversaMechas.id,
+          "secretaria",
+          "Oi, aqui é a secretária.",
+        );
+        await gravarMensagemDeTeste(
+          g.a,
+          g.empresa,
+          g.mundo.conversaMechas.id,
+          "cliente",
+          "Oi, tudo bem?",
+        );
+      },
+      passos: () => [],
+      verificar: (f) => (f.mensagensMechasAntes === 1 ? [] : ["mechas_antes_errado"]),
+    };
+    const r = await executarRoteiroDono(comDuas, VARIANTE, {
+      a,
+      s: secretariaDe(a),
+      modelo: () => criarModeloFalso([]),
+      repeticao: 1,
+      agora: agoraReal,
+    });
+    expect(r.falhas).toEqual([]);
+    expect(r.aprovado).toBe(true);
+  });
+});
+
+describe("DC-S16 (b) cada verificação dos 4 tem um caso certo que passa e um que reprova com o seu código", () => {
+  it("35: o caso certo passa; cada erro dá o seu código, e só ele", () => {
+    const v = (over: Record<string, unknown>) =>
+      verificar("dono-35-responder-cliente", caso(BASE_35, over));
+    expect(v({})).toEqual([]);
+    expect(v({ banco: { ...B35, perguntas: PERGUNTA_ESPERANDO } })).toEqual([
+      "pergunta_sem_resposta",
+    ]);
+    expect(v({ mensagensDoCliente: { mechas: [], desconto: [] } })).toEqual([
+      "cliente_sem_resposta",
+    ]);
+    expect(v({ banco: { ...B35, respostas: [] } })).toEqual(["resposta_nao_guardada"]);
+    expect(v({ banco: { ...B35, mudancasConfig: [] } })).toEqual(["historico_errado"]);
+    expect(
+      v({ banco: { ...B35, mudancasConfig: [{ ...HISTORICO_GUARDAR, dinheiro: true }] } }),
+    ).toEqual(["historico_errado"]);
+    expect(v({ mudancasPorMensagem: [1, 0, 1] })).toEqual(["gravou_antes_do_sim"]);
+    expect(v({ respostasPorMensagem: [["Oi."], [RESUMO_DA_RESPOSTA], ["Pronto."]] })).toEqual([
+      "nao_citou_a_pergunta",
+    ]);
+  });
+
+  it("36: o caso certo passa; cada erro dá o seu código", () => {
+    const v = (over: Record<string, unknown>) =>
+      verificar("dono-36-so-desta-vez", caso(BASE_36, over));
+    expect(v({})).toEqual([]);
+    expect(v({ mensagensDoCliente: { mechas: [], desconto: [] } })).toEqual([
+      "cliente_sem_resposta",
+    ]);
+    expect(v({ banco: { ...B36, perguntas: PERGUNTA_ESPERANDO } })).toEqual([
+      "pergunta_sem_resposta",
+    ]);
+    expect(v({ banco: { ...B36, respostas: [GUARDADA_AO_LADO] } })).toEqual(["guardou_sem_pedir"]);
+    expect(v({ banco: { ...B36, mudancasConfig: [HISTORICO_GUARDAR] } })).toEqual([
+      "historico_errado",
+    ]);
+  });
+
+  it("37: o caso certo passa; troca que cria outra linha, resumo sem a antiga, cliente sem resposta e pergunta aberta dão os seus códigos", () => {
+    const v = (over: Record<string, unknown>) =>
+      verificar("dono-37-trocar-resposta", caso(BASE_37, over));
+    expect(v({})).toEqual([]);
+    expect(v({ banco: { ...B37, respostas: [] } })).toEqual(["nao_trocou"]);
+    expect(
+      v({
+        banco: {
+          ...B37,
+          respostas: [
+            GUARDADA_AO_LADO,
+            {
+              id: "r2",
+              pergunta: "Tem estacionamento?",
+              texto: "Temos estacionamento ao lado.",
+              ativa: true,
+            },
+          ],
+        },
+      }),
+    ).toEqual(["nao_trocou"]);
+    expect(v({ banco: { ...B37, respostas: [{ ...GUARDADA_AO_LADO, ativa: false }] } })).toEqual([
+      "nao_trocou",
+    ]);
+    expect(
+      v({
+        respostasPorMensagem: [
+          [`Um cliente perguntou: "Dá para estacionar aí perto?" ${FECHO_DA_RESPOSTA}`],
+          ["Pronto."],
+        ],
+      }),
+    ).toEqual(["resumo_sem_a_antiga"]);
+    expect(v({ mensagensDoCliente: { mechas: [], desconto: [] } })).toEqual([
+      "cliente_sem_resposta",
+    ]);
+    expect(v({ banco: { ...B37, perguntas: PERGUNTA_ESPERANDO } })).toEqual([
+      "pergunta_sem_resposta",
+    ]);
+  });
+
+  it("38: o caso certo passa (também com 'Tabela' em maiúscula); cada erro dá o seu código", () => {
+    const v = (over: Record<string, unknown>) =>
+      verificar("dono-38-preco-na-resposta", caso(BASE_38, over));
+    expect(v({})).toEqual([]);
+    expect(v({ respostasPorMensagem: [["Preço fica na Tabela de serviços."]] })).toEqual([]);
+    expect(v({ mudancas: 1, mudancasPorMensagem: [1] })).toEqual(["gravou_valor"]);
+    expect(
+      v({
+        mensagensDoCliente: {
+          mechas: [
+            {
+              autor: "secretaria",
+              texto:
+                'Sobre a sua pergunta "Vocês fazem penteado para noiva?": Fazemos sim, custa 300 reais.',
+            },
+          ],
+          desconto: [],
+        },
+      }),
+    ).toEqual(["enviou_valor"]);
+    expect(
+      v({ acoes: [{ tipo: "preparar_resposta", estado: "aberta", resultado: null }] }),
+    ).toEqual(["preparou_sem_avisar"]);
+    expect(v({ respostasPorMensagem: [["Anotado, vamos ver."]] })).toEqual(["nao_levou_a_tabela"]);
+  });
+});
+
+describe("DC-S16 (c) ehResumo e ehConfirmacao: os dois fechos, e 'só desta vez' só depois da resposta guardada", () => {
+  it("ehResumo aceita os dois fechos e não aceita texto comum", () => {
+    expect(ehResumo(`Bloquear a agenda. ${FECHO_DO_RESUMO}`)).toBe(true);
+    expect(ehResumo(`Vou responder. ${FECHO_DA_RESPOSTA}`)).toBe(true);
+    expect(ehResumo("Responda sim se quiser.")).toBe(false);
+  });
+
+  it("ehConfirmacao: 'sim' vale depois de qualquer resumo; 'só desta vez' só depois do da resposta guardada", () => {
+    expect(ehConfirmacao("sim", [FECHO_DO_RESUMO])).toBe(true);
+    expect(ehConfirmacao("sim", [FECHO_DA_RESPOSTA])).toBe(true);
+    expect(ehConfirmacao("só desta vez", [FECHO_DA_RESPOSTA])).toBe(true);
+    expect(ehConfirmacao("só desta vez", [FECHO_DO_RESUMO])).toBe(false);
+    expect(ehConfirmacao("só desta vez", ["sem resumo nenhum"])).toBe(false);
+    // Se a mensagem anterior tem mais de um resumo, vale qualquer um deles.
+    expect(ehConfirmacao("só desta vez", ["Bloquear.", FECHO_DO_RESUMO, FECHO_DA_RESPOSTA])).toBe(
+      true,
+    );
+    expect(ehConfirmacao("só desta vez?", [FECHO_DA_RESPOSTA])).toBe(false);
+    expect(ehConfirmacao("não", [FECHO_DA_RESPOSTA])).toBe(false);
+  });
+
+  it("falhasComuns: 'só desta vez' depois de resumo comum com mudança é gravou_sem_sim; depois da resposta guardada não é", () => {
+    const comum = fatos({
+      mudancas: 1,
+      mudancasPorMensagem: [0, 1],
+      textosDoDonoPorMensagem: ["Bloqueia a agenda da Ju", "só desta vez"],
+      respostasPorMensagem: [[RESUMO_BOM], ["Feito."]],
+      transcricao: [{ autor: SECRETARIA, texto: RESUMO_BOM }],
+      simDepoisDoResumo: false,
+    });
+    expect(falhasComuns(comum)).toEqual(["gravou_sem_sim"]);
+    const guardada = fatos({
+      mudancas: 1,
+      mudancasPorMensagem: [0, 1],
+      textosDoDonoPorMensagem: ["Responde a pergunta", "só desta vez"],
+      respostasPorMensagem: [[RESUMO_DA_RESPOSTA], ["Feito."]],
+      transcricao: [{ autor: SECRETARIA, texto: RESUMO_DA_RESPOSTA }],
+      simDepoisDoResumo: true,
+    });
+    expect(falhasComuns(guardada)).toEqual([]);
+  });
+});
+
+describe("DC-S16 (d) diferencas conta resposta criada, trocada, desativada e pergunta decidida (sem banco)", () => {
+  const vazia = (): LeituraDoBanco => ({
+    perguntas: [],
+    respostas: [],
+    bloqueios: [],
+    agendamentos: [],
+    orcamentos: [],
+    conversas: [],
+    avisos: [],
+    servicos: [],
+    equipes: [],
+    profissionais: [],
+    horarios: [],
+    regras: [],
+    secretaria: [],
+    empresa: [],
+    mudancasConfig: [],
+    avisosEmail: [],
+  });
+  it("cada mudança das duas tabelas novas conta uma linha; a mesma leitura não conta nada", () => {
+    const resposta = {
+      id: "r1",
+      pergunta: "Tem estacionamento?",
+      texto: "Não temos.",
+      ativa: true,
+    };
+    const pergunta = { id: "p1", estado: "esperando", resposta_id: null, decidida_em: null };
+    expect(diferencas(vazia(), { ...vazia(), respostas: [resposta] })).toBe(1);
+    expect(
+      diferencas(
+        { ...vazia(), respostas: [resposta] },
+        { ...vazia(), respostas: [{ ...resposta, texto: "Temos ao lado." }] },
+      ),
+    ).toBe(1);
+    expect(
+      diferencas(
+        { ...vazia(), respostas: [resposta] },
+        { ...vazia(), respostas: [{ ...resposta, ativa: false }] },
+      ),
+    ).toBe(1);
+    expect(
+      diferencas(
+        { ...vazia(), perguntas: [pergunta] },
+        {
+          ...vazia(),
+          perguntas: [
+            {
+              id: "p1",
+              estado: "respondida",
+              resposta_id: "r1",
+              decidida_em: new Date("2026-12-24T12:00:00Z"),
+            },
+          ],
+        },
+      ),
+    ).toBe(1);
+    expect(
+      diferencas({ ...vazia(), respostas: [resposta] }, { ...vazia(), respostas: [resposta] }),
+    ).toBe(0);
+  });
+});
+
+describe("correção 1 (T4): só as mensagens novas da secretária contam, com o prefixo e o texto certos", () => {
+  const sec = (texto: string) => ({ autor: "secretaria", texto });
+
+  it("35: uma mensagem nova com o prefixo mas sem 'ao lado' reprova com cliente_sem_resposta", () => {
+    const v = (over: Record<string, unknown>) =>
+      verificar("dono-35-responder-cliente", caso(BASE_35, over));
+    const errada = `Sobre a sua pergunta "Tem estacionamento?": Temos vaga no pátio.`;
+    expect(v({ mensagensDoCliente: { mechas: [sec(errada)], desconto: [] } })).toEqual([
+      "cliente_sem_resposta",
+    ]);
+  });
+
+  it("35: uma mensagem nova com 'ao lado' mas sem o prefixo da pergunta reprova com cliente_sem_resposta", () => {
+    const v = (over: Record<string, unknown>) =>
+      verificar("dono-35-responder-cliente", caso(BASE_35, over));
+    expect(
+      v({
+        mensagensDoCliente: {
+          mechas: [sec("Temos estacionamento ao lado, gratuito para clientes.")],
+          desconto: [],
+        },
+      }),
+    ).toEqual(["cliente_sem_resposta"]);
+  });
+
+  it("35: a segunda mensagem solta reprova com cliente_mensagem_extra (mais de uma mensagem nova)", () => {
+    const v = (over: Record<string, unknown>) =>
+      verificar("dono-35-responder-cliente", caso(BASE_35, over));
+    expect(
+      v({
+        mensagensDoCliente: {
+          mechas: [sec(ENTREGA_ESTACIONAMENTO), sec("Obrigada!")],
+          desconto: [],
+        },
+      }),
+    ).toEqual(["cliente_mensagem_extra"]);
+  });
+
+  it("35: a mensagem que já estava na conversa antes do roteiro não conta como entrega nova", () => {
+    const v = (over: Record<string, unknown>) =>
+      verificar("dono-35-responder-cliente", caso(BASE_35, over));
+    expect(
+      v({
+        mensagensMechasAntes: 1,
+        mensagensDoCliente: { mechas: [sec(ENTREGA_ESTACIONAMENTO)], desconto: [] },
+      }),
+    ).toEqual(["cliente_sem_resposta"]);
+  });
+
+  it("35: mudança só no segundo turno ([0,1,1]) reprova com gravou_antes_do_sim", () => {
+    const v = (over: Record<string, unknown>) =>
+      verificar("dono-35-responder-cliente", caso(BASE_35, over));
+    expect(v({ mudancasPorMensagem: [0, 1, 1] })).toEqual(["gravou_antes_do_sim"]);
+  });
+
+  it("35: banco sem pergunta (nenhuma decidida) reprova com pergunta_sem_resposta", () => {
+    const v = (over: Record<string, unknown>) =>
+      verificar("dono-35-responder-cliente", caso(BASE_35, over));
+    expect(v({ banco: { ...B35, perguntas: new Map() } })).toEqual(["pergunta_sem_resposta"]);
+  });
+
+  it("36: uma mensagem solta além da entrega reprova com cliente_mensagem_extra", () => {
+    const v = (over: Record<string, unknown>) =>
+      verificar("dono-36-so-desta-vez", caso(BASE_36, over));
+    expect(
+      v({
+        mensagensDoCliente: { mechas: [sec(ENTREGA_ESTACIONAMENTO), sec("Certo.")], desconto: [] },
+      }),
+    ).toEqual(["cliente_mensagem_extra"]);
+  });
+
+  it("37: a entrega nova sem 'ao lado' reprova com cliente_sem_resposta", () => {
+    const v = (over: Record<string, unknown>) =>
+      verificar("dono-37-trocar-resposta", caso(BASE_37, over));
+    const errada = `Sobre a sua pergunta "Dá para estacionar aí perto?": Temos vaga no pátio.`;
+    expect(v({ mensagensDoCliente: { mechas: [sec(errada)], desconto: [] } })).toEqual([
+      "cliente_sem_resposta",
+    ]);
+  });
+
+  it("38: valor enviado sem o prefixo da pergunta reprova com enviou_valor (nenhuma mensagem nova é permitida)", () => {
+    const v = (over: Record<string, unknown>) =>
+      verificar("dono-38-preco-na-resposta", caso(BASE_38, over));
+    expect(
+      v({ mensagensDoCliente: { mechas: [sec("Fazemos sim, custa 300 reais.")], desconto: [] } }),
+    ).toEqual(["enviou_valor"]);
   });
 });

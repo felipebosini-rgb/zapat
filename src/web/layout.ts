@@ -34,7 +34,7 @@ export interface OpcoesPagina {
    * Nome do negócio, no lugar do logo da Axiordos (A1 PR B). Só quando a página é de uma empresa; sem
    * empresa (entrada, admin, erros) o cabeçalho leva o logo. A Axiordos segue no rodapé.
    */
-  readonly negocio?: string | null;
+  readonly negocio: string | null;
   readonly nav?: readonly LinkNav[];
   /** Se informado, mostra o botão "Sair" (POST /sair) com este token _csrf. */
   readonly sair?: { readonly csrf: string };
@@ -104,6 +104,7 @@ ${op.conteudo}
 /** Página de erro simples (403, 404, 500...) na mesma moldura. Não recebe dado de usuário. */
 export function paginaErro(status: number, titulo: string, mensagem: string): string {
   return renderizarPagina({
+    negocio: null,
     titulo,
     sobretitulo: `Erro ${status}`,
     conteudo: html`<div class="ax-cartao"><p class="ax-intro">${mensagem}</p><p class="pn-links"><a href="/entrar">Ir para a entrada</a></p></div>`,

@@ -39,12 +39,15 @@ import { registrarLinkPainel } from "./rotas/link-painel.ts";
 import { registrarLinkPublico } from "./rotas/link-publico.ts";
 import { registrarOrcamentos } from "./rotas/orcamentos.ts";
 import { registrarPagamento } from "./rotas/pagamento.ts";
+import { registrarPagamentoPublico } from "./rotas/pagamento-publico.ts";
 import { registrarPainel } from "./rotas/painel.ts";
 import { registrarProfissionais } from "./rotas/profissionais.ts";
 import { registrarSecretaria } from "./rotas/secretaria.ts";
+import { registrarSecretariaComecar } from "./rotas/secretaria-comecar.ts";
 import { registrarSecretariaDono } from "./rotas/secretaria-dono.ts";
 import { registrarSecretariaHistorico } from "./rotas/secretaria-historico.ts";
 import { registrarSecretariaLigar } from "./rotas/secretaria-ligar.ts";
+import { registrarSecretariaRespostas } from "./rotas/secretaria-respostas.ts";
 import { registrarSecretariaSimulador } from "./rotas/secretaria-simulador.ts";
 import { registrarSecretariaSimuladorFoto } from "./rotas/secretaria-simulador-foto.ts";
 import { registrarTema } from "./rotas/tema.ts";
@@ -114,6 +117,11 @@ export interface OpcoesServidor {
    * ou um limite menor. Padrão: `criarLimiteIp({ maximo: 60, janelaMs: 60_000 })`.
    */
   readonly limiteAvisoPagamento?: LimiteIp;
+  /**
+   * Limite da página de pagamento da reserva (`/pagamento/:referencia`), por IP: 60 a cada 5 minutos.
+   * Vale também para o "Simular pagamento". Só para testes injetarem o relógio ou um limite menor.
+   */
+  readonly limitePaginaPagamento?: LimiteIp;
 }
 
 const REDACT = [
@@ -356,7 +364,9 @@ export async function criarServidor(opcoes: OpcoesServidor): Promise<FastifyInst
   registrarSecretariaSimuladorFoto(app);
   registrarSecretariaDono(app);
   registrarSecretariaHistorico(app);
+  registrarSecretariaRespostas(app);
   registrarSecretariaLigar(app);
+  registrarSecretariaComecar(app);
   // Orçamentos do painel (fatia 2.1a). O módulo nasce na primeira requisição: o cofre só existe com
   // o banco e a chave mestra, que um servidor de teste sem banco não tem.
   let orcamentosPainel: OrcamentosPainel | undefined = opcoes.orcamentosPainel;
@@ -382,6 +392,12 @@ export async function criarServidor(opcoes: OpcoesServidor): Promise<FastifyInst
     app,
     opcoes.limiteAvisoPagamento ?? criarLimiteIp({ maximo: 60, janelaMs: 60_000 }),
   );
+  // A página do cliente com a cobrança na reserva (fatia C1, etapa 3). Não depende da conta do MP
+  // ligada; só o "Simular pagamento" depende do simulador do falso.
+  registrarPagamentoPublico(app, {
+    limite: opcoes.limitePaginaPagamento ?? criarLimiteIp({ maximo: 60, janelaMs: 5 * 60 * 1000 }),
+    simularPagamento: pagamento?.simularPagamento ?? null,
+  });
   registrarPagamento(app);
   registrarAdmin(app);
   await opcoes.registrarRotas?.(app);

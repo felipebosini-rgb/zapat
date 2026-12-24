@@ -18,13 +18,13 @@ import {
   textoValorAprovado,
   VALIDADE_DIAS_PADRAO,
 } from "../dominio/orcamentos.ts";
-import { ehUmDe, type Tom } from "../dominio/secretaria.ts";
+import { ehUmDe } from "../dominio/secretaria.ts";
 import { lerUuid } from "../dominio/uuid.ts";
 import { type CampoCifrado, ErroCifra, exigirBytes } from "../seguranca/cifra.ts";
 import { type CifradorEmpresa, type Cofre, obterCofre } from "./chaves.ts";
 import { type ComEmpresa, comEmpresa as comEmpresaPadrao, type Transacao } from "./com-empresa.ts";
+import { entregarMensagem } from "./entrega-cliente.ts";
 import { ErroEmpresaInexistente } from "./erros-plataforma.ts";
-import { proximoSeqNaTransacao } from "./secretaria-conversas.ts";
 import { criarSecretariaOrcamentos } from "./secretaria-orcamentos.ts";
 
 /**
@@ -42,7 +42,7 @@ import { criarSecretariaOrcamentos } from "./secretaria-orcamentos.ts";
  * conversa, descrição, resposta nem foto, e nenhum erro do banco é lido por mensagem.
  *
  * Travas: a aprovação pega a linha do orçamento (`FOR UPDATE`) e depois a `7302` (para o `seq` da
- * mensagem). Ela não pega a linha da conversa nem a `7304`. A secretária, ao responder, pega a
+ * mensagem, dentro de `entrega-cliente.ts`). Ela não pega a linha da conversa nem a `7304`. A secretária, ao responder, pega a
  * conversa e depois o orçamento, e nunca a `7302` na mesma transação: sem ciclo de espera.
  */
 
@@ -323,48 +323,6 @@ export function criarOrcamentosPainel({
     }
   }
 
-  /**
-   * A aprovação e o "não vou orçar" falam o mesmo caminho: trava o orçamento (`FOR UPDATE`), escolhe a
-   * conversa de entrega (a do orçamento se a janela de 24 h ainda está aberta; senão, a mais recente
-   * do mesmo telefone e canal com janela aberta; senão, nenhuma) e grava a mensagem fixa com o
-   * `seq` certo. A mensagem é gravada MESMO com a conversa calada (R8): é ação do dono, e a conversa
-   * continua calada.
-   */
-  async function entregarMensagem(
-    tx: Transacao,
-    empresaId: EmpresaId,
-    o: { id: string; conversa_id: string; telefone_indice: Buffer },
-    montarTexto: (tom: Tom) => string,
-    cifrador: CifradorEmpresa,
-  ): Promise<string | null> {
-    const { rows: destinos } = await tx.query<{ id: string }>(
-      `SELECT c.id
-         FROM public.conversas c
-        WHERE c.empresa_id = $1 AND c.telefone_indice = $2
-          AND c.canal = (SELECT canal FROM public.conversas WHERE empresa_id = $1 AND id = $3)
-          AND c.janela_fim > clock_timestamp()
-        ORDER BY (c.id = $3) DESC, c.janela_fim DESC, c.id DESC
-        LIMIT 1`,
-      [empresaId, o.telefone_indice, o.conversa_id],
-    );
-    const destino = destinos[0]?.id;
-    if (destino === undefined) {
-      return null;
-    }
-    const { rows: tons } = await tx.query<{ tom: Tom }>(
-      "SELECT tom FROM public.secretaria_config WHERE empresa_id = $1",
-      [empresaId],
-    );
-    const texto = cifrar(cifrador, "mensagens.texto", montarTexto(tons[0]?.tom ?? "informal"));
-    const seq = await proximoSeqNaTransacao(tx, "mensagens", empresaId, destino);
-    await tx.query(
-      `INSERT INTO public.mensagens (empresa_id, conversa_id, seq, autor, texto)
-       VALUES ($1, $2, $3, 'secretaria', $4)`,
-      [empresaId, destino, seq, texto],
-    );
-    return destino;
-  }
-
   async function resolverAviso(
     tx: Transacao,
     empresaId: EmpresaId,
@@ -634,10 +592,10 @@ export function criarOrcamentosPainel({
             return { ok: false, motivo: "nao_encontrado" };
           }
           // 3 e 4. A conversa de entrega e a mensagem fixa, com o `seq` pela trava 7302.
-          const entregueEm = await entregarMensagem(
+          const entrega = await entregarMensagem(
             tx,
             empresaId,
-            { id: orcamentoId, conversa_id: o.conversa_id, telefone_indice: o.telefone_indice },
+            { conversa_id: o.conversa_id, telefone_indice: o.telefone_indice },
             (tom) =>
               textoValorAprovado(tom, {
                 servico: o.servico_nome,
@@ -652,10 +610,10 @@ export function criarOrcamentosPainel({
                 SET estado = 'enviado', valor_centavos = $3, valido_ate = $4, aprovado_por = $5,
                     entregue_conversa_id = $6
               WHERE empresa_id = $1 AND id = $2 AND estado = 'esperando_dono'`,
-            [empresaId, orcamentoId, valor, v.valido_ate, conta, entregueEm],
+            [empresaId, orcamentoId, valor, v.valido_ate, conta, entrega?.conversaId ?? null],
           );
           await resolverAviso(tx, empresaId, orcamentoId, conta);
-          return { ok: true, entregue: entregueEm !== null, validoAteRotulo: v.rotulo };
+          return { ok: true, entregue: entrega !== null, validoAteRotulo: v.rotulo };
         },
         conta,
       );
@@ -692,10 +650,10 @@ export function criarOrcamentosPainel({
           if (o.estado !== "esperando_dono") {
             return { ok: false, motivo: "ja_decidido" };
           }
-          const entregueEm = await entregarMensagem(
+          const entrega = await entregarMensagem(
             tx,
             empresaId,
-            { id: orcamentoId, conversa_id: o.conversa_id, telefone_indice: o.telefone_indice },
+            { conversa_id: o.conversa_id, telefone_indice: o.telefone_indice },
             (tom) => textoNaoOrcar(tom),
             cifrador,
           );
@@ -711,7 +669,7 @@ export function criarOrcamentosPainel({
             ],
           );
           await resolverAviso(tx, empresaId, orcamentoId, conta);
-          return { ok: true, entregue: entregueEm !== null };
+          return { ok: true, entregue: entrega !== null };
         },
         conta,
       );

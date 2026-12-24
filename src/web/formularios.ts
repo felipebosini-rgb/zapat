@@ -98,10 +98,19 @@ export function avisoOk(mensagem: string): HtmlSeguro {
   return html`<div class="ax-aviso ok" role="status">${mensagem}</div>`;
 }
 
-/** Botão de envio. `linha` = contorno; padrão = petróleo cheio. */
-export function botao(texto: string, variante: "principal" | "linha" = "principal"): HtmlSeguro {
+/**
+ * Botão de envio. `linha` = contorno; padrão = petróleo cheio. `nome` e `valor` (opcionais) dizem
+ * qual botão foi apertado, quando o mesmo formulário tem mais de um.
+ */
+export function botao(
+  texto: string,
+  variante: "principal" | "linha" = "principal",
+  op: { readonly nome?: string; readonly valor?: string } = {},
+): HtmlSeguro {
   const classe = variante === "linha" ? "ax-botao linha" : "ax-botao";
-  return html`<button type="submit" class="${classe}">${texto}</button>`;
+  const nome = op.nome === undefined ? html`` : html` name="${op.nome}"`;
+  const valor = op.valor === undefined ? html`` : html` value="${op.valor}"`;
+  return html`<button type="submit" class="${classe}"${nome}${valor}>${texto}</button>`;
 }
 
 export interface OpcoesFormulario {

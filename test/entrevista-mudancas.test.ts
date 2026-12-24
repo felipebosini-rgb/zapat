@@ -1017,7 +1017,8 @@ describe("EM-U leitura tolerante", () => {
         `ALTER TABLE public.mudancas_config ADD CONSTRAINT mudancas_config_tipo_valido CHECK (tipo IN (
            'mudar_preco', 'criar_servico', 'mudar_servico', 'mudar_horario',
            'mudar_desconto', 'mudar_informacao', 'mudar_atendimento',
-           'criar_servicos', 'mudar_equipe', 'mudar_perguntas', 'ligar_secretaria')) NOT VALID`,
+           'criar_servicos', 'mudar_equipe', 'mudar_perguntas', 'ligar_secretaria',
+           'guardar_resposta', 'mudar_resposta')) NOT VALID`,
       );
       await c.query("ALTER TABLE public.mudancas_config ENABLE TRIGGER mudancas_config_2_valida");
     });
@@ -1555,7 +1556,8 @@ describe("EM-C revisão 1: lacunas de cobertura da conferência e da leitura", (
         `ALTER TABLE public.mudancas_config ADD CONSTRAINT mudancas_config_tipo_valido CHECK (tipo IN (
            'mudar_preco', 'criar_servico', 'mudar_servico', 'mudar_horario',
            'mudar_desconto', 'mudar_informacao', 'mudar_atendimento',
-           'criar_servicos', 'mudar_equipe', 'mudar_perguntas', 'ligar_secretaria')) NOT VALID`,
+           'criar_servicos', 'mudar_equipe', 'mudar_perguntas', 'ligar_secretaria',
+           'guardar_resposta', 'mudar_resposta')) NOT VALID`,
       );
       await c.query("ALTER TABLE public.mudancas_config ENABLE TRIGGER mudancas_config_2_valida");
       return String(rows[0]?.id);

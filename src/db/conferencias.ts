@@ -5,6 +5,7 @@ import {
   CONFERENCIAS_MIN,
   DIAS_EM_ANALISE,
   ESPERAS_CONFERENCIA_MIN,
+  INTERVALO_ADIANTAR_S,
   RESERVA_MIN,
   RESERVA_TAREFA_S,
 } from "../dominio/pagamento.ts";
@@ -69,6 +70,12 @@ export interface Conferencias {
   fecharComSucesso(empresaId: EmpresaId, reserva: ReservaConferencia): Promise<ResultadoFechamento>;
   /** Fecha a reserva com a consulta falha (não gasta um ponto; repete em breve). */
   fecharComFalha(empresaId: EmpresaId, reserva: ReservaConferencia): Promise<ResultadoFechamento>;
+  /**
+   * O "já paguei" da pessoa: põe a cobrança `aguardando` na frente da conferência (no máximo uma vez
+   * por `INTERVALO_ADIANTAR_S`). `false` se nada foi gravado (não aguardando, ainda no intervalo,
+   * ou de outra empresa). Quem chama acorda o laço quando der `true`.
+   */
+  adiantar(empresaId: EmpresaId, cobrancaId: string): Promise<boolean>;
 }
 
 export interface OpcoesConferencias {
@@ -394,6 +401,26 @@ export function criarConferencias({ comEmpresa }: OpcoesConferencias): Conferenc
         comEmpresa(empresaId, (tx) => fechar(tx, empresaId, reserva, false), {
           atorId: ATOR_PAGAMENTO,
         }),
+      );
+    },
+
+    adiantar(empresaId, cobrancaId) {
+      return executar(() =>
+        comEmpresa(
+          empresaId,
+          async (tx): Promise<boolean> => {
+            // Só a linha que está parada há um intervalo (atualizado_em conta toda gravação, esta inclusive).
+            const { rowCount } = await tx.query(
+              `UPDATE public.cobrancas SET conferir_em = clock_timestamp()
+                WHERE empresa_id = $1 AND id = $2 AND estado = 'aguardando'
+                  AND atualizado_em <= clock_timestamp() - make_interval(secs => $3::int)
+                  AND (conferir_em IS NULL OR conferir_em > clock_timestamp())`,
+              [empresaId, cobrancaId, INTERVALO_ADIANTAR_S],
+            );
+            return (rowCount ?? 0) > 0;
+          },
+          { atorId: ATOR_PAGAMENTO },
+        ),
       );
     },
   };
