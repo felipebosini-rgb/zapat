@@ -89,6 +89,10 @@ export const TEXTO_CONFERINDO_PAGAMENTO =
 export const TEXTO_SEM_ENDERECO =
   "Não tenho esse endereço por aqui. Posso ajudar com serviços, horários e agendamentos.";
 
+/** Resposta quando a guarda barra de novo um contato (chave Pix, telefone, documento) que não é da empresa. */
+export const TEXTO_SEM_CONTATO =
+  "Não tenho esse contato por aqui. Posso ajudar com serviços, horários e agendamentos.";
+
 /** O rótulo que o histórico do modelo põe no lugar do link que o próprio cliente colou. */
 const ROTULO_DO_LINK_COLADO = "(link de pagamento)";
 
@@ -121,6 +125,7 @@ const PADROES_DO_SISTEMA: readonly RegExp[] = [
 const TEXTOS_PRONTOS_DO_SISTEMA: readonly string[] = [
   TEXTO_CONFERINDO_PAGAMENTO,
   TEXTO_SEM_ENDERECO,
+  TEXTO_SEM_CONTATO,
 ];
 
 /**

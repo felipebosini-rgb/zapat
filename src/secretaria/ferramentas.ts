@@ -48,6 +48,7 @@ import {
 } from "../dominio/secretaria.ts";
 import { lerUuid } from "../dominio/uuid.ts";
 import type { CobrancaDaConversa } from "./cobranca.ts";
+import { temContatoDePagamento } from "./contatos.ts";
 import type { DefinicaoFerramenta } from "./modelo.ts";
 
 // ---------------------------------------------------------------------------------------------
@@ -835,7 +836,9 @@ async function executar(
       }
       // Quebras de linha e espaços repetidos viram um espaço só: a pergunta é uma linha.
       const pergunta = String(e.pergunta).replace(/\s+/gu, " ").trim();
-      if (textoTemValor(pergunta) || temContato(pergunta)) {
+      // Chave Pix, documento ou telefone na pergunta do cliente voltaria num bloco do sistema (as
+      // respostas do negócio), e o bloco do sistema é permitido na guarda de contato: por isso a recusa.
+      if (textoTemValor(pergunta) || temContato(pergunta) || temContatoDePagamento(pergunta)) {
         return recusa(
           "pergunta_com_valor_ou_contato",
           "Escreva a pergunta sem valor, telefone ou e-mail. Preço, desconto e orçamento não são por aqui.",

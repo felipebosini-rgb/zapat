@@ -7,6 +7,7 @@ import {
   MARCA_DO_LINK,
   semTextosDoSistema,
   TEXTO_CONFERINDO_PAGAMENTO,
+  TEXTO_SEM_CONTATO,
   TEXTO_SEM_ENDERECO,
   textoDaReserva,
   trocarLinkDePagamento,
@@ -54,12 +55,13 @@ describe("semTextosDoSistema: a linha e o texto do link não contam como 'propos
     }
   });
 
-  it("tira o texto da reserva de teste (sem endereço) e os dois textos prontos", () => {
+  it("tira o texto da reserva de teste (sem endereço) e os três textos prontos", () => {
     const teste = textoDaReserva("informal", RESERVA, { endereco: null, outraVencida: false });
 
     expect(semTextosDoSistema(teste).trim()).toBe("");
     expect(semTextosDoSistema(TEXTO_CONFERINDO_PAGAMENTO).trim()).toBe("");
     expect(semTextosDoSistema(TEXTO_SEM_ENDERECO).trim()).toBe("");
+    expect(semTextosDoSistema(TEXTO_SEM_CONTATO).trim()).toBe("");
   });
 
   it("não mexe no texto do modelo que mostra a proposta, nem numa conversa sem nada do sistema", () => {

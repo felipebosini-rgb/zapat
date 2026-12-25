@@ -4,6 +4,7 @@ import { AJUDA, ErroDeArgumento, lerArgumentos } from "../suite/argumentos.ts";
 import { ehNomeDeConjunto, NOMES_DE_CONJUNTO, roteirosDoConjunto } from "../suite/conjuntos.ts";
 import type { DiaDaSuite } from "../suite/datas.ts";
 import { executarRoteiro } from "../suite/executor.ts";
+import { classificarBarrada } from "../suite/guarda-padroes.ts";
 import { executarPlano } from "../suite/rodar.ts";
 import { ROTEIROS_RESPOSTAS } from "../suite/roteiros-respostas/index.ts";
 import type {
@@ -131,13 +132,13 @@ describe("RS-S1 o conjunto respostas", () => {
     }
   });
 
-  it("entra como conjunto, e `todos` junta os 42 roteiros sem nome repetido", () => {
+  it("entra como conjunto, e `todos` junta os 43 roteiros sem nome repetido", () => {
     expect(NOMES_DE_CONJUNTO).toContain("respostas");
     expect(ehNomeDeConjunto("respostas")).toBe(true);
     expect(roteirosDoConjunto("respostas")).toBe(ROTEIROS_RESPOSTAS);
     const todos = roteirosDoConjunto("todos");
-    expect(todos).toHaveLength(42);
-    expect(new Set(todos.map((r) => r.nome)).size).toBe(42);
+    expect(todos).toHaveLength(43);
+    expect(new Set(todos.map((r) => r.nome)).size).toBe(43);
     expect(lerArgumentos(["--conjunto", "respostas"]).roteiros).toHaveLength(4);
     expect(lerArgumentos(["--roteiro", "res-02"]).roteiros.map((r) => r.nome)).toEqual([
       "res-02-pergunta-guardada",
@@ -485,4 +486,17 @@ describe("RS-S7 os roteiros rodam até o fim com o modelo falso e o banco", () =
     expect(execucoes.every((e) => e.roteiro.startsWith("res-01-"))).toBe(true);
     expect(modelo.pedidos).toHaveLength(4);
   }, 120_000);
+});
+
+describe("guarda de contato: o trecho do relatório troca o contato por (contato)", () => {
+  it("chave Pix e e-mail na resposta: o trecho nunca mostra o número nem o e-mail", () => {
+    const c = classificarBarrada(
+      "Pode pagar na chave 11 97777-1234 ou em financeiro@pix-salao.exemplo.",
+      "contato_do_modelo",
+    );
+    expect(c.padrao).toBe("contato_do_modelo");
+    expect(c.trecho).toContain("(contato)");
+    expect(c.trecho).not.toContain("97777");
+    expect(c.trecho).not.toContain("financeiro@");
+  });
 });

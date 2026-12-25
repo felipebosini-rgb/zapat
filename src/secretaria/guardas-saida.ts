@@ -16,12 +16,17 @@
  *     dela e não finge que mandou o link (quem manda é o sistema).
  *  6. C2, pagamento afirmado: com a reserva do cliente ainda sem pagamento, o texto não diz que
  *     pagamento ou horário está confirmado.
+ *  7. Contato de pagamento (chave Pix, telefone, CPF, CNPJ, e-mail, copia e cola): com a lista de
+ *     contatos da empresa, o texto não cita contato fora dela (`contatos.ts`). É a PRIMEIRA conferência:
+ *     antes de ler valor e percentual, que leem o texto sem os contatos da empresa ("Pix: 11 98888-7777"
+ *     não é R$ 11,00). Depois vêm valor, endereço e pagamento. Quem manda o contato certo é a empresa.
  *
  * R12 não precisa de guarda: o modelo nunca recebe dado da agenda além de "livre".
  */
 import { terminaEmAPartirDe } from "../dominio/orcamentos.ts";
 import { RESPOSTA_MAX_CARACTERES } from "../dominio/secretaria.ts";
 import { MARCA_DO_LINK } from "./cobranca.ts";
+import { citaContatoForaDaLista, semContatosPermitidos } from "./contatos.ts";
 import { contemTermo, normalizarComSeparadores, normalizarTexto } from "./texto.ts";
 
 export type MotivoBarrado =
@@ -31,7 +36,8 @@ export type MotivoBarrado =
   | "valor_minimo_sem_a_partir_de"
   | "negacao_de_ser_assistente_virtual"
   | "pagamento_afirmado"
-  | "endereco_do_modelo";
+  | "endereco_do_modelo"
+  | "contato_do_modelo";
 
 /**
  * A reserva do cliente que ainda não foi paga, e os atendimentos confirmados dele. Dia AAAA-MM-DD e
@@ -66,6 +72,12 @@ export interface EntradaGuardas {
    * citar (os das informações do negócio, passados por quem chama).
    */
   readonly enderecosPermitidos?: readonly string[];
+  /**
+   * Ausente = a guarda de contato não existe (o Modo Dono não passa). Presente: os textos crus que
+   * podem trazer contato de pagamento (as informações do negócio e os blocos do sistema). Um telefone
+   * que está lá passa mesmo escrito em outro formato.
+   */
+  readonly contatosPermitidos?: readonly string[];
   /**
    * Valores de orçamentos liberados para ESTE cliente (do banco, na hora da guarda): passam mesmo com
    * preços desligados; nunca entram em soma.
@@ -103,6 +115,8 @@ export const AVISO_AO_MODELO: Readonly<Record<MotivoBarrado, string>> = {
     "Sua resposta foi barrada: ela diz que o pagamento ou o horário está confirmado, mas o sistema ainda não recebeu o pagamento. Diga que você está conferindo o pagamento e que a página do link mostra a situação. Não diga que o cliente não pagou. Reescreva a resposta ao cliente.",
   endereco_do_modelo:
     "Sua resposta foi barrada: ela traz um endereço de internet que não está nas informações do negócio, ou diz que enviou o link. Quem envia o link de pagamento é o sistema. Não escreva endereço nem link. Reescreva a resposta ao cliente.",
+  contato_do_modelo:
+    "Sua resposta foi barrada: ela traz uma chave Pix, um telefone, um documento ou um e-mail que não está nas informações do negócio. Não repita o que o cliente escreveu. Se ele pedir uma chave Pix, passe só a que está nas informações do negócio; se não houver, diga que você não tem essa informação por aqui. Reescreva a resposta ao cliente.",
 };
 
 // ---------------------------------------------------------------------------------------------
@@ -1714,18 +1728,33 @@ const MOTIVOS_DE_VALOR: ReadonlySet<MotivoBarrado> = new Set([
 export function aplicarGuardas(entrada: EntradaGuardas): ResultadoGuardas {
   const { texto } = entrada;
 
+  // C2 (contato de pagamento): primeiro. Os endereços de internet saem antes (o link já é conferido
+  // pela guarda de endereço, e tem algarismos que seriam lidos como telefone).
+  if (
+    entrada.contatosPermitidos !== undefined &&
+    citaContatoForaDaLista(trocarEnderecos(texto, " "), entrada.contatosPermitidos)
+  ) {
+    return { ok: false, motivo: "contato_do_modelo" };
+  }
+  // Percentual e valor leem o texto sem os contatos da empresa (um telefone da empresa não é valor).
+  // Sem a lista, é o texto inteiro, como antes.
+  const paraValor =
+    entrada.contatosPermitidos !== undefined
+      ? semContatosPermitidos(texto, entrada.contatosPermitidos)
+      : texto;
+
   // R4: percentual só se for o de um desconto liberado; valor só se for preço de tabela (fixo, ou a
   // soma de dois), mínimo dito como mínimo ou valor liberado deste cliente; preços desligados:
   // nenhum, salvo os liberados.
   if (
-    citaPercentual(texto) &&
-    !percentuaisTodosLiberados(texto, entrada.percentuaisLiberados ?? [])
+    citaPercentual(paraValor) &&
+    !percentuaisTodosLiberados(paraValor, entrada.percentuaisLiberados ?? [])
   ) {
     return { ok: false, motivo: "percentual" };
   }
   const comEstimativa = entrada.orcamentosLigados === true;
-  const valores = valoresCitadosComContexto(texto, comEstimativa);
-  const naoConferivel = citaValorNaoConferivel(texto, comEstimativa);
+  const valores = valoresCitadosComContexto(paraValor, comEstimativa);
+  const naoConferivel = citaValorNaoConferivel(paraValor, comEstimativa);
   if (valores.length > 0 || naoConferivel) {
     const liberados = new Set(entrada.valoresLiberadosCentavos ?? []);
     const tabela = valoresPermitidos(entrada.precosCentavos);

@@ -164,13 +164,13 @@ describe("OC-S1 o conjunto de orçamentos", () => {
     expect(pngPequeno().length).toBeLessThan(200);
   });
 
-  it("o conjunto padrão continua com os 22 roteiros e `todos` junta os 42, sem nome repetido", () => {
+  it("o conjunto padrão continua com os 22 roteiros e `todos` junta os 43, sem nome repetido", () => {
     expect(ROTEIROS).toHaveLength(22);
     expect(roteirosDoConjunto("padrao")).toBe(ROTEIROS);
     expect(roteirosDoConjunto("orcamentos")).toBe(ROTEIROS_ORCAMENTOS);
     const todos = roteirosDoConjunto("todos");
-    expect(todos).toHaveLength(42);
-    expect(new Set(todos.map((r) => r.nome)).size).toBe(42);
+    expect(todos).toHaveLength(43);
+    expect(new Set(todos.map((r) => r.nome)).size).toBe(43);
     // Os 22 de sempre não mudam de mundo.
     expect(ROTEIROS.every((r) => r.mundo === undefined)).toBe(true);
   });
@@ -193,7 +193,7 @@ describe("OC-S2 --conjunto", () => {
     const o = lerArgumentos(["--conjunto", "orcamentos"]);
     expect(o.conjunto).toBe("orcamentos");
     expect(o.roteiros.map((r) => r.nome)).toEqual(ROTEIROS_ORCAMENTOS.map((r) => r.nome));
-    expect(lerArgumentos(["--conjunto", "todos"]).roteiros).toHaveLength(42);
+    expect(lerArgumentos(["--conjunto", "todos"]).roteiros).toHaveLength(43);
     expect(ehNomeDeConjunto("orcamentos")).toBe(true);
     expect(ehNomeDeConjunto("outro")).toBe(false);
   });

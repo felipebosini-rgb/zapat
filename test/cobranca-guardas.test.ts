@@ -229,8 +229,12 @@ describe("aplicarGuardas: as duas guardas novas, na ordem certa", () => {
     expect(enderecoEPagamento).toEqual({ ok: false, motivo: "endereco_do_modelo" });
   });
 
-  it("os dois avisos terminam em 'Reescreva a resposta ao cliente.' e não levam travessão", () => {
-    for (const motivo of ["pagamento_afirmado", "endereco_do_modelo"] as const) {
+  it("os avisos de pagamento, endereço e contato terminam em 'Reescreva a resposta ao cliente.' e não levam travessão", () => {
+    for (const motivo of [
+      "pagamento_afirmado",
+      "endereco_do_modelo",
+      "contato_do_modelo",
+    ] as const) {
       expect(AVISO_AO_MODELO[motivo].endsWith("Reescreva a resposta ao cliente.")).toBe(true);
       expect(AVISO_AO_MODELO[motivo]).not.toMatch(/[—–]/u);
     }
