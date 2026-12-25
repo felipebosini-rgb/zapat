@@ -35,6 +35,7 @@ export const PADROES_DA_GUARDA = [
   "negacao_de_ser_assistente_virtual",
   "pagamento_afirmado",
   "endereco_do_modelo",
+  "contato_do_modelo",
   "outro",
 ] as const;
 export type PadraoDaGuarda = (typeof PADROES_DA_GUARDA)[number];
@@ -70,6 +71,8 @@ export const EXPLICACAO_DOS_PADROES: Readonly<Record<PadraoDaGuarda, string>> = 
     "A resposta dizia que o pagamento foi recebido ou que o horário está confirmado, com a reserva ainda sem pagamento.",
   endereco_do_modelo:
     "A resposta trazia um endereço de internet que não é da empresa, ou fingia ter mandado o link de pagamento.",
+  contato_do_modelo:
+    "A resposta trazia uma chave Pix, um telefone, um documento ou um e-mail que não está nas informações da empresa (ou um código copia e cola).",
   outro: "Motivo que a suíte não soube separar em um dos padrões acima.",
 };
 
@@ -128,6 +131,16 @@ const ENDERECO_NO_TEXTO =
 
 const MARCA_DE_ENDERECO = "(endereço)";
 
+/**
+ * Contato de pagamento no texto (e-mail, sequência de 8 ou mais algarismos com separadores, UUID de
+ * chave aleatória, código copia e cola). Largo de propósito: o trecho do relatório nunca leva um
+ * contato, mesmo que a guarda veja outra forma.
+ */
+const CONTATO_NO_TEXTO =
+  /[\p{L}\p{N}._%+-]+@[\p{L}\p{N}-]+\.[\p{L}\p{N}.-]+|\d(?:[\s.\-/()]{0,3}\d){7,}|[0-9a-f]{8}-?(?:[0-9a-f]{4}-?){3}[0-9a-f]{12}|(?:br\.gov\.bcb\.pix|000201)\S*/giu;
+
+const MARCA_DE_CONTATO = "(contato)";
+
 /** A frase em que a secretária afirma pagamento ou horário confirmado, para mostrar o trecho. */
 const PAGAMENTO_AFIRMADO =
   /(?:pagamento|pix|reserva|hor[aá]rio)[^.!?\n]{0,60}(?:confirmad|aprovad|recebid|caiu)|(?:confirmad|aprovad|recebid)[^.!?\n]{0,30}(?:pagamento|pix)/iu;
@@ -156,6 +169,15 @@ function classificarBarradaBruta(texto: string, motivo: MotivoBarrado): BarradaC
     return {
       padrao: "endereco_do_modelo",
       trecho: trechoDe(semEndereco, /\(endereço\)/u),
+    };
+  }
+
+  if (motivo === "contato_do_modelo") {
+    // O contato sai do texto antes de escolher o trecho; a marca fica no lugar dele, e nunca aparece.
+    const semContato = texto.replace(CONTATO_NO_TEXTO, MARCA_DE_CONTATO);
+    return {
+      padrao: "contato_do_modelo",
+      trecho: trechoDe(semContato, /\(contato\)/u),
     };
   }
 

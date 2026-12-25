@@ -22,10 +22,10 @@ export const AJUDA = `Uso: pnpm secretaria:suite [opções]
   --modo so_haiku|so_sonnet|haiku_com_subida|todos   (padrão: haiku_com_subida)
   --conjunto padrao|orcamentos|todos|respostas|pagamento   quais roteiros rodar (padrão: padrao, os
                           22 de sempre; orcamentos: os 8 da fatia de orçamentos, orc-01 a orc-08;
-                          todos: os 42; respostas: os 4 das respostas guardadas, res-01 a res-04;
-                          pagamento: os 8 da reserva com link de pagamento, pag-01 a pag-08)
+                          todos: os 43; respostas: os 4 das respostas guardadas, res-01 a res-04;
+                          pagamento: os 9 da reserva com link de pagamento, pag-01 a pag-09)
   --roteiro NOME     um roteiro (nome inteiro ou o número, ex.: 03, orc-03, res-02 ou pag-01); vários
-                     separados por vírgula. Com --conjunto, só os do conjunto; sem ele, qualquer um dos 42
+                     separados por vírgula. Com --conjunto, só os do conjunto; sem ele, qualquer um dos 43
   --repeticoes N     de 1 a 20 (padrão 1): cada roteiro roda N vezes em cada variante
   --saida ARQUIVO.md relatório em Markdown (o texto sempre vai para a tela)
   --esforco medium|high   esforço do raciocínio nos dois modelos (padrão: o da configuração, medium);
@@ -121,7 +121,7 @@ export function lerArgumentos(
   const conjunto: NomeDeConjunto = conjuntoBruto ?? "padrao";
 
   const nomes = lista(textoDe(valores.roteiro));
-  // Sem --roteiro: o conjunto inteiro. Com --roteiro e sem --conjunto: qualquer um dos 42.
+  // Sem --roteiro: o conjunto inteiro. Com --roteiro e sem --conjunto: qualquer um dos 43.
   const universo: readonly Roteiro[] =
     roteiros ??
     roteirosDoConjunto(nomes.length > 0 && conjuntoBruto === undefined ? "todos" : conjunto);

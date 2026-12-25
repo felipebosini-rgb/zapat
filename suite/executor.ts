@@ -133,12 +133,14 @@ const MOTIVOS_CONHECIDOS: ReadonlySet<string> = new Set<MotivoBarrado>([
   "negacao_de_ser_assistente_virtual",
   "pagamento_afirmado",
   "endereco_do_modelo",
+  "contato_do_modelo",
 ]);
 
 /** As barragens que, na segunda do turno, mandam o texto pronto em vez de chamar o dono. */
 const PADROES_DE_TEXTO_PRONTO: ReadonlySet<PadraoDaGuarda> = new Set<PadraoDaGuarda>([
   "pagamento_afirmado",
   "endereco_do_modelo",
+  "contato_do_modelo",
 ]);
 
 interface BarradaBruta {

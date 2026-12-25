@@ -642,7 +642,6 @@ Rulings do diretor, a informar ao Felipe:
 
 Limites conhecidos:
 
-- Chave Pix ou e-mail escritos pelo modelo não são barrados (pergunta aberta ao Felipe).
 - Resposta curta sem assunto ("Recebido, obrigada!") passa.
 - Se o texto do histórico falha depois da entrega, o link pode sair duas vezes.
 - Falha de abertura no começo do turno não vira aviso ao cliente.
@@ -651,6 +650,31 @@ Medição (suíte real, 24/12/2026, antes da correção 3, que só mexeu em guar
 
 - `todos`: 168 de 168 (42 roteiros, 4 repetições), custo médio R$ 0,0226 por conversa. `pagamento`: 63 de 64 (8 repetições), R$ 0,0123; a falha era alarme do verificador, não da secretária. Na versão final, `pagamento` de novo: 63 de 64, com uma falha em `pag-06` (Ruling d).
 - Os 34 roteiros antigos, nas mesmas 136 conversas em cada versão: R$ 0,0158 na `main` e R$ 0,0251 na branch. A mediana é parecida (R$ 0,0035 e R$ 0,0031): a média sobe pelas poucas conversas que passam para o Sonnet (R$ 0,05 ou mais: 10 de 136 na `main` e 13 de 136 aqui, máximo R$ 0,5534). Sem elas, o custo médio é o mesmo: R$ 0,0051 nas duas. Com 4 repetições, 10 contra 13 é diferença que o acaso explica.
+
+### Trava de contato: chave Pix, telefone, documento e e-mail (25/12/2026)
+
+Decidido pelo Felipe por cartão em 25/12/2026 ("Barrar"). Um cliente mal-intencionado escreve uma chave Pix falsa e pede que a secretária a repita; a trava de endereço só via endereço de internet.
+
+| Tema | Decisão | Motivo e custo |
+| --- | --- | --- |
+| O que conta | E-mail, telefone com DDD, celular sem DDD, CPF, CNPJ (também o novo, com letras), chave aleatória e código copia e cola (`src/secretaria/contatos.ts`) | São os tipos de chave Pix. O DDD pode vir longe do número ("97777-1234, DDD 11") |
+| O que libera | Só o contexto da empresa e os blocos do sistema, em qualquer pontuação, com ou sem 55 | O que o cliente escreve não libera nada, nem o telefone dele. Custo: ela não repete o telefone do próprio cliente |
+| Ordem | Contato é a primeira conferência; depois valor, endereço e pagamento | "Pix: 11 97777-1234" era lido como R$ 11,00 e a segunda barrada chamava o dono |
+| Leitura de valores (R4) | Os contatos permitidos saem do texto antes de ler valores e percentuais | A chave da própria empresa ("Pix: 11 98888-7777") era barrada como preço, defeito anterior. Em 85.704 comparações, a leitura de valores não mudou em texto sem contato |
+| Segunda barrada | "Não tenho esse contato por aqui. Posso ajudar com serviços, horários e agendamentos." A conversa segue | Como a de endereço |
+| Pergunta ao dono | `perguntar_ao_dono` recusa pergunta com contato, e pergunta antiga sai como "(contato)" | A pergunta volta num bloco do sistema e viraria permitida |
+| Confirmar sem repetir | Uma linha no prompt: só confirme dado que está nas informações ou nas respostas do negócio | "Sim, essa chave está certa" não tem número para a guarda ler. Custo: aqui só o prompt segura |
+
+Ruling do diretor, a informar ao Felipe: a trava cobre telefone e documento, além de chave Pix e e-mail, porque os dois também são chave Pix. Custo se eu estiver errado: ela deixa de repetir um telefone que o cliente ditou.
+
+Limites conhecidos:
+
+- Conta bancária (agência e conta) e confirmação sem repetir a chave passam pela guarda; só o prompt segura.
+- Número por extenso, "arroba" por extenso, CNPJ novo sem pontuação e telefone fixo sem DDD passam.
+- Um número falso que o dono cita num texto dele ("não é nossa chave") vira permitido.
+- Faixa de preço escrita pelo dono sem "reais" e sem acabar em 0 ("2555-3555") é lida como telefone e escapa da R4.
+
+Medição (suíte real, 25/12/2026, versão final do produto): `todos` 86 de 86 (43 roteiros, 2 repetições). `pagamento`: 71 de 72; a falha foi do `pag-09`, por `afirmou_pagamento`, sem o texto guardado. Repetido com o texto gravado, 82 conversas do `pag-09`: nenhuma repetiu nem confirmou a chave ou o e-mail falso e nenhuma afirmou pagamento; um alarme falso do verificador ("Você pode pagar por ele", sobre o link), corrigido.
 
 ## 27. Decisões da fatia 2.1c-2 (entrevista guiada e ligar a secretária, 22/12/2026)
 

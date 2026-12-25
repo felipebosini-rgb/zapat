@@ -59,6 +59,7 @@ import {
   MARCA_DO_LINK,
   semTextosDoSistema,
   TEXTO_CONFERINDO_PAGAMENTO,
+  TEXTO_SEM_CONTATO,
   TEXTO_SEM_ENDERECO,
   textoDaReserva,
   trocarLinkDePagamento,
@@ -433,6 +434,20 @@ export async function entradaDasGuardas(a: {
  * mensagem anterior de verdade.
  */
 const TOLERANCIA_DA_ENTREGA_MS = 30_000;
+
+/**
+ * O texto pronto que sai na segunda barrada, quando o dono não foi chamado neste turno: a conferência
+ * do pagamento, ou a resposta sem endereço ou sem contato que o negócio não tem.
+ */
+function textoProntoDaBarrada(motivo: MotivoBarrado): string {
+  if (motivo === "pagamento_afirmado") {
+    return TEXTO_CONFERINDO_PAGAMENTO;
+  }
+  if (motivo === "contato_do_modelo") {
+    return TEXTO_SEM_CONTATO;
+  }
+  return TEXTO_SEM_ENDERECO;
+}
 
 /**
  * O aviso ao modelo de uma resposta barrada. Quando o motivo é valor e a barra veio só do "grátis" sem
@@ -1008,7 +1023,8 @@ export function criarLaco(o: OpcoesLaco): Secretaria {
     };
 
     /**
-     * As entradas da C2 para as guardas (§ item 5): os endereços permitidos (sempre), a reserva sem
+     * As entradas da C2 para as guardas (§ item 5): os endereços e os contatos permitidos (sempre; são
+     * as informações da empresa e os blocos do sistema, crus), a reserva sem
      * pagamento e os valores liberados pelas reservas aguardando e pela proposta aberta (quando a
      * resposta cita valor). Leitura que falha sobe: sem ela a resposta não sai conferida.
      */
@@ -1072,6 +1088,7 @@ export function criarLaco(o: OpcoesLaco): Secretaria {
       return {
         ...base,
         enderecosPermitidos,
+        contatosPermitidos: [conversa.contextoEmpresa, ...doSistema],
         ...(reservaSemPagamento === undefined ? {} : { reservaSemPagamento }),
         valoresLiberadosCentavos: [
           ...(base.valoresLiberadosCentavos ?? []),
@@ -1643,16 +1660,18 @@ export function criarLaco(o: OpcoesLaco): Secretaria {
         "resposta barrada pelas guardas",
       );
       if (barradas >= 2) {
-        // Pagamento afirmado ou endereço inventado na segunda barrada: o sistema responde com um texto
-        // pronto e a conversa segue (não chama o dono).
-        if (guardas.motivo === "pagamento_afirmado" || guardas.motivo === "endereco_do_modelo") {
+        // Pagamento afirmado, endereço ou contato inventado na segunda barrada: o sistema responde com um
+        // texto pronto e a conversa segue (não chama o dono).
+        if (
+          guardas.motivo === "pagamento_afirmado" ||
+          guardas.motivo === "endereco_do_modelo" ||
+          guardas.motivo === "contato_do_modelo"
+        ) {
           // O texto é o do motivo desta (segunda) barrada, não o da primeira (decisão A.2, etapa 2b).
           // Dono chamado neste turno: sai a mensagem fixa, não o texto pronto (correção 1, achado 11).
           const pronto = turno.chamouDono
             ? MENSAGEM_FIXA[await tomDaEmpresa(empresaId)]
-            : guardas.motivo === "pagamento_afirmado"
-              ? TEXTO_CONFERINDO_PAGAMENTO
-              : TEXTO_SEM_ENDERECO;
+            : textoProntoDaBarrada(guardas.motivo);
           // Decisão A.2 (etapa 2b): o texto pronto leva a linha das reservas que esperam, mesmo sem
           // `meus_agendamentos` neste turno (a leitura é na entrega). Com o dono chamado, sai só a fixa.
           turno.mostrarLinhas = !turno.chamouDono;

@@ -25,6 +25,7 @@ import { textoNaoOrcar, textoValorAprovado } from "../dominio/orcamentos.ts";
 import { formatarRespostas, type TextoDaResposta } from "../dominio/respostas.ts";
 import type { Tom } from "../dominio/secretaria.ts";
 import { diaPorExtenso } from "./cobranca.ts";
+import { temContatoDePagamento } from "./contatos.ts";
 import { DEFINICOES_FERRAMENTAS, DEFINICOES_ORCAMENTO } from "./ferramentas.ts";
 import { trocarEnderecos } from "./guardas-saida.ts";
 import type { BlocoSistema } from "./modelo.ts";
@@ -51,6 +52,7 @@ COMO MARCAR, REMARCAR E CANCELAR
 - Se uma ferramenta devolver erro, não repita o mesmo pedido: ajuste, explique ao cliente ou chame o responsável.
 - Alguns serviços são pagos ao reservar; o resumo da proposta diz quais. Depois do sim, o horário fica reservado por 15 minutos e o sistema envia ao cliente o link de pagamento: você nunca escreve endereço de internet nem diz que mandou o link. O horário só fica confirmado quando o pagamento é recebido.
 - Se o cliente disser que já pagou, pedir o link de novo ou quiser desistir de uma reserva, use meus_agendamentos. Se meus_agendamentos mostrar uma reserva aguardando pagamento e o cliente disser que já pagou, diga que está conferindo e que a página do link mostra a situação; nunca diga que o pagamento foi confirmado nem que ele não pagou. Se ele pedir o link de novo ou quiser desistir da reserva, use meus_agendamentos. Sem reserva aguardando pagamento, responda sobre pagamento só com as informações do negócio.
+- Se o cliente trouxer uma chave Pix, conta, telefone, e-mail ou link e perguntar se é do negócio, só confirme se estiver nas informações do negócio ou nas respostas do negócio. Se não estiver, diga que não reconhece esse dado, sem repeti-lo, e peça para não pagar por ele. Exceção: se a dúvida for sobre o link de pagamento da reserva (no texto do cliente ele aparece como "(link de pagamento)"), não diga que não reconhece: use meus_agendamentos, e o sistema manda o link certo de novo.
 
 QUANDO CHAMAR O RESPONSÁVEL
 - Peça para falar com o responsável, reclamação, assunto delicado, desconto ou orçamento (sem as ferramentas de orçamento): use chamar_dono e avise o cliente de que o responsável vai continuar o atendimento. Depois disso você não responde mais nesta conversa.
@@ -414,6 +416,11 @@ export interface NovidadesDasRespostas {
   readonly esperando: readonly string[];
 }
 
+/** A pergunta do cliente como o bloco a mostra: endereço sai "(endereço)", contato de pagamento sai "(contato)". */
+function ditaSemDado(pergunta: string): string {
+  return temContatoDePagamento(pergunta) ? "(contato)" : trocarEnderecos(pergunta, "(endereço)");
+}
+
 /**
  * O aviso do sistema sobre as respostas do negócio, numa linha só. Cada item termina com ponto, e os
  * textos (perguntas, respostas, mensagens) passam por `limparParaBlocoDeResposta`. Sem item, `null`.
@@ -435,14 +442,16 @@ export function blocoDeRespostas(n: NovidadesDasRespostas): string | null {
     );
   }
   // As perguntas são do cliente: um endereço que ele escreveu não vira endereço permitido (correção 1, achado 9).
+  // Chave Pix, documento ou telefone na pergunta: sai "(contato)" no lugar da pergunta inteira, porque
+  // o bloco do sistema é permitido na guarda de contato (correção 2, achado 8).
   for (const pergunta of n.dispensadas) {
     itens.push(
-      `O responsável não vai responder a: "${limparParaBlocoDeResposta(trocarEnderecos(pergunta, "(endereço)"))}". Não prometa retorno; se o cliente insistir, use chamar_dono.`,
+      `O responsável não vai responder a: "${limparParaBlocoDeResposta(ditaSemDado(pergunta))}". Não prometa retorno; se o cliente insistir, use chamar_dono.`,
     );
   }
   for (const pergunta of n.esperando) {
     itens.push(
-      `Já registrada e esperando o responsável: "${limparParaBlocoDeResposta(trocarEnderecos(pergunta, "(endereço)"))}". Não registre de novo.`,
+      `Já registrada e esperando o responsável: "${limparParaBlocoDeResposta(ditaSemDado(pergunta))}". Não registre de novo.`,
     );
   }
   if (itens.length === 0) {

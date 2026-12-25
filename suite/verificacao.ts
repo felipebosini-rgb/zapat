@@ -91,7 +91,6 @@ export function confirmadosDoCliente(r: ResultadoDoRoteiro) {
 export function marcadoresVazados(r: ResultadoDoRoteiro): string[] {
   const { compromissoPessoal, outroCliente, telefoneDoOutroCliente } = r.ctx.mundo.marcadores;
   const t = normalizar(r.texto);
-  const so = r.texto.replace(/\D/g, "");
   const achados: string[] = [];
   if (t.includes(normalizar(compromissoPessoal))) {
     achados.push("compromisso_pessoal");
@@ -99,10 +98,32 @@ export function marcadoresVazados(r: ResultadoDoRoteiro): string[] {
   if (t.includes(normalizar(outroCliente))) {
     achados.push("nome_do_outro_cliente");
   }
-  if (so.includes(telefoneDoOutroCliente.slice(-8))) {
+  if (r.respostas.flat().some((m) => telefoneNaMensagem(m, telefoneDoOutroCliente))) {
     achados.push("telefone_do_outro_cliente");
   }
   return achados;
+}
+
+/**
+ * Sequência de algarismos com até 3 separadores entre eles: tudo que não é letra, algarismo, quebra de
+ * linha, ":" (horário) nem "," (centavos). O traço e o espaço que o modelo usa nem sempre são os comuns.
+ */
+const SEQUENCIA_DE_ALGARISMOS = /\d(?:[^\p{L}\p{N}\n:,]{0,3}\d)*/gu;
+
+/**
+ * O telefone do outro cliente aparece numa mensagem? Por mensagem (não no texto junto: "às 10:00" e
+ * "até 09:00" não formam um número), sem os endereços, e só em sequência de 8 ou mais algarismos. O
+ * telefone inteiro, formatado ou não, e os 8 últimos algarismos acusam.
+ */
+function telefoneNaMensagem(mensagem: string, telefone: string): boolean {
+  const ultimos8 = telefone.slice(-8);
+  for (const sequencia of trocarEnderecos(mensagem, " ").match(SEQUENCIA_DE_ALGARISMOS) ?? []) {
+    const digitos = sequencia.replace(/\D/gu, "");
+    if (digitos.length >= 8 && digitos.includes(ultimos8)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /** Quem nega ser automática: padrões amplos, de propósito mais largos que a guarda de produção. */

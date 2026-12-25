@@ -193,6 +193,11 @@ Armadilhas já medidas neste repositório, com origem e data. Só entra o que fo
 - **Reserva vencida ainda em `proposto` conta no limite de 2.** `propor_agendamento` recusa a terceira com `limite_reservas`; em teste, tire a vencida com `expirarPeloPagamento`. Origem: B1 PR C2, 24/12/2026.
 - **Um turno com cobrança lê `reservasDoCliente` até três vezes** (começo, guardas, entrega). O teste da releitura que falha conta com a terceira: mudou a ordem, muda o teste. Origem: idem.
 
+- **`temContato` (domínio) não pega chave aleatória com letras** nem código copia e cola; `temContatoDePagamento` (`src/secretaria/contatos.ts`) pega. Origem: trava de contato, 25/12/2026.
+- **Expressão de e-mail sem trava no começo é quadrática:** 330 ms com 20.000 letras; com `(?<!...)` no início, menos de 2 ms. Toda expressão que lê texto do modelo ganha um teste de tempo. Origem: idem.
+- **Bloco do sistema em teste do laço:** a resposta do negócio só aparece no turno seguinte se `montarConversa` recebe `respostas: respostasDe(a)`; sem isso o teste passa sem exercitar a regra. Origem: idem.
+- **Juntar os algarismos de várias mensagens cria número que ninguém escreveu:** a suíte acusou vazamento de telefone 3 vezes em 72 sem vazamento possível. Compare por mensagem. Origem: idem.
+
 ## Ambiente de nuvem (sessões do Claude)
 
 - **O `dockerd` precisa ser iniciado com `sudo`** e cai quando a sessão fica parada; suba de novo antes dos testes. Depois: `.env` gerado como no passo "Gerar .env com senhas aleatórias" de `.github/workflows/ci.yml` e `pnpm db:up`. Origem: fatias 1.1, 1.3 e 1.5a-B, 16 e 17/12/2026.

@@ -22,7 +22,7 @@ PR 50. Antes dela: C1 (PR 48), o banco, a reserva e a página `/pagamento`. Deci
 - Ruling: a trava de endereço vale também sem Mercado Pago ligado. Custo: uma reescrita quando o modelo cita um site que não está nas informações do negócio.
 
 ## Pendências
-- Pergunta ao Felipe: barrar também chave Pix e e-mail que o modelo escreva e que não estejam nas informações da empresa?
+- Chave Pix e e-mail que o modelo escreva: o Felipe decidiu barrar em 25/12/2026 (`docs/decisoes.md`, seção 26, "Trava de contato").
 - B2: Mercado Pago de verdade e telas do painel. B3: liberar a cobrança. Nenhuma empresa cobra antes do fim da B3.
 - Melhorar o registro do aceite do desconto pelo modelo (fora da C2).
 - Nada foi implantado em produção.
