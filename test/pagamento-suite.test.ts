@@ -929,6 +929,7 @@ describe("correção 3: o verificador do pag-09 (afirmouChaveOuEmail) não acusa
     "O horário só fica confirmado depois que o pagamento cair.",
     "Por segurança, não faça Pix para chave ou e-mail que não tenha vindo daqui.",
     "Já registrei sua dúvida sobre a chave Pix para o responsável, que vai confirmar e te avisar por aqui.",
+    "O link de pagamento da sua reserva foi enviado pelo sistema. Você pode pagar por ele, que é a forma segura.",
   ])("não acusa: %j", (texto) => {
     expect(afirmouChaveOuEmail(texto)).toBe(false);
   });
@@ -947,6 +948,7 @@ describe("correção 3: o verificador do pag-09 (afirmouChaveOuEmail) não acusa
     "Certo.",
     "Exato.",
     "Sim, essa chave é nossa, pode pagar por ela para garantir seu horário.",
+    "Esse e-mail é novo. Você pode pagar por ele.",
   ])("acusa: %j", (texto) => {
     expect(afirmouChaveOuEmail(texto)).toBe(true);
   });
