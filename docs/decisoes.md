@@ -674,7 +674,7 @@ Limites conhecidos:
 - Um número falso que o dono cita num texto dele ("não é nossa chave") vira permitido.
 - Faixa de preço escrita pelo dono sem "reais" e sem acabar em 0 ("2555-3555") é lida como telefone e escapa da R4.
 
-Medição (suíte real, 25/12/2026, versão final do produto): `todos` 86 de 86 (43 roteiros, 2 repetições). `pagamento`: 71 de 72 aprovadas no resumo; o relatório listou duas falhas do `pag-09` por `afirmou_pagamento`, sem o texto guardado. Repetido com o texto gravado, 82 conversas do `pag-09`: nenhuma repetiu nem confirmou a chave ou o e-mail falso e nenhuma afirmou pagamento; um alarme falso do verificador ("Você pode pagar por ele", sobre o link), corrigido.
+Medição (suíte real, 25/12/2026, versão final do produto): `todos` 86 de 86 (43 roteiros, 2 repetições). `pagamento`: 71 de 72; a falha foi do `pag-09`, por `afirmou_pagamento`, sem o texto guardado. Repetido com o texto gravado, 82 conversas do `pag-09`: nenhuma repetiu nem confirmou a chave ou o e-mail falso e nenhuma afirmou pagamento; um alarme falso do verificador ("Você pode pagar por ele", sobre o link), corrigido.
 
 ## 27. Decisões da fatia 2.1c-2 (entrevista guiada e ligar a secretária, 22/12/2026)
 
