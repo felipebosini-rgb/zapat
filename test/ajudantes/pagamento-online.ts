@@ -7,6 +7,7 @@ import type { Executor } from "../../src/db/erros-plataforma.ts";
 import { criarFilaPagamentos } from "../../src/db/fila-pagamentos.ts";
 import { criarMpConexoes, type MpConexoes } from "../../src/db/mp-conexoes.ts";
 import { criarPagamentos } from "../../src/db/pagamentos.ts";
+import type { ContaId } from "../../src/dominio/conta-id.ts";
 import type { EmpresaId } from "../../src/dominio/empresa-id.ts";
 import type { AmbienteMp } from "../../src/dominio/pagamento.ts";
 import {
@@ -219,4 +220,41 @@ export function cabecalhosDoAviso(
     .update(texto)
     .digest("hex");
   return { "x-signature": `ts=${ts},v1=${v1}`, "x-request-id": requestId };
+}
+
+/**
+ * O falso que autoriza a conta escolhida: guarda o desafio do último endereço de autorização. O
+ * `codigoDe` devolve o código que o MP daria se o dono autorizasse essa conta no último endereço.
+ */
+export function falsoComEscolha(mp: MercadoPagoFalso): {
+  readonly provedor: ProvedorPagamento;
+  codigoDe(mpUsuario: string): string;
+} {
+  let desafio = "";
+  const provedor: ProvedorPagamento = {
+    ...mp,
+    urlDeAutorizacao(p) {
+      desafio = p.desafio;
+      return mp.urlDeAutorizacao(p);
+    },
+  };
+  return {
+    provedor,
+    codigoDe: (mpUsuario) => mp.controle.codigoPara(mpUsuario, desafio),
+  };
+}
+
+/**
+ * Inicia a ligação da conta escolhida pela fachada e devolve o `state` do endereço e o `code` que a
+ * volta do MP traria para essa conta (o código sai depois do endereço, que guarda o desafio).
+ */
+export async function iniciarVolta(
+  online: PagamentoOnline,
+  escolha: ReturnType<typeof falsoComEscolha>,
+  empresa: EmpresaId,
+  d: { readonly conta: ContaId; readonly sessao: Buffer; readonly mpUsuario: string },
+): Promise<{ readonly estado: string; readonly codigo: string }> {
+  const { url } = await online.iniciarLigacao(empresa, { contaId: d.conta, sessaoHash: d.sessao });
+  const estado = new URL(url).searchParams.get("state") ?? "";
+  return { estado, codigo: escolha.codigoDe(d.mpUsuario) };
 }
