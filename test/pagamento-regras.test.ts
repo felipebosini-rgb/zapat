@@ -284,7 +284,9 @@ describe("R-DESTINO. o COMMIT confere o agendamento do pagamento que confirma (c
       checkout: true,
     });
     const pagamentoId = await confirmarComPagamento(a, m, r);
-    expect(await ag.cancelar(m.empresa, a.ator, r.agendamentoId, null)).toBe("ok");
+    expect(await ag.cancelar(m.empresa, a.ator, r.agendamentoId, null, { visto: "pago" })).toBe(
+      "ok",
+    );
     await a.comEmpresa(
       m.empresa,
       (tx) =>
@@ -301,7 +303,11 @@ describe("R-DESTINO. o COMMIT confere o agendamento do pagamento que confirma (c
       telefone: fone(1),
       checkout: true,
     });
-    expect(await ag.cancelar(m.empresa, a.ator, r.agendamentoId, null)).toBe("ok");
+    expect(
+      await ag.cancelar(m.empresa, a.ator, r.agendamentoId, null, {
+        visto: "aguardando_pagamento",
+      }),
+    ).toBe("ok");
     const c = await abrirTransacaoApp(m.empresa, ATOR_PAGAMENTO);
     await inserirPag(c, m.empresa, r.cobrancaId, { destino: "confirmou" });
     expect(await cometer(c)).toMatchObject({ code: "23514", message: "destino_sem_efeito" });

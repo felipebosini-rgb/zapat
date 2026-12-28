@@ -19,9 +19,18 @@ import {
 } from "../dominio/agenda.ts";
 import type { ContaId } from "../dominio/conta-id.ts";
 import type { EmpresaId } from "../dominio/empresa-id.ts";
+import {
+  type FatosDoPagamento,
+  type SituacaoVista,
+  situacaoDoHorario,
+} from "../dominio/selo-pagamento.ts";
 import { lerUuid } from "../dominio/uuid.ts";
 import { ErroCifra } from "../seguranca/cifra.ts";
 import { type CampoCifrado, type CifradorEmpresa, obterCofre } from "./chaves.ts";
+import {
+  cobrancaDoAgendamentoNaTransacao,
+  pagamentosDosAgendamentosNaTransacao,
+} from "./cobrancas.ts";
 import { comEmpresa, type Transacao } from "./com-empresa.ts";
 import { ErroEmpresaInexistente } from "./plataforma.ts";
 
@@ -131,6 +140,11 @@ export interface Agendamento {
    * agendamentos sem cliente cadastrado (todos os do painel).
    */
   readonly clienteTelefone: string | null;
+  /**
+   * O que o banco sabe dos pagamentos deste atendimento (o da cadeia de remarcações). Nulo = nunca
+   * teve cobrança (serviço que não cobra online, ou de antes da fatia).
+   */
+  readonly pagamento: FatosDoPagamento | null;
 }
 
 export interface Bloqueio {
@@ -820,7 +834,11 @@ const SELECT_AGENDAMENTO = `
     LEFT JOIN public.clientes c ON c.empresa_id = a.empresa_id AND c.id = a.cliente_id`;
 
 /** Decifra os campos cifrados da linha. Falha: `ErroAgenda("dado_ilegivel")`. */
-function paraAgendamento(l: LinhaAgendamento, cifrador: CifradorEmpresa): Agendamento {
+function paraAgendamento(
+  l: LinhaAgendamento,
+  cifrador: CifradorEmpresa,
+  pagamento: FatosDoPagamento | null,
+): Agendamento {
   return {
     id: l.id,
     profissionalId: l.profissional_id,
@@ -847,6 +865,7 @@ function paraAgendamento(l: LinhaAgendamento, cifrador: CifradorEmpresa): Agenda
       l.cliente_telefone === null
         ? null
         : decifrarCampo(cifrador, "clientes.telefone", l.cliente_telefone),
+    pagamento,
   };
 }
 
@@ -1014,14 +1033,27 @@ export async function remarcar(
   }
 }
 
-/** Cancela. Só agendamento confirmado que ainda não começou. A linha fica, com motivo e ator. */
+/**
+ * Cancela. Só agendamento confirmado (ou proposto) que ainda não começou. A linha fica, com motivo e
+ * ator. `visto` é a situação que a pessoa viu ao abrir o horário (padrão: confirmado). Se a situação
+ * de agora for outra, nada é gravado: `acabou_de_pagar` quando o cliente pagou depois, senão
+ * `situacao_mudou`.
+ */
 export async function cancelar(
   empresaId: EmpresaId,
   atorId: ContaId,
   agendamentoId: string,
   motivo?: string | null,
-  opcoes: OpcoesAgenda = {},
-): Promise<"ok" | "nao_encontrado" | "ja_alterado" | "ja_comecou" | "dados_invalidos"> {
+  opcoes: OpcoesAgenda & { readonly visto?: SituacaoVista } = {},
+): Promise<
+  | "ok"
+  | "nao_encontrado"
+  | "ja_alterado"
+  | "ja_comecou"
+  | "dados_invalidos"
+  | "acabou_de_pagar"
+  | "situacao_mudou"
+> {
   const uuid = lerUuid(agendamentoId);
   const motivoTexto = lerTextoOpcional(motivo, MOTIVO_CANCELAMENTO_MAX, true);
   if (uuid === null) {
@@ -1043,8 +1075,10 @@ export async function cancelar(
     return await comEmpresa(
       empresaId,
       async (tx) => {
-        const { rows } = await tx.query<{ status: string; inicio: Date }>(
-          "SELECT status, lower(periodo) AS inicio FROM public.agendamentos WHERE id = $1",
+        // A trava da linha vem antes de tudo que se lê dela. O pagamento que confirma (`resolver`)
+        // toma esta mesma linha antes de gravar, então o que se lê depois da trava é definitivo.
+        const { rows } = await tx.query<{ status: StatusAgendamento; inicio: Date }>(
+          "SELECT status, lower(periodo) AS inicio FROM public.agendamentos WHERE id = $1 FOR UPDATE",
           [uuid],
         );
         const a = rows[0];
@@ -1060,9 +1094,18 @@ export async function cancelar(
         if (a.inicio.getTime() <= agora.getTime()) {
           return "ja_comecou" as const;
         }
-        // Se outra operação segurava a linha, o UPDATE espera e reavalia o WHERE: 0 linhas. Por isso
-        // o WHERE repete o status lido, e não a lista: um pagamento que confirmou enquanto esperava
-        // deixa o status 'confirmado', e a lista o cancelaria sem devolução.
+        // A cobrança é lida depois da trava: um pagamento que confirmou antes já aparece aqui.
+        const houvePagamento =
+          a.status === "proposto"
+            ? false
+            : (await cobrancaDoAgendamentoNaTransacao(tx, empresaId, uuid))?.paga === true;
+        const atual = situacaoDoHorario(a.status, houvePagamento);
+        const visto = opcoes.visto ?? "confirmado";
+        if (atual !== visto) {
+          return atual === "pago" ? ("acabou_de_pagar" as const) : ("situacao_mudou" as const);
+        }
+        // A trava acima segura a linha até o fim da transação. O WHERE com o status lido fica como
+        // guarda: se a linha mudasse mesmo assim, o UPDATE não casaria (0 linhas).
         const r = await tx.query(
           `UPDATE public.agendamentos SET status = 'cancelado', motivo_cancelamento = $2
             WHERE id = $1 AND status = $3`,
@@ -1092,13 +1135,21 @@ export async function lerAgendamento(
   if (cifrador === null) {
     return null;
   }
-  const linha = await comEmpresa(empresaId, async (tx) => {
+  const lido = await comEmpresa(empresaId, async (tx) => {
     const { rows } = await tx.query<LinhaAgendamento>(`${SELECT_AGENDAMENTO} WHERE a.id = $1`, [
       uuid,
     ]);
-    return rows[0] ?? null;
+    const linha = rows[0];
+    if (linha === undefined) {
+      return null;
+    }
+    // Os pagamentos são lidos DEPOIS do agendamento: cada consulta enxerga o que já estava gravado
+    // quando ela começou. Assim, um agendamento lido como `confirmado` sempre vem com o pagamento
+    // que o confirmou. Na ordem inversa, um pago poderia aparecer como não pago.
+    const pagamentos = await pagamentosDosAgendamentosNaTransacao(tx, empresaId, [linha.id]);
+    return { linha, pagamento: pagamentos.get(linha.id) ?? null };
   });
-  return linha ? paraAgendamento(linha, cifrador) : null;
+  return lido ? paraAgendamento(lido.linha, cifrador, lido.pagamento) : null;
 }
 
 /** Detalhe e histórico (da auditoria) de um agendamento. Id de outra empresa: null (RLS). */
@@ -1140,8 +1191,11 @@ export async function detalheAgendamento(
         ORDER BY id`,
       [uuid],
     );
+    // Depois de ler o agendamento e o histórico, na mesma transação (ver `lerAgendamento`).
+    const pagamentos = await pagamentosDosAgendamentosNaTransacao(tx, empresaId, [l.id]);
     return {
       linha: l,
+      pagamento: pagamentos.get(l.id) ?? null,
       remarcadoParaId: proximo.rows[0]?.id ?? null,
       historico: hist.rows.map((h) => ({
         acao: h.acao,
@@ -1156,7 +1210,7 @@ export async function detalheAgendamento(
     return null;
   }
   return {
-    agendamento: paraAgendamento(lido.linha, cifrador),
+    agendamento: paraAgendamento(lido.linha, cifrador, lido.pagamento),
     remarcadoDeId: lido.linha.remarcado_de_id,
     remarcadoParaId: lido.remarcadoParaId,
     historico: lido.historico,
@@ -1314,6 +1368,8 @@ export async function agendaDoDia(
     return { agendamentos: [], bloqueios: [] };
   }
   const lido = await comEmpresa(empresaId, async (tx) => {
+    // Agendamentos e compromissos primeiro; os pagamentos depois, na mesma transação (ver
+    // `lerAgendamento`): quem lê o pagamento enxerga o que o agendamento já mostra como confirmado.
     const ag = await tx.query<LinhaAgendamento>(
       `${SELECT_AGENDAMENTO}
         WHERE a.periodo && ${janela}
@@ -1341,8 +1397,14 @@ export async function agendaDoDia(
         ORDER BY lower(b.periodo), b.id`,
       [dia, empresaId, profissional],
     );
+    const pagamentos = await pagamentosDosAgendamentosNaTransacao(
+      tx,
+      empresaId,
+      ag.rows.map((l) => l.id),
+    );
     return {
       linhas: ag.rows,
+      pagamentos,
       bloqueios: bl.rows.map((b) => ({
         id: b.id,
         profissionalId: b.profissional_id,
@@ -1356,7 +1418,9 @@ export async function agendaDoDia(
   });
   // Decifra fora da transação: uma linha ilegível não derruba (nem destrói) a conexão.
   return {
-    agendamentos: lido.linhas.map((l) => paraAgendamento(l, cifrador)),
+    agendamentos: lido.linhas.map((l) =>
+      paraAgendamento(l, cifrador, lido.pagamentos.get(l.id) ?? null),
+    ),
     bloqueios: lido.bloqueios,
   };
 }

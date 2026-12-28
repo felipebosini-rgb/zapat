@@ -203,7 +203,7 @@ async function esperarTrava(): Promise<void> {
 }
 
 describe("PG18b. dono cancela o proposto enquanto o pagamento confirma (ordem forçada)", () => {
-  it("o cancelar leu 'proposto' e espera; o pagamento confirma; o cancelar responde ja_alterado", async () => {
+  it("o cancelar espera a trava já na leitura; o pagamento confirma; o cancelar responde acabou_de_pagar", async () => {
     const m = await mundoPagamento(a);
     const r = await semearReserva(a, m, {
       inicio: sp(DIA, "10:00"),
@@ -238,12 +238,15 @@ describe("PG18b. dono cancela o proposto enquanto o pagamento confirma (ordem fo
       { atorId: ATOR_PAGAMENTO },
     );
     await t1Segura;
-    // O cancelar lê 'proposto' (o pagamento ainda não confirmou) e o UPDATE espera a trava.
-    const cancelar = ag.cancelar(m.empresa, a.ator, r.agendamentoId, null);
+    // O cancelar espera a trava já na leitura (FOR UPDATE): quando entra, o pagamento confirmou, e a
+    // situação vista ("aguardando_pagamento") não bate com a de agora ("pago").
+    const cancelar = ag.cancelar(m.empresa, a.ator, r.agendamentoId, null, {
+      visto: "aguardando_pagamento",
+    });
     await esperarTrava();
     soltar();
     await pagamento;
-    expect(await cancelar).toBe("ja_alterado");
+    expect(await cancelar).toBe("acabou_de_pagar");
     expect(await statusDoAgendamento(a, m.empresa, r.agendamentoId)).toBe("confirmado");
     const pagos = await pagamentosDaCobranca(a, m.empresa, r.cobrancaId);
     expect(pagos.map((p) => p.destino)).toEqual(["confirmou"]);
@@ -368,6 +371,7 @@ describe("PG35. carga misturada: marcar, cancelar, resolver, liberar, compromiss
     };
     let contaAtual = RECEBEDOR_TESTE;
     let usadas = 0;
+    let cancelamentosNoPainel = 0;
 
     // Mudança de preço por mensagem (criarMudancasConfig): precisa de uma ação do Modo Dono em
     // `executando`, numa conversa da empresa. Tudo isto pelo cliente do dono, antes das rodadas.
@@ -618,7 +622,15 @@ describe("PG35. carga misturada: marcar, cancelar, resolver, liberar, compromiss
             .then((r) => contar(r.ok ? "remarcou_painel_ok" : `remarcou_painel_${r.motivo}`)),
         );
         if (cancelaNoPainel) {
-          operacoes.push(ag.cancelar(m.empresa, a.ator, aleatorio.agendamentoId, null));
+          // A situação vista alterna a cada cancelamento: "aguardando_pagamento" (passa se ainda não
+          // pagou) e "pago" (só passa se o pagamento já chegou). O resultado vai para a contagem.
+          const visto = cancelamentosNoPainel % 2 === 0 ? "aguardando_pagamento" : "pago";
+          cancelamentosNoPainel += 1;
+          operacoes.push(
+            ag
+              .cancelar(m.empresa, a.ator, aleatorio.agendamentoId, null, { visto })
+              .then((r) => contar(`cancelou_painel_${r}`)),
+          );
         }
       }
       if (aleatorio !== undefined) {
@@ -671,6 +683,7 @@ describe("PG35. carga misturada: marcar, cancelar, resolver, liberar, compromiss
     expect(contagem.mudanca_dado_invalido ?? 0, JSON.stringify(contagem)).toBe(0);
     expect(contagem.remarcou_link_ok ?? 0, JSON.stringify(contagem)).toBeGreaterThanOrEqual(2);
     expect(contagem.remarcou_painel_ok ?? 0, JSON.stringify(contagem)).toBeGreaterThanOrEqual(2);
+    expect(contagem.cancelou_painel_ok ?? 0, JSON.stringify(contagem)).toBeGreaterThanOrEqual(1);
     expect(await paresSobrepostos(a, m.empresa)).toBe(0);
     const pendentes = await donoQuery<{ n: number }>(
       a,

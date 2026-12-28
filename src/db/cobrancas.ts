@@ -6,7 +6,9 @@ import {
   type MotivoDevolucao,
   RESERVA_MIN,
   resumirDevolucao,
+  type SituacaoMp,
 } from "../dominio/pagamento.ts";
+import type { FatosDoPagamento, PagamentoLido } from "../dominio/selo-pagamento.ts";
 import { gerarCodigoLink } from "../seguranca/token.ts";
 import type { Transacao } from "./com-empresa.ts";
 
@@ -69,6 +71,85 @@ export async function cobrancaDoAgendamentoNaTransacao(
         agendamentoOriginalId: linha.agendamento_original_id,
         paga: linha.paga === true,
       };
+}
+
+interface LinhaPagamentoDoAgendamento {
+  pedido_id: string;
+  reserva_ate: Date;
+  pagamento_id: string | null;
+  mp_pagamento: string | null;
+  situacao: SituacaoMp | null;
+  destino: PagamentoLido["destino"] | null;
+  valor_centavos: number | null;
+  devolvido_centavos: number | null;
+  aprovado_em: Date | null;
+  devolucao_estado: EstadoDevolucao | null;
+  devolucao_motivo: MotivoDevolucao | null;
+  devolucao_valor_centavos: number | null;
+}
+
+/**
+ * Os pagamentos de cada atendimento pedido, pela cadeia de remarcações (a cobrança é do original, e
+ * a remarcação herda o que ele pagou). Chave = id pedido; id sem cobrança (ou de outra empresa) não
+ * entra. Uma consulta só, sem trava. `ids` vazio não consulta.
+ */
+export async function pagamentosDosAgendamentosNaTransacao(
+  tx: Transacao,
+  empresaId: EmpresaId,
+  ids: readonly string[],
+): Promise<ReadonlyMap<string, FatosDoPagamento>> {
+  if (ids.length === 0) {
+    return new Map();
+  }
+  const { rows } = await tx.query<LinhaPagamentoDoAgendamento>(
+    `WITH RECURSIVE cadeia AS (
+       SELECT a.id AS pedido_id, a.id, a.remarcado_de_id
+         FROM public.agendamentos a
+        WHERE a.empresa_id = $1 AND a.id = ANY($2::uuid[])
+       UNION ALL
+       SELECT c.pedido_id, o.id, o.remarcado_de_id
+         FROM cadeia c
+         JOIN public.agendamentos o ON o.empresa_id = $1 AND o.id = c.remarcado_de_id
+     )
+     SELECT c.pedido_id, co.reserva_ate,
+            p.id AS pagamento_id, p.mp_pagamento, p.situacao, p.destino,
+            p.valor_centavos, p.devolvido_centavos, p.aprovado_em,
+            d.estado AS devolucao_estado, d.motivo AS devolucao_motivo,
+            d.valor_centavos AS devolucao_valor_centavos
+       FROM cadeia c
+       JOIN public.cobrancas co ON co.empresa_id = $1 AND co.agendamento_id = c.id
+       LEFT JOIN public.pagamentos p ON p.empresa_id = co.empresa_id AND p.cobranca_id = co.id
+       LEFT JOIN public.devolucoes d ON d.empresa_id = p.empresa_id AND d.pagamento_id = p.id
+      ORDER BY c.pedido_id, p.criado_em, p.id`,
+    [empresaId, ids],
+  );
+  const porPedido = new Map<string, { reservaAte: Date; pagamentos: PagamentoLido[] }>();
+  for (const l of rows) {
+    let fatos = porPedido.get(l.pedido_id);
+    if (fatos === undefined) {
+      fatos = { reservaAte: l.reserva_ate, pagamentos: [] };
+      porPedido.set(l.pedido_id, fatos);
+    }
+    if (l.pagamento_id !== null && l.mp_pagamento !== null && l.situacao !== null) {
+      fatos.pagamentos.push({
+        mpPagamento: l.mp_pagamento,
+        situacao: l.situacao,
+        destino: l.destino ?? "nenhum",
+        valorCentavos: l.valor_centavos ?? 0,
+        devolvidoCentavos: l.devolvido_centavos ?? 0,
+        aprovadoEm: l.aprovado_em,
+        devolucao:
+          l.devolucao_estado === null || l.devolucao_motivo === null
+            ? null
+            : {
+                estado: l.devolucao_estado,
+                motivo: l.devolucao_motivo,
+                valorCentavos: l.devolucao_valor_centavos ?? 0,
+              },
+      });
+    }
+  }
+  return porPedido;
 }
 
 /**

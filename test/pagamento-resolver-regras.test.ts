@@ -171,7 +171,9 @@ describe("L5. 'pago' na gestão só com o atendimento confirmado", () => {
       estado: "ativo",
       pago: true,
     });
-    expect(await ag.cancelar(m.empresa, a.ator, r.agendamentoId, null)).toBe("ok");
+    expect(await ag.cancelar(m.empresa, a.ator, r.agendamentoId, null, { visto: "pago" })).toBe(
+      "ok",
+    );
     expect(await link.gestaoPorToken(m.empresa, r.token, true)).toMatchObject({
       estado: "cancelado",
       pago: false,

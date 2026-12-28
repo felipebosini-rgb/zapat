@@ -392,7 +392,10 @@ describe("MP4. o painel cancela e remarca um agendamento do link; a gestão refl
   it("cancelar no painel: o link do cliente mostra 'cancelado'", async () => {
     const { token, id } = await marcarPeloLinkDoCliente();
     const s = await entrarComo("dono@a.test");
-    const r = await postarLogado(s, `/painel/agenda/${id}/cancelar`, { motivo: "Cliente pediu" });
+    const r = await postarLogado(s, `/painel/agenda/${id}/cancelar`, {
+      motivo: "Cliente pediu",
+      visto: "confirmado",
+    });
     expect(r.statusCode).toBe(303);
     const pag = await obter(novoNavegador(a.s), urlGestao(codigoA, token));
     expect(pag.statusCode).toBe(200);

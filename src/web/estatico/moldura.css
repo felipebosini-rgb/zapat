@@ -212,6 +212,7 @@ details.ax-bloco>.ax-bloco-corpo{padding:14px 0 0 52px}
 .ax-selo.erro{background:var(--ax-erro-fundo);color:var(--ax-erro)}
 .ax-selo.mono{font:500 13px/1.3 var(--ax-f-mono)}
 .ax-selo.vazado{background:transparent;color:var(--ax-mut);border:1px solid var(--ax-linha);padding:3px 12px}
+.ax-tabela .ax-selo{white-space:normal}
 
 /* ---------- avisos ---------- */
 .ax-aviso{margin-top:14px;padding:10px 14px;border-left:3px solid var(--ax-ambar);border-radius:0 6px 6px 0;background:var(--ax-ambar-fundo);color:var(--ax-ambar);font-size:14px;line-height:1.5}
