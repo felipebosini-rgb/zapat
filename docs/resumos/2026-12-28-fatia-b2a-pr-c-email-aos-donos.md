@@ -6,11 +6,12 @@ Abre a thread da **PR D (Serviços e Início)**. Nada foi instalado em produçã
 - Todo dono ativo recebe um e-mail quando a conta do Mercado Pago é ligada, trocada ou desligada, e quando o Mercado Pago não renova a ligação ou tira o acesso. É a proteção contra alguém trocar a conta sem os outros donos saberem.
 - O aviso entra na fila na mesma transação da mudança (migração `20270116000001`). Servidor de e-mail fora do ar não impede nem desfaz a mudança; o envio tenta de novo sozinho.
 - O nome da conta só aparece no corpo do e-mail, nunca na fila nem em log.
-- Se o e-mail atrasa e a conta já mudou, ele não diz mais que o dinheiro vai para ela. Problema que o dono já resolveu não gera e-mail.
+- Se o e-mail atrasa e a conta já mudou, ele não diz mais que o dinheiro vai para ela. Problema que o dono já resolveu não gera e-mail (se a leitura da conta falhar, sai um texto geral).
 
 ## Provas
-- Revisão 1 (Opus): aprovada com correções. Carga de 180 rodadas simultâneas sem impasse e sem aviso duplicado ou perdido. Achou duas frases falsas no e-mail e testes que faltavam.
-- Revisão 2 (Opus): aprovada com correções, nenhuma na lógica; 356 testes, 42 mutantes. 2 rodadas de correção, ambas por texto do briefing ou teste, nenhuma por erro de lógica.
+- Revisão 1 (Opus): aprovada com correções. 180 rodadas de operações simultâneas sem impasse; 4 envios ao mesmo tempo sem repetir e-mail; a corrida entre a perda de acesso e o envio não perde o aviso. Achou duas frases falsas no e-mail e testes que faltavam.
+- Revisão 2 (Opus): aprovada com correções, nenhuma na lógica; 356 testes, 42 mutantes. 2 rodadas de correção, por texto do briefing, teste ou documentação, nenhuma por erro de lógica.
+- Revisão 3 (Opus), só do que mudou: aprovada; 130 testes e 6 mutantes, todos mortos.
 - Versão final: 118 testes dos avisos da conta passaram, com typecheck e lint limpos. A suíte completa é a da CI da PR.
 - Não verificado: e-mail por SMTP real, aparência num leitor de e-mail e Mercado Pago real (B2b).
 
@@ -21,11 +22,11 @@ Abre a thread da **PR D (Serviços e Início)**. Nada foi instalado em produçã
 - Ruling: o aviso de recusa espera o laço, de até 5 minutos. Motivo: não há ninguém na tela. Custo: esse atraso.
 
 ## Pendências
-- A tela Pagamento ainda diz "até" a data em que a conta para; o e-mail diz "antes de", que é o certo se o prazo vence de madrugada. Trocar na PR D.
+- A tela Pagamento ainda diz "até" a data em que a conta para; o e-mail diz "antes de", que é o certo se o prazo vence de madrugada. Trocar na PR D, e usar "antes de" também no aviso do Início (plano, §9).
 - "Parou de cobrar" pode chegar duas vezes ao mesmo dono, se o primeiro envio falhou. Preferimos repetir a perder.
 - Não reverter o programa com aviso de pagamento na fila: a versão antiga o descarta.
 - Seguem as pendências da PR B (desligar com a página velha; pedido já confirmado com senha errada; ajustes visuais).
 
 ## Próximo: PR D (Serviços e Início)
 - Plano técnico em `planos/mercado-pago-telas-plano-tecnico.md`, §9 e "PR D" do §13. Sem migração.
-- Decisões do Felipe que ela usa: o administrador atuando na empresa pode marcar "Paga ao reservar"; "indisponível" com a conta parada.
+- Decisão do Felipe que ela usa: o administrador atuando na empresa pode marcar "Paga ao reservar". A do "indisponível" com a conta parada é da PR F.
