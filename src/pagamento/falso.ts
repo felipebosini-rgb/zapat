@@ -1,6 +1,8 @@
 import { createHash } from "node:crypto";
 import type { AmbienteMp, PagamentoRecebido } from "../dominio/pagamento.ts";
 import {
+  type CodigoErroMp,
+  type ContaMp,
   type CredencialMp,
   ErroMercadoPago,
   type PedidoDeCheckout,
@@ -53,6 +55,19 @@ export interface ControleMpFalso {
   mudar(mpPagamento: string, mudanca: Partial<PagamentoRecebido>): void;
   /** Some da busca por referência; a consulta pelo id continua achando. */
   esconderDaBusca(mpPagamento: string): void;
+  /** O que `consultarConta` diz desta conta. Sem configurar: nome, apelido e e-mail nulos. */
+  definirConta(
+    mpUsuario: string,
+    dados: {
+      readonly nome?: string | null;
+      readonly apelido?: string | null;
+      readonly email?: string | null;
+    },
+  ): void;
+  /** `consultarConta` falha com este código (as outras chamadas seguem). `null` = não falha. */
+  falhaDaConta: CodigoErroMp | null;
+  /** `consultarConta` devolve este número no lugar do verdadeiro. `null` = o verdadeiro. */
+  outroIdDaConta: string | null;
   readonly checkouts: RegistroCheckoutFalso[];
   readonly devolucoes: RegistroDevolucaoFalsa[];
   /** Devolução recusada por falta de saldo; nada fica registrado. */
@@ -77,6 +92,14 @@ interface AcessoFalso {
   readonly conta: string;
   revogado: boolean;
 }
+
+interface DadosDaContaFalsa {
+  readonly nome: string | null;
+  readonly apelido: string | null;
+  readonly email: string | null;
+}
+
+const SEM_DADOS_DA_CONTA: DadosDaContaFalsa = { nome: null, apelido: null, email: null };
 
 interface RenovacaoFalsa {
   readonly conta: string;
@@ -118,6 +141,7 @@ export function criarMercadoPagoFalso({
   ambiente?: AmbienteMp;
 } = {}): MercadoPagoFalso {
   const contas = new Map<string, ContaFalsa>();
+  const dadosDasContas = new Map<string, DadosDaContaFalsa>();
   const acessos = new Map<string, AcessoFalso>();
   const renovacoes = new Map<string, RenovacaoFalsa>();
   const codigos = new Map<string, CodigoFalso>();
@@ -184,6 +208,16 @@ export function criarMercadoPagoFalso({
     esconderDaBusca(mpPagamento) {
       escondidos.add(mpPagamento);
     },
+    definirConta(mpUsuario, dados) {
+      garantirConta(mpUsuario);
+      dadosDasContas.set(mpUsuario, {
+        nome: dados.nome ?? null,
+        apelido: dados.apelido ?? null,
+        email: dados.email ?? null,
+      });
+    },
+    falhaDaConta: null,
+    outroIdDaConta: null,
     checkouts,
     devolucoes,
     semSaldo: false,
@@ -194,6 +228,7 @@ export function criarMercadoPagoFalso({
       urlDeAutorizacao: 0,
       trocarCodigo: 0,
       renovar: 0,
+      consultarConta: 0,
       criarCheckout: 0,
       consultarPagamento: 0,
       buscarPorReferencia: 0,
@@ -291,6 +326,21 @@ export function criarMercadoPagoFalso({
       const nova = novaCredencial(registro.conta);
       perderSeMandado("renovar");
       return nova;
+    },
+
+    async consultarConta(acesso, sinal) {
+      await entrar("consultarConta", sinal);
+      const conta = contaDoAcesso(acesso);
+      if (controle.falhaDaConta !== null) {
+        throw new ErroMercadoPago(controle.falhaDaConta);
+      }
+      const dados = dadosDasContas.get(conta) ?? SEM_DADOS_DA_CONTA;
+      return {
+        mpUsuario: controle.outroIdDaConta ?? conta,
+        nome: dados.nome,
+        apelido: dados.apelido,
+        email: dados.email,
+      } satisfies ContaMp;
     },
 
     async criarCheckout(acesso, p, sinal) {
