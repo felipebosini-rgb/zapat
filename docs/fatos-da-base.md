@@ -29,6 +29,15 @@ Armadilhas já medidas neste repositório, com origem e data. Só entra o que fo
 - **Pix antigo e "sim" novo pelo mesmo orçamento: um só ganha, e o perdedor sai com `orcamento_usado`.** Nos dois desfechos, ao fim de cada rodada há exatamente uma proposta `confirmada` com `orcamento_liberado_em` nulo. Medido em C1-6 e C1-6b, 20 rodadas cada. Origem: B1 PR C1, etapa 2b, 24/12/2026.
 - **`UPDATE` do dono em `cobrancas` não acha linha e não dá erro.** Com FORCE RLS, o dono não enxerga a linha (ver a linha acima), e o `UPDATE` termina com zero linhas alteradas. Para mudar `cobrancas` num teste, grave pelo `comEmpresa` do app. Origem: B1 PR C2, correção 1, 24/12/2026.
 - **Reserva vencida não se cria mudando o prazo depois.** O ator de pagamento não tem `UPDATE` em `cobrancas.reserva_ate`, e o CHECK `cobrancas_reserva_depois_de_criar` exige `reserva_ate > criado_em`. Para testar reserva vencida, semeie a cobrança já com as datas no passado. Origem: B1 PR C2, correção 2, 24/12/2026.
+- **Num `INSERT` em `mp_autorizacoes`, só `usada_em` passa sozinha pelos CHECKs.** Nenhum CHECK cobre essa coluna, então só o gatilho `app.mp_autorizacao_transicao` a recusa. Origem: B2a PR A, etapa 1, 28/12/2026.
+- **Vencer, como dono e com o gatilho desligado, uma tentativa criada exige mexer em `criado_em` e `expira_em` juntos.** O CHECK `mp_autorizacoes_prazo` pede `expira_em <= criado_em + 10 min`. Origem: B2a PR A, etapa 1, 28/12/2026.
+- **`EXTRACT(EPOCH FROM ...)` devolve `numeric`, e o driver entrega texto.** Com `expect(...).toBeGreaterThanOrEqual`, o teste falha com "actual value must be number or bigint". No SQL, use `::double precision`. Origem: B2a PR A, etapa 3, 28/12/2026.
+- **Segunda operação numa fila de trava: `pg_blocking_pids` aponta para a primeira da fila, não para a porta.** Por isso a ordem forçada espera o pid da primeira. Origem: B2a PR A, etapa 5, 28/12/2026.
+- **Confirmar sem `FOR UPDATE` na autorização lê a linha antes da porta e falha como erro interno.** O gatilho recusa a linha já resolvida com 23514, sem o nome do prazo, em vez de a função responder `expirada`. Origem: B2a PR A, etapa 5, 28/12/2026.
+- **Confirmação presa na trava, com o prazo acabando, responde `expirada` e deixa a espera com chaves e sem desfecho.** Só `vencerAutorizada` a resolve depois. Origem: B2a PR A, etapa 5, 28/12/2026.
+- **`vencerAutorizada` não espera trava de linha que o `WHERE` do prazo não casa.** Responde `false` na hora. Origem: B2a PR A, etapa 5, 28/12/2026.
+- **Duas guardas em `SHARE` passam juntas, e o `23505` do índice `mp_autorizacoes_uma_pendente` aparece como `erro_interno` numa execução e não em outra.** Só uma porta `SHARE` na empresa prova a trava de forma determinística. Origem: B2a PR A, etapa 5, 28/12/2026.
+- **O CHECK de `mp_conexoes.rotulo` pede de 34 a 4.096 bytes.** Um rótulo em claro curto (14 bytes) é recusado com 23514 antes de chegar à varredura de segredos. Origem: B2a PR A, etapa 5, 28/12/2026.
 
 ## Testes
 
@@ -108,6 +117,19 @@ Armadilhas já medidas neste repositório, com origem e data. Só entra o que fo
 - **Mês trocado em `Date.UTC` passa sem erro em fevereiro.** Se o mês entra de 1 a 12 em vez de 0 a 11, a data cai no mês seguinte. Fevereiro de 2027 tem 28 dias, múltiplo de 7, então o dia da semana não muda e o teste não vê. Teste de dia da semana precisa de data de mês com 30 ou 31 dias. Origem: B1 PR C2, etapa 1 (mutante G19), 24/12/2026.
 - **Reserva semeada sem `checkout: true` fica com a cobrança em `criando`.** Nesse estado a reserva não conta como aguardando para a guarda, e o teste pode passar sem exercitar nada. Semeie com `checkout: true` quando o teste depende de pagamento aguardando. Origem: B1 PR C2, correção 1, 24/12/2026.
 - **`custoMicrocentavos` é `bigint`, e `JSON.stringify` da execução falha.** Quem serializa a execução da suíte precisa de um substituto para `bigint`. Origem: B1 PR C2, etapa 3, 24/12/2026.
+- **Num `UPDATE` de teste, `usada_em` nulo numa linha criada só é pego por um caso com `usada_em` nulo.** Sem ele, trocar `NEW.usada_em IS NULL` no gatilho passa sem que a suíte perceba. Origem: B2a PR A, etapa 1, mutante m08, 28/12/2026.
+- **`pnpm lint` sai com 1 quando há erro de formatação ou de ordem de import.** Complementa a regra acima: só com aviso, sai com 0. Origem: B2a PR A, etapa 1, 28/12/2026.
+- **`ProvedorPagamento` é tipo estrutural: um objeto escrito à mão com essa porta quebra o `pnpm typecheck` quando ganha método novo.** Em `test/pagamento-conferir.test.ts` (função `comGanchoNaBusca`), a busca por nome do tipo não acha o objeto; só o typecheck. Origem: B2a PR A, etapa 2, 28/12/2026.
+- **`\s` casa com tab e quebra de linha, que também são `\p{Cc}`.** Um `replace` de `\p{Cc}` só faz diferença com controle que não é espaço (BEL, U+0007); um teste só com tab e quebra de linha não o mata. Origem: B2a PR A, etapa 2, mutante M10, 28/12/2026.
+- **`replace(/\p{Cc}/)` troca o controle por espaço, não o apaga.** "Ma\u0007ria" vira "Ma ria", e o teste de controle tem de esperar o espaço. Origem: B2a PR A, etapa 2, 28/12/2026.
+- **Com `noUncheckedIndexedAccess` e `exactOptionalPropertyTypes`, `.filter((p) => p !== null)` não estreita o tipo.** Um predicado de tipo, `(p): p is string => p !== null`, resolve. Origem: B2a PR A, etapa 2, typecheck, 28/12/2026.
+- **Mutante no `WHERE empresa_id = $1` de tabela com RLS forçada é equivalente.** A política já limita a linha à empresa da sessão, e o teste "outra empresa" passa com a troca. Medido em sete trocas da etapa 3 (G1, S1, T1, P1, C1, D1, V1): não é lacuna de teste. Origem: B2a PR A, etapa 3, mutantes, 28/12/2026.
+- **Mutante que tira `usada_em IS NOT NULL` ou `autorizada_em IS NULL` do `SELECT` da guarda só morre com uma tentativa "gêmea".** Uma já usada, ou já autorizada, na mesma conta e sessão; sem ela, a recusa vira aceite e o teste não vê. Origem: B2a PR A, etapa 3, mutantes G5 e G6, 28/12/2026.
+- **Tarefa `descartar_autorizacao` que chega à chamada de `liberar` sem o `continue` não dá erro nem efeito visível.** `liberar` devolve sem contar, e só um espião em `liberar` mostra. Origem: B2a PR A, etapa 4, mutante M10, 28/12/2026.
+- **`mp.controle.checkouts` só ganha registro quando `abrirPagamento` roda.** Uma reserva não aberta fica fora da lista, e o índice do checkout da segunda reserva passa a ser 0. Origem: B2a PR A, etapa 4, 28/12/2026.
+- **`vi.spyOn(online.laco, "acordar")` observa as chamadas da fachada**, porque ela chama `laco.acordar()` pelo objeto, não por cópia. Origem: B2a PR A, etapa 4, 28/12/2026.
+- **`recuarEspera` mede o prazo a partir de `autorizada_em`, o instante da guarda, não de agora.** Com resto de 0,002 a cerca de 0,02 s, a rodada nasce vencida, porque o tempo já gasto no teste conta. Origem: B2a PR A, etapa 5, 28/12/2026.
+- **O log da fachada leva só `empresaId` e `codigo`; o do laço acrescenta `tarefa` e `id`.** A varredura de segredos confere a lista de campos antes do texto, e um campo a mais reprova o cenário. Origem: B2a PR A, etapa 5, 28/12/2026.
 
 ## Código do Modo Dono e das respostas
 
