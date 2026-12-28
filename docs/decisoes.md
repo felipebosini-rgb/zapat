@@ -806,7 +806,8 @@ A PR E mostra na agenda se o atendimento foi pago pelo Mercado Pago, devolvido o
 - Se a devolução feita à mão no site do Mercado Pago gera aviso: medir na B2b.
 - "Não pago" aparece ao lado de "Devolução em andamento" ou "Valor devolvido" na reserva que venceu e foi paga tarde (o texto de `expirado` é antigo). Opção: "Não pago a tempo". Decidir com o Felipe, ou deixar.
 - O laço de devolução só trata como contestado o `charged_back`, não o `in_mediation`.
-- A página de pagamento e a do horário, que o cliente vê, ainda leem só o estado gravado da devolução (`src/db/cobrancas.ts` e `src/db/link-marcacao.ts`): com a devolução já feita no MP, dizem "Não conseguimos devolver o valor ainda". Usar `situacaoDaDevolucao` ali na PR F; o texto ao cliente no caso contestado é novo e vai ao Felipe.
+- A página de pagamento e a do horário, que o cliente vê, ainda leem só o estado gravado da devolução (`src/db/cobrancas.ts` e `src/db/link-marcacao.ts`): com a devolução já feita no MP e o estado gravado `falhou`, dizem "Não conseguimos devolver o valor ainda"; com `pendente`, dizem que o valor será devolvido. Usar `situacaoDaDevolucao` ali na PR F; o texto ao cliente no caso contestado é novo e vai ao Felipe.
+- No celular (360 px), o detalhe de um atendimento cancelado passa 7 px da largura: a coluna do rótulo "Motivo do cancelamento" não quebra (`.pn-dados`, em `src/web/estatico/painel.css`). Já era assim antes da PR E (medido sem a linha Pagamento: os mesmos 367 px). Acertar na PR F.
 
 ## 27. Decisões da fatia 2.1c-2 (entrevista guiada e ligar a secretária, 22/12/2026)
 
