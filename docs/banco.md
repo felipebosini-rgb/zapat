@@ -872,6 +872,8 @@ Limite conhecido: duas trocas de nome cruzadas na mesma mudança (A vira B e B v
 
 Mudar preço ou forma num serviço com `cobrar_online` para algo que não seja preço fixo acima de zero acrescenta ao item `cobrarOnline` de `true` para `false`, com o serviço já travado. A versão, o e-mail e o desfazer usam esse item completo, então desfazer religa. Nenhum tipo de mudança aceita `cobrarOnline` vindo de fora.
 
+Quem grava `servicos.cobrar_online` (B2a PR D, 28/12/2026): o painel liga e desliga, por `criarServico` e `alterarServico`. Ligar exige conta ligada do ambiente, preço fixo e preço acima de zero (`recusaAoPassarACobrar`); quem já cobra salva com a conta parada. Orçamentos e a mudança por mensagem só desligam. O desfazer religa, sem olhar a conta. Sem migração.
+
 ### Desfazer (uma vez, sem apagar)
 
 - Uma vez só: a segunda tentativa é `ja_desfeita` (`UNIQUE` em `desfaz_id`). Desfazer um desfazer é `nao_e_mudanca`.

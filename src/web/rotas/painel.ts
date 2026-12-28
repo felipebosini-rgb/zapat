@@ -1,4 +1,5 @@
 import type { FastifyInstance, FastifyRequest } from "fastify";
+import { contarServicosCobrandoOnline, lerEmpresa } from "../../db/configuracao.ts";
 import { contarEsperandoRecebido } from "../../db/financeiro-dia.ts";
 import { comEmpresa } from "../../db/index.ts";
 import { contarMarcacoesDoLinkHoje } from "../../db/link-resumo.ts";
@@ -26,6 +27,7 @@ import { type HtmlSeguro, html } from "../html.ts";
 import { renderizarPagina } from "../layout.ts";
 import { navegacaoDoPainel } from "../navegacao.ts";
 import { csrfParaFormulario } from "../protecao.ts";
+import { textoDaRenovacaoRecusada } from "../renovacao.ts";
 import { textoDaCota, textoDeConversasQuePrecisam, textoDePerguntas } from "../secretaria-comum.ts";
 import { empresaEfetiva, type SessaoAtual } from "../sessao.ts";
 import { textoDaContagem } from "./link-painel.ts";
@@ -189,6 +191,68 @@ async function avisoDoFinanceiro(req: FastifyRequest): Promise<HtmlSeguro | ""> 
   }
 }
 
+/** Fuso de quem não tem linha de empresa lida (o mesmo padrão da tela Pagamento). */
+const FUSO_PADRAO = "America/Sao_Paulo";
+
+/** "1 serviço que cobra ao reservar..." / "N serviços que cobram ao reservar..." (sem marcar). */
+function textoDosServicosSemMarcar(n: number): string {
+  return n === 1
+    ? "1 serviço que cobra ao reservar não está sendo marcado pelo link nem pela secretária."
+    : `${n} serviços que cobram ao reservar não estão sendo marcados pelo link nem pela secretária.`;
+}
+
+/**
+ * Aviso da cobrança ao reservar (B2a, PR D). Conta do Mercado Pago que não está ligada, com serviço
+ * que cobra, ou renovação recusada com a conta ligada. Só dono e administrador atuando (quem chama
+ * já deixou o funcionário de fora). Informação de apoio: se falhar, o início continua (o log leva só
+ * o tipo do erro, nunca a mensagem).
+ */
+async function avisoDoPagamento(
+  req: FastifyRequest,
+  sessao: SessaoAtual,
+  empresaId: EmpresaId,
+): Promise<HtmlSeguro | ""> {
+  try {
+    const pagamento = req.server.painel.pagamento;
+    const situacao = pagamento === null ? null : await pagamento.situacao(empresaId);
+    const dono = sessao.papel === "dono";
+    // O dono ganha o atalho quando o pagamento existe neste ambiente; sem ele, não há página.
+    const linkDono =
+      dono && pagamento !== null ? html` <a href="/painel/pagamento">Abrir Pagamento</a>` : "";
+    if (situacao?.estado !== "ligada") {
+      const n = await contarServicosCobrandoOnline(empresaId);
+      if (n === 0) {
+        return "";
+      }
+      // Sem a tela Pagamento neste ambiente, o dono não tem onde ligar a conta: o administrador só lê a frase dos serviços.
+      const complemento = dono
+        ? linkDono
+        : pagamento === null
+          ? ""
+          : html` O dono precisa ligar a conta.`;
+      return html`<p class="ax-nota"><strong>A conta do Mercado Pago está parada.</strong> ${textoDosServicosSemMarcar(n)}${complemento}</p>`;
+    }
+    if (situacao.problema === "renovacao_recusada") {
+      const empresa = await lerEmpresa(empresaId);
+      const texto = textoDaRenovacaoRecusada({
+        expiraEm: situacao.expiraEm,
+        fuso: empresa?.fusoHorario ?? FUSO_PADRAO,
+        agora: new Date(),
+        quem: dono ? "dono" : "administrador",
+      });
+      return html`<p class="ax-nota">${texto}${linkDono}</p>`;
+    }
+    return "";
+  } catch (erro) {
+    const nome = (erro as { name?: unknown }).name;
+    req.log.warn(
+      { tipo: typeof nome === "string" ? nome : "Error" },
+      "aviso do pagamento indisponível",
+    );
+    return "";
+  }
+}
+
 /**
  * Início do painel. A empresa vem SEMPRE da sessão (`empresaEfetiva`): nenhum parâmetro da URL ou
  * do formulário escolhe a empresa. Dono: início simples com o nome da empresa. Funcionário: agenda
@@ -212,6 +276,11 @@ export function registrarPainel(app: FastifyInstance): void {
       sessao.papel === "funcionario" || empresaId === null
         ? ""
         : await avisoDoLink(req, sessao, empresaId);
+    // Primeiro dos avisos: a cobrança parada é o que mais pede ação do dono.
+    const avisoPagamento =
+      sessao.papel === "funcionario" || empresaId === null
+        ? ""
+        : await avisoDoPagamento(req, sessao, empresaId);
     const avisoFinanceiro =
       sessao.papel === "funcionario" || empresaId === null ? "" : await avisoDoFinanceiro(req);
     const avisoSecretaria =
@@ -237,6 +306,7 @@ export function registrarPainel(app: FastifyInstance): void {
       titulo = empresa;
       conteudo = html`<div class="ax-cartao"><p class="ax-intro">Você está vendo o painel de ${empresa} como administrador da Axiordos.</p>
 ${formulario({ acao: "/admin/parar-atuar", csrf, filhos: botao("Parar de atuar nesta empresa", "linha") })}
+${avisoPagamento}
 ${avisoFinanceiro}
 ${avisoLigacao}
 ${avisoSecretaria}
@@ -247,6 +317,7 @@ ${linksDeConfiguracao()}
     } else {
       titulo = empresa;
       conteudo = html`<div class="ax-cartao"><p class="ax-intro">Olá, ${sessao.nome}. Este é o painel de ${empresa}.</p><p class="ax-nota">Aqui você configura o seu negócio.</p>
+${avisoPagamento}
 ${avisoFinanceiro}
 ${avisoLigacao}
 ${avisoSecretaria}

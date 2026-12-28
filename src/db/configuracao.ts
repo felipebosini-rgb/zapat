@@ -3,7 +3,10 @@ import type { ContaId } from "../dominio/conta-id.ts";
 import type { EmpresaId } from "../dominio/empresa-id.ts";
 import { FUSOS } from "../dominio/fusos.ts";
 import type { DiaSemana, Intervalo } from "../dominio/horarios.ts";
-import { comEmpresa } from "./com-empresa.ts";
+import type { TipoPreco } from "../dominio/orcamentos.ts";
+import type { AmbienteMp } from "../dominio/pagamento.ts";
+import { conexaoLigadaSemTrava } from "./cobrancas.ts";
+import { comEmpresa, type Transacao } from "./com-empresa.ts";
 
 /**
  * Leitura e escrita da configuração da empresa (dados da empresa, serviços, horários), sempre
@@ -24,6 +27,8 @@ export interface Servico {
   readonly duracaoMin: number;
   readonly precoCentavos: number;
   readonly ativo: boolean;
+  readonly tipoPreco: TipoPreco;
+  readonly cobrarOnline: boolean;
 }
 
 export interface DadosServico {
@@ -32,6 +37,17 @@ export interface DadosServico {
   readonly duracaoMin: number;
   readonly precoCentavos: number;
 }
+
+/**
+ * A escolha do formulário. Ausente (formulário antigo, ou sem a opção na tela) = mantém o que está
+ * gravado. `ambiente` é o da configuração do pagamento; `null` = sem pagamento neste ambiente.
+ */
+export interface PedidoDeCobranca {
+  readonly cobrar: boolean;
+  readonly ambiente: AmbienteMp | null;
+}
+
+export type RecusaDeCobranca = "sem_conta" | "preco_nao_fixo" | "preco_zero";
 
 /** Semana de funcionamento: dia -> intervalos (vazio ou ausente = fechado). */
 export type Semana = Readonly<Partial<Record<DiaSemana, readonly Intervalo[]>>>;
@@ -43,9 +59,12 @@ interface LinhaServico {
   duracao_min: number;
   preco_centavos: number;
   ativo: boolean;
+  tipo_preco: TipoPreco;
+  cobrar_online: boolean;
 }
 
-const COLUNAS_SERVICO = "id, nome, descricao, duracao_min, preco_centavos, ativo";
+const COLUNAS_SERVICO =
+  "id, nome, descricao, duracao_min, preco_centavos, ativo, tipo_preco, cobrar_online";
 
 function paraServico(l: LinhaServico): Servico {
   return {
@@ -55,7 +74,33 @@ function paraServico(l: LinhaServico): Servico {
     duracaoMin: l.duracao_min,
     precoCentavos: l.preco_centavos,
     ativo: l.ativo,
+    tipoPreco: l.tipo_preco,
+    cobrarOnline: l.cobrar_online,
   };
+}
+
+/**
+ * Por que o serviço não pode passar a cobrar ao reservar, ou `null` se pode. Confere, nesta ordem,
+ * a conta do ambiente, o tipo de preço e o valor. A conta é lida sem trava: se ela cair logo depois,
+ * o serviço fica igual ao que já cobrava quando ela caiu, e o link e a secretária recusam.
+ */
+async function recusaAoPassarACobrar(
+  tx: Transacao,
+  empresaId: EmpresaId,
+  ambiente: AmbienteMp | null,
+  tipoPreco: TipoPreco,
+  precoCentavos: number,
+): Promise<RecusaDeCobranca | null> {
+  if (ambiente === null || !(await conexaoLigadaSemTrava(tx, empresaId, ambiente))) {
+    return "sem_conta";
+  }
+  if (tipoPreco !== "fixo") {
+    return "preco_nao_fixo";
+  }
+  if (precoCentavos <= 0) {
+    return "preco_zero";
+  }
+  return null;
 }
 
 /** Violação do índice único de nome por empresa (corrida entre dois pedidos). */
@@ -197,21 +242,47 @@ export async function contarServicosCobrandoOnline(empresaId: EmpresaId): Promis
   });
 }
 
+/**
+ * Cria o serviço. Com `cobranca.cobrar`, o serviço nasce cobrando só se a conta do ambiente estiver
+ * ligada e o preço for fixo e acima de zero; senão, nada é gravado e o motivo volta.
+ */
 export async function criarServico(
   empresaId: EmpresaId,
   atorId: ContaId,
   dados: DadosServico,
-): Promise<{ ok: true; id: string } | { ok: false; motivo: "nome_repetido" }> {
+  cobranca?: PedidoDeCobranca,
+): Promise<{ ok: true; id: string } | { ok: false; motivo: "nome_repetido" | RecusaDeCobranca }> {
   try {
     return await comEmpresa(
       empresaId,
       async (tx) => {
+        if (cobranca?.cobrar === true) {
+          // Serviço novo nasce com preço fixo (padrão da coluna).
+          const recusa = await recusaAoPassarACobrar(
+            tx,
+            empresaId,
+            cobranca.ambiente,
+            "fixo",
+            dados.precoCentavos,
+          );
+          if (recusa !== null) {
+            return { ok: false, motivo: recusa } as const;
+          }
+        }
         const { rows } = await tx.query<{ id: string }>(
-          `INSERT INTO public.servicos (empresa_id, nome, descricao, duracao_min, preco_centavos)
-           VALUES ($1, $2, $3, $4, $5)
+          `INSERT INTO public.servicos
+             (empresa_id, nome, descricao, duracao_min, preco_centavos, cobrar_online)
+           VALUES ($1, $2, $3, $4, $5, $6::boolean)
            ON CONFLICT (empresa_id, lower(nome)) DO NOTHING
            RETURNING id`,
-          [empresaId, dados.nome, dados.descricao, dados.duracaoMin, dados.precoCentavos],
+          [
+            empresaId,
+            dados.nome,
+            dados.descricao,
+            dados.duracaoMin,
+            dados.precoCentavos,
+            cobranca?.cobrar === true,
+          ],
         );
         const id = rows[0]?.id;
         return id === undefined
@@ -231,13 +302,17 @@ export async function criarServico(
 /**
  * Salva o serviço. A cobrança online só vale com preço fixo acima de zero: se este salvamento a
  * desliga (estava ligada e o preço vai a zero), devolve `ok_cobranca_desligada`, e a tela avisa.
+ * Passar de desligada para ligada (com `cobranca.cobrar`) confere a conta, o tipo e o valor com a
+ * linha já travada, e recusa com o motivo sem gravar nada. Quem já cobra não passa pela conta; quem
+ * escolhe "Paga no local" (`cobrar: false`) não recebe o aviso de cobrança desligada.
  */
 export async function alterarServico(
   empresaId: EmpresaId,
   atorId: ContaId,
   id: string,
   dados: DadosServico,
-): Promise<"ok" | "ok_cobranca_desligada" | "nao_encontrado" | "nome_repetido"> {
+  cobranca?: PedidoDeCobranca,
+): Promise<"ok" | "ok_cobranca_desligada" | "nao_encontrado" | "nome_repetido" | RecusaDeCobranca> {
   try {
     return await comEmpresa(
       empresaId,
@@ -249,28 +324,42 @@ export async function alterarServico(
         if (repetido.rowCount) {
           return "nome_repetido" as const;
         }
-        // Lê antes de gravar, com a linha travada: é disso que sai o aviso de cobrança desligada.
-        const antes = await tx.query<{ cobrar_online: boolean }>(
-          "SELECT cobrar_online FROM public.servicos WHERE id = $1 FOR NO KEY UPDATE",
+        // Lê antes de gravar, com a linha travada: é disso que sai o aviso de cobrança desligada e
+        // a decisão de passar a cobrar (a conta é lida depois do lock, então vale o estado atual).
+        const antes = await tx.query<{ cobrar_online: boolean; tipo_preco: TipoPreco }>(
+          "SELECT cobrar_online, tipo_preco FROM public.servicos WHERE id = $1 FOR NO KEY UPDATE",
           [id],
         );
         const linhaAntes = antes.rows[0];
         if (linhaAntes === undefined) {
           return "nao_encontrado" as const;
         }
+        if (!linhaAntes.cobrar_online && cobranca?.cobrar === true) {
+          const recusa = await recusaAoPassarACobrar(
+            tx,
+            empresaId,
+            cobranca.ambiente,
+            linhaAntes.tipo_preco,
+            dados.precoCentavos,
+          );
+          if (recusa !== null) {
+            return recusa;
+          }
+        }
+        const cobrarPedido = cobranca?.cobrar ?? linhaAntes.cobrar_online;
         const r = await tx.query<{ cobrar_online: boolean }>(
           `UPDATE public.servicos
               SET nome = $1, descricao = $2, duracao_min = $3, preco_centavos = $4,
-                  cobrar_online = cobrar_online AND tipo_preco = 'fixo' AND $4 > 0
+                  cobrar_online = $6::boolean AND tipo_preco = 'fixo' AND $4 > 0
             WHERE id = $5
             RETURNING cobrar_online`,
-          [dados.nome, dados.descricao, dados.duracaoMin, dados.precoCentavos, id],
+          [dados.nome, dados.descricao, dados.duracaoMin, dados.precoCentavos, id, cobrarPedido],
         );
         const depois = r.rows[0];
         if (depois === undefined) {
           return "nao_encontrado" as const;
         }
-        return linhaAntes.cobrar_online && !depois.cobrar_online
+        return linhaAntes.cobrar_online && !depois.cobrar_online && cobranca?.cobrar !== false
           ? ("ok_cobranca_desligada" as const)
           : ("ok" as const);
       },
