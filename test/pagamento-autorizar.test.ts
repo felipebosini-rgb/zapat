@@ -856,7 +856,7 @@ describe("F. confirmar, descartar, a configuração e a troca que falha", () => 
     ).toBeNull();
   });
 
-  it("F4. espera gravada em produção, lida por uma fachada da configuração de teste: pendência null", async () => {
+  it("F4. espera gravada em produção, vista por uma fachada da configuração de teste: pendência null, volta repetida e confirmação expiradas, nada ligado; a fachada de produção ainda confirma", async () => {
     const mp = mpFalsoDeProducao();
     const escolha = falsoComEscolha(mp);
     const deProducao = pagamentoOnlineDeTeste(a, escolha.provedor, logCapturado());
@@ -870,17 +870,27 @@ describe("F. confirmar, descartar, a configuração e a troca que falha", () => 
     );
     const base = await mundoPagamento(a, { conexao: false });
     const pessoa = await pessoaNova();
-    await autorizarVolta(deProducao, escolha, base.empresa, pessoa, "222");
+    const quem = { contaId: pessoa.conta, sessaoHash: pessoa.sessao };
+    const { volta } = await autorizarVolta(deProducao, escolha, base.empresa, pessoa, "222");
+    const pedido = await pedidoDe(deProducao, base.empresa, pessoa);
+    const espera = await linhaDaEspera(base.empresa, pedido);
+    const acordar = vi.spyOn(deTeste.laco, "acordar");
 
-    expect(
-      await deProducao.pendencia(base.empresa, {
-        contaId: pessoa.conta,
-        sessaoHash: pessoa.sessao,
-      }),
-    ).not.toBeNull();
-    expect(
-      await deTeste.pendencia(base.empresa, { contaId: pessoa.conta, sessaoHash: pessoa.sessao }),
-    ).toBeNull();
+    expect(await deTeste.pendencia(base.empresa, quem)).toBeNull();
+    expect(await deTeste.autorizarLigacao(base.empresa, { ...quem, ...volta })).toBe("expirada");
+    expect(mp.controle.chamadas.trocarCodigo).toBe(1);
+    expect(await deTeste.confirmarLigacao(base.empresa, { ...quem, pedido })).toBe("expirada");
+    expect(await contarNaEmpresa(base.empresa, "mp_conexoes")).toBe(0);
+    expect(await linhaDaEspera(base.empresa, pedido)).toEqual(espera);
+    expect(espera.acesso).not.toBeNull();
+    expect(acordar).not.toHaveBeenCalled();
+
+    // A configuração voltou dentro do prazo: a mesma espera ainda serve.
+    expect(await deProducao.autorizarLigacao(base.empresa, { ...quem, ...volta })).toBe(
+      "autorizada",
+    );
+    expect(await deProducao.confirmarLigacao(base.empresa, { ...quem, pedido })).toBe("ligada");
+    expect(await contarNaEmpresa(base.empresa, "mp_conexoes")).toBe(1);
   });
 
   it("F5. concluirLigacao com a 222, com a 111 ligada: liga direto, a 111 vai a encerrando, sem consultar a conta e sem espera", async () => {

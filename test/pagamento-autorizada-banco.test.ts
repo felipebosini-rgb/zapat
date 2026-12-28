@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import type pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { Transacao } from "../src/db/com-empresa.ts";
@@ -459,6 +460,41 @@ describe("A17. gatilho e CHECKs de mp_autorizacoes", () => {
     }
   });
 
+  it("A17q. a mesma conta, ligada por ela ANTES da autorização: confirmar sem ligar de novo é recusado; ligando na mesma transação, aceito", async () => {
+    const empresa = await semearEmpresa(a);
+    const pessoaA = await novaConta(a);
+    // A ligação fica entre o uso da tentativa e a autorização: só `autorizada_em` a separa.
+    const id = await autorizacaoNoPasso(a, empresa, pessoaA, "usada");
+    const conexao = await a.comEmpresa(
+      empresa,
+      (tx) => inserirConexao(tx, empresa, { ligadaPor: pessoaA }),
+      { atorId: pessoaA },
+    );
+    await comoApp(empresa, pessoaA, SQL_CHAVES, chaves(empresa, id));
+
+    esperaGatilho(
+      await erroDe(comoApp(empresa, pessoaA, SQL_RESOLVER, [empresa, id, "confirmada"])),
+    );
+    expect(await linhaDaAutorizacao(empresa, id)).toMatchObject({
+      desfecho: null,
+      sem_acesso: false,
+    });
+
+    await a.comEmpresa(
+      empresa,
+      async (tx) => {
+        await tx.query(
+          `UPDATE public.mp_conexoes SET ligada_em = clock_timestamp()
+            WHERE empresa_id = $1 AND id = $2`,
+          [empresa, conexao],
+        );
+        await tx.query(SQL_RESOLVER, [empresa, id, "confirmada"]);
+      },
+      { atorId: pessoaA },
+    );
+    expect(await linhaDaAutorizacao(empresa, id)).toMatchObject({ desfecho: "confirmada" });
+  });
+
   it("A17i. confirmada com a conexão ligada na mesma transação, dentro do prazo: aceito", async () => {
     const empresa = await semearEmpresa(a);
     const pessoaA = await novaConta(a);
@@ -876,6 +912,19 @@ describe("A18, A22 e E. autorização entre empresas, prazo e tarefas", () => {
         ),
       ),
     ).toMatchObject({ code: "23514", constraint: "mp_conexoes_rotulo_cifrado" });
+  });
+
+  it("E5. a migração tranca mp_conexoes antes de tarefas_pagamento, como o programa (a ordem inversa dá 40P01)", () => {
+    const sql = readFileSync(
+      new URL("../db/migracoes/20270115000001_conta_a_confirmar.sql", import.meta.url),
+      "utf8",
+    );
+    const trancadas = [...sql.matchAll(/^ALTER TABLE (\S+)/gm)].map((m) => m[1]);
+    expect(trancadas).toEqual([
+      "public.mp_autorizacoes",
+      "public.mp_conexoes",
+      "plataforma.tarefas_pagamento",
+    ]);
   });
 
   it("E4. app.pagamento_espelho_autorizacao() é SECURITY DEFINER", async () => {

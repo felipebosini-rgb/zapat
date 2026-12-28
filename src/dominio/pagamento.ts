@@ -378,16 +378,39 @@ function mascararEmail(email: string | null): string | null {
 }
 
 /**
+ * Nome ou apelido sem as palavras com `@`: quem usa o e-mail como nome o escreveria inteiro no
+ * rótulo. Não sobrou nada: `null`.
+ */
+function semArroba(texto: string | null): string | null {
+  const palavras = limparParaRotulo(texto)?.split(" ") ?? [];
+  const resto = palavras.filter((palavra) => !palavra.includes("@")).join(" ");
+  return resto === "" ? null : resto;
+}
+
+/** O primeiro e-mail escrito no nome ou no apelido, já mascarado. Sem nenhum: `null`. */
+function emailNoTexto(texto: string | null): string | null {
+  for (const palavra of limparParaRotulo(texto)?.split(" ") ?? []) {
+    const mascarado = mascararEmail(palavra);
+    if (mascarado !== null) {
+      return mascarado;
+    }
+  }
+  return null;
+}
+
+/**
  * O nome que o dono vê para reconhecer a conta: o nome (ou o apelido) e o e-mail mascarado entre
- * parênteses. Só com o e-mail, ele sozinho. Sem nada: `null`. O e-mail inteiro nunca sai daqui.
+ * parênteses. Só com o e-mail, ele sozinho. Sem nada: `null`. Palavra com `@` do nome e do apelido
+ * sai antes do corte; o e-mail dela só aparece mascarado, e só se o campo `email` não servir.
  */
 export function rotuloDaConta(conta: {
   readonly nome: string | null;
   readonly apelido: string | null;
   readonly email: string | null;
 }): string | null {
-  const nome = limparParaRotulo(conta.nome) ?? limparParaRotulo(conta.apelido);
-  const email = mascararEmail(conta.email);
+  const nome = semArroba(conta.nome) ?? semArroba(conta.apelido);
+  const email =
+    mascararEmail(conta.email) ?? emailNoTexto(conta.nome) ?? emailNoTexto(conta.apelido);
   if (nome === null) {
     return email;
   }

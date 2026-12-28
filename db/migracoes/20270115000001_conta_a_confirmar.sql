@@ -142,12 +142,13 @@ BEGIN
       RAISE EXCEPTION 'autorizacao_invalida'
         USING ERRCODE = '23514', CONSTRAINT = 'mp_autorizacoes_confirmar_no_prazo';
     END IF;
-    -- A ligacao desta conta, por esta pessoa, tem de ter sido feita na mesma transacao.
+    -- Esta conta tem de ter sido ligada por esta pessoa depois da autorizacao: a ligacao antiga da
+    -- mesma conta nao serve, porque ficaria com as chaves velhas.
     IF NOT EXISTS (
          SELECT 1 FROM public.mp_conexoes c
           WHERE c.empresa_id = NEW.empresa_id AND c.estado = 'ligada'
             AND c.mp_usuario = NEW.mp_usuario AND c.ambiente = NEW.ambiente
-            AND c.ligada_por = v_ator) THEN
+            AND c.ligada_por = v_ator AND c.ligada_em >= OLD.autorizada_em) THEN
       RAISE EXCEPTION 'autorizacao_invalida' USING ERRCODE = '23514';
     END IF;
   END IF;
@@ -157,7 +158,36 @@ $$;
 REVOKE ALL ON FUNCTION app.mp_autorizacao_transicao() FROM PUBLIC;
 
 -- ---------------------------------------------------------------------------------------------
--- 3. Vencer a espera sem depender do dono (tarefa do laco)
+-- 3. mp_conexoes: o nome da conta ligada (cifrado; a auditoria guarda o texto cifrado)
+-- ---------------------------------------------------------------------------------------------
+
+-- Antes de tarefas_pagamento (secao 4), de proposito: o programa trava a conexao e so depois grava a
+-- tarefa, pelo gatilho. Na ordem inversa, a migracao e uma renovacao de chave em andamento se esperam
+-- (40P01), e a chave nova se perde.
+ALTER TABLE public.mp_conexoes
+  ADD COLUMN rotulo bytea,
+  ADD CONSTRAINT mp_conexoes_rotulo_cifrado CHECK (
+    octet_length(rotulo) BETWEEN 34 AND 4096 AND substring(rotulo FROM 1 FOR 1) = '\x01'::bytea);
+GRANT UPDATE (rotulo) ON public.mp_conexoes TO zapat_app;
+
+CREATE OR REPLACE FUNCTION app.mp_conexao_transicao() RETURNS trigger
+  LANGUAGE plpgsql SECURITY INVOKER
+  SET search_path = pg_catalog
+  AS $$
+DECLARE
+  v_livres text[] := ARRAY['estado', 'ligada_por', 'ligada_em', 'problema', 'apagar_chave_em',
+                           'atualizado_em', 'rotulo'];
+BEGIN
+  IF (pg_catalog.to_jsonb(NEW) - v_livres) IS DISTINCT FROM (pg_catalog.to_jsonb(OLD) - v_livres) THEN
+    RAISE EXCEPTION 'conexao_imutavel' USING ERRCODE = '23514';
+  END IF;
+  RETURN NEW;
+END
+$$;
+REVOKE ALL ON FUNCTION app.mp_conexao_transicao() FROM PUBLIC;
+
+-- ---------------------------------------------------------------------------------------------
+-- 4. Vencer a espera sem depender do dono (tarefa do laco)
 -- ---------------------------------------------------------------------------------------------
 
 ALTER TABLE plataforma.tarefas_pagamento
@@ -188,32 +218,6 @@ REVOKE ALL ON FUNCTION app.pagamento_espelho_autorizacao() FROM PUBLIC;
 
 CREATE TRIGGER mp_autorizacoes_espelho AFTER INSERT OR UPDATE ON public.mp_autorizacoes
   FOR EACH ROW EXECUTE FUNCTION app.pagamento_espelho_autorizacao();
-
--- ---------------------------------------------------------------------------------------------
--- 4. mp_conexoes: o nome da conta ligada (cifrado; a auditoria guarda o texto cifrado)
--- ---------------------------------------------------------------------------------------------
-
-ALTER TABLE public.mp_conexoes
-  ADD COLUMN rotulo bytea,
-  ADD CONSTRAINT mp_conexoes_rotulo_cifrado CHECK (
-    octet_length(rotulo) BETWEEN 34 AND 4096 AND substring(rotulo FROM 1 FOR 1) = '\x01'::bytea);
-GRANT UPDATE (rotulo) ON public.mp_conexoes TO zapat_app;
-
-CREATE OR REPLACE FUNCTION app.mp_conexao_transicao() RETURNS trigger
-  LANGUAGE plpgsql SECURITY INVOKER
-  SET search_path = pg_catalog
-  AS $$
-DECLARE
-  v_livres text[] := ARRAY['estado', 'ligada_por', 'ligada_em', 'problema', 'apagar_chave_em',
-                           'atualizado_em', 'rotulo'];
-BEGIN
-  IF (pg_catalog.to_jsonb(NEW) - v_livres) IS DISTINCT FROM (pg_catalog.to_jsonb(OLD) - v_livres) THEN
-    RAISE EXCEPTION 'conexao_imutavel' USING ERRCODE = '23514';
-  END IF;
-  RETURN NEW;
-END
-$$;
-REVOKE ALL ON FUNCTION app.mp_conexao_transicao() FROM PUBLIC;
 
 -- ---------------------------------------------------------------------------------------------
 -- 5. plataforma: evento da senha pedida de novo

@@ -38,6 +38,7 @@ Armadilhas já medidas neste repositório, com origem e data. Só entra o que fo
 - **`vencerAutorizada` não espera trava de linha que o `WHERE` do prazo não casa.** Responde `false` na hora. Origem: B2a PR A, etapa 5, 28/12/2026.
 - **Duas guardas em `SHARE` passam juntas, e o `23505` do índice `mp_autorizacoes_uma_pendente` aparece como `erro_interno` numa execução e não em outra.** Só uma porta `SHARE` na empresa prova a trava de forma determinística. Origem: B2a PR A, etapa 5, 28/12/2026.
 - **O CHECK de `mp_conexoes.rotulo` pede de 34 a 4.096 bytes.** Um rótulo em claro curto (14 bytes) é recusado com 23514 antes de chegar à varredura de segredos. Origem: B2a PR A, etapa 5, 28/12/2026.
+- **Migração que altera `tarefas_pagamento` antes de `mp_conexoes` dá `40P01` com o programa no ar.** O programa trava a conexão e depois grava a tarefa pelo gatilho; se for uma renovação, a chave nova se perde. Altere a conexão primeiro. Origem: revisão 1 da B2a PR A (reproduzido), 28/12/2026.
 
 ## Testes
 

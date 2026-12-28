@@ -161,10 +161,18 @@ export interface MpConexoes {
     empresaId: EmpresaId,
     dados: { readonly contaId: ContaId; readonly sessaoHash: Uint8Array },
   ): Promise<ContaPendente | null>;
-  /** Confirma a conta mostrada (`pedido`): só aqui a conexão muda, na mesma transação. */
+  /**
+   * Confirma a conta mostrada (`pedido`): só aqui a conexão muda, na mesma transação. Espera de outro
+   * `ambiente` (o da configuração é o de quem chama): `expirada`, sem tocar na linha.
+   */
   confirmarAutorizada(
     empresaId: EmpresaId,
-    dados: { readonly contaId: ContaId; readonly sessaoHash: Uint8Array; readonly pedido: string },
+    dados: {
+      readonly contaId: ContaId;
+      readonly sessaoHash: Uint8Array;
+      readonly pedido: string;
+      readonly ambiente: AmbienteMp;
+    },
   ): Promise<ResultadoConfirmacao>;
   /** "Não é esta": apaga as chaves da espera mostrada. `false` se não havia o que descartar. */
   descartarAutorizada(
@@ -729,6 +737,11 @@ export function criarMpConexoes({ comEmpresa, cofre }: OpcoesMpConexoes): MpCone
               );
               const l = rows[0];
               if (l === undefined) {
+                return { tipo: "expirada" };
+              }
+              // Conta de outro ambiente não é vista aqui, nem a já confirmada. A linha não muda: se a
+              // configuração voltar dentro do prazo, dá para confirmar; senão, o laço apaga as chaves.
+              if (l.ambiente !== dados.ambiente) {
                 return { tipo: "expirada" };
               }
               if (l.desfecho === "confirmada") {

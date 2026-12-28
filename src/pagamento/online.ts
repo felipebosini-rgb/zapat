@@ -214,7 +214,8 @@ export function criarPagamentoOnline(o: OpcoesPagamentoOnline): PagamentoOnline 
         }
       : undefined;
 
-  // Conta de outro ambiente não é a da configuração: a tela não a mostra e não a confirma.
+  // Conta de outro ambiente não é a da configuração: a tela não a mostra (e `confirmarAutorizada` a
+  // recusa).
   async function pendencia(
     empresaId: EmpresaId,
     d: { readonly contaId: ContaId; readonly sessaoHash: Uint8Array },
@@ -344,7 +345,12 @@ export function criarPagamentoOnline(o: OpcoesPagamentoOnline): PagamentoOnline 
     },
 
     async confirmarLigacao(empresaId, d) {
-      const resultado = await conexoes.confirmarAutorizada(empresaId, d);
+      const resultado = await conexoes.confirmarAutorizada(empresaId, {
+        contaId: d.contaId,
+        sessaoHash: d.sessaoHash,
+        pedido: d.pedido,
+        ambiente: config.ambiente,
+      });
       if (resultado.tipo === "ligada") {
         laco.acordar();
       }

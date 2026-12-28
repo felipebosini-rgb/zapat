@@ -53,6 +53,98 @@ describe("A15: rotuloDaConta", () => {
       "Maria Souza",
     ],
     ["controle que não é espaço vira espaço", { nome: "Ma\u0007ria Souza" }, "Ma ria Souza"],
+    // Correção 1: palavra com `@` no nome e no apelido.
+    [
+      "nome que é o e-mail, com o campo e-mail",
+      { nome: "maria@exemplo.com.br", email: "maria@exemplo.com.br" },
+      "m***@exemplo.com.br",
+    ],
+    [
+      "apelido que é o e-mail, sem o campo e-mail",
+      { apelido: "MARIA.SOUZA@EXEMPLO.COM.BR" },
+      "M***@EXEMPLO.COM.BR",
+    ],
+    [
+      "nome com o e-mail no meio",
+      { nome: "Maria maria@exemplo.com.br" },
+      "Maria (m***@exemplo.com.br)",
+    ],
+    [
+      "nome só com e-mail cai no apelido",
+      { nome: "maria@exemplo.com.br", apelido: "MARIA22" },
+      "MARIA22 (m***@exemplo.com.br)",
+    ],
+    [
+      "o campo e-mail ganha do e-mail do nome",
+      { nome: "maria@exemplo.com.br", apelido: "MARIA22", email: "dono@loja.com.br" },
+      "MARIA22 (d***@loja.com.br)",
+    ],
+    [
+      "e-mail só no apelido, junto do campo e-mail",
+      { apelido: "maria@exemplo.com.br", email: "maria@exemplo.com.br" },
+      "m***@exemplo.com.br",
+    ],
+    [
+      "nome normal e e-mail só no apelido",
+      { nome: "Maria Souza", apelido: "maria@exemplo.com.br" },
+      "Maria Souza (m***@exemplo.com.br)",
+    ],
+    [
+      "o e-mail do nome ganha do e-mail do apelido",
+      { nome: "maria@exemplo.com.br", apelido: "joao@loja.com.br" },
+      "m***@exemplo.com.br",
+    ],
+    [
+      "campo e-mail fora do formato: vale o do nome",
+      { nome: "maria@exemplo.com.br", email: "a@b@c.com" },
+      "m***@exemplo.com.br",
+    ],
+    [
+      "vários e-mails com espaço: só o primeiro, mascarado",
+      { nome: "Maria maria@exemplo.com.br joao@loja.com.br" },
+      "Maria (m***@exemplo.com.br)",
+    ],
+    [
+      "vários e-mails colados: somem",
+      { nome: "Maria maria@exemplo.com.br,joao@loja.com.br" },
+      "Maria",
+    ],
+    [
+      "colados e depois um inteiro: vale o inteiro, mascarado",
+      { nome: "a@b.com,c@d.com joao@loja.com.br" },
+      "j***@loja.com.br",
+    ],
+    ["@ solto no meio", { nome: "Corte @ Barba" }, "Corte Barba"],
+    ["só @ cai no apelido", { nome: "@", apelido: "MARIA22" }, "MARIA22"],
+    ["@ em todos os campos", { nome: "@", apelido: "@", email: "@" }, null],
+    ["@usuario depois do nome", { nome: "Barbearia @usuario" }, "Barbearia"],
+    [
+      "só @usuario, com e-mail",
+      { nome: "@usuario", email: "maria@exemplo.com.br" },
+      "m***@exemplo.com.br",
+    ],
+    ["só @usuario", { nome: "@usuario" }, null],
+    ["começo de e-mail sem domínio", { nome: "Maria maria@" }, "Maria"],
+    [
+      "e-mail depois de quebra de linha",
+      { nome: "Maria\nmaria@exemplo.com.br" },
+      "Maria (m***@exemplo.com.br)",
+    ],
+    [
+      "e-mail com letra de largura zero",
+      { nome: "Maria ma\u200bria@exemplo.com.br" },
+      "Maria (m***@exemplo.com.br)",
+    ],
+    [
+      "e-mail em cima do corte de 60",
+      { nome: `${"M".repeat(50)} maria@exemplo.com.br` },
+      `${"M".repeat(50)} (m***@exemplo.com.br)`,
+    ],
+    [
+      "a palavra com @ sai antes do corte de 60",
+      { nome: `maria@exemplo.com.br ${"M".repeat(70)}` },
+      `${"M".repeat(60)} (m***@exemplo.com.br)`,
+    ],
   ])("%s", (_descricao, campos, esperado) => {
     expect(rotuloDaConta(conta(campos))).toBe(esperado);
   });

@@ -139,7 +139,12 @@ async function ligarConta(e: EmpresaId, mpUsuario = "111"): Promise<void> {
 }
 
 function confirmar(e: EmpresaId, p: Pessoa, pedido: string): Promise<ResultadoConfirmacao> {
-  return mp.confirmarAutorizada(e, { contaId: p.conta, sessaoHash: p.sessao, pedido });
+  return mp.confirmarAutorizada(e, {
+    contaId: p.conta,
+    sessaoHash: p.sessao,
+    pedido,
+    ambiente: "producao",
+  });
 }
 
 function descartar(e: EmpresaId, p: Pessoa, pedido: string): Promise<boolean> {
@@ -738,6 +743,10 @@ describe("R. corridas em paralelo, vinte rodadas cada (atraso variável, empresa
         // vencer). Com desfecho: a confirmação ou o vencer viram a linha antes.
         expect(c.tipo).toBe("expirada");
         expect([null, "vencida"]).toContain(linha.desfecho);
+        if (linha.desfecho === null) {
+          expect(linha.com_chave).toBe(true);
+          expect(v).toBe(false);
+        }
         expect(conexoes).toBe(0);
         expiradas += 1;
       }

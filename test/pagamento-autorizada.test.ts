@@ -1,10 +1,11 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { CampoCifrado, Cofre } from "../src/db/chaves.ts";
+import type { ComEmpresa } from "../src/db/com-empresa.ts";
 import { type CredencialMp, criarMpConexoes, type MpConexoes } from "../src/db/mp-conexoes.ts";
 import { ErroPagamentos } from "../src/db/pagamentos.ts";
 import type { ContaId } from "../src/dominio/conta-id.ts";
 import type { EmpresaId } from "../src/dominio/empresa-id.ts";
-import { VALIDADE_CONFIRMACAO_MIN } from "../src/dominio/pagamento.ts";
+import { type AmbienteMp, VALIDADE_CONFIRMACAO_MIN } from "../src/dominio/pagamento.ts";
 import { gerarCodigoLink, sha256 } from "../src/seguranca/token.ts";
 import {
   type Ambiente,
@@ -14,6 +15,7 @@ import {
   semearEmpresa,
 } from "./ajudantes/agenda.ts";
 import {
+  autorizacaoNoPasso,
   cofreDeTeste,
   credencialDeTeste,
   novaConta,
@@ -134,8 +136,14 @@ async function autorizar(
   return { estado, credencial, pedido: pendencia?.pedido ?? "" };
 }
 
-function confirmar(empresa: EmpresaId, conta: ContaId, sessao: Buffer, pedido: string) {
-  return mp.confirmarAutorizada(empresa, { contaId: conta, sessaoHash: sessao, pedido });
+function confirmar(
+  empresa: EmpresaId,
+  conta: ContaId,
+  sessao: Buffer,
+  pedido: string,
+  ambiente: AmbienteMp = "producao",
+) {
+  return mp.confirmarAutorizada(empresa, { contaId: conta, sessaoHash: sessao, pedido, ambiente });
 }
 
 function descartar(empresa: EmpresaId, conta: ContaId, sessao: Buffer, pedido: string) {
@@ -743,6 +751,97 @@ describe("A. confirmar a conta mostrada", () => {
     expect((await linhaDaAutorizacao(empresa, aut.pedido)).desfecho).toBe("descartada");
     expect(await fotoConexoes(empresa)).toEqual(antes);
   });
+
+  it("A23. espera de outro ambiente: expirada, a linha e as conexões iguais; no ambiente certo, ligada; de novo no outro, expirada", async () => {
+    const empresa = await semearEmpresa(a);
+    const conta = await novaConta(a);
+    const sessao = sessaoDeTeste();
+    await mp.ligar(empresa, conta, credencialDeTeste({ mpUsuario: "111" }));
+    const aut = await autorizar(empresa, { conta, sessao, mpUsuario: "222" });
+    const conexoesAntes = await fotoConexoes(empresa);
+    const linhaAntes = await linhaDaAutorizacao(empresa, aut.pedido);
+
+    expect(await confirmar(empresa, conta, sessao, aut.pedido, "teste")).toEqual({
+      tipo: "expirada",
+    });
+    expect(await fotoConexoes(empresa)).toEqual(conexoesAntes);
+    expect(await linhaDaAutorizacao(empresa, aut.pedido)).toEqual(linhaAntes);
+    expect(linhaAntes.acesso).not.toBeNull();
+
+    expect(await confirmar(empresa, conta, sessao, aut.pedido)).toMatchObject({ tipo: "ligada" });
+    expect(await confirmar(empresa, conta, sessao, aut.pedido, "teste")).toEqual({
+      tipo: "expirada",
+    });
+    expect(await confirmar(empresa, conta, sessao, aut.pedido)).toEqual({ tipo: "ja_confirmada" });
+  });
+
+  it("A24. espera com chaves que não decifram: erro_interno, nunca expirada; nada muda", async () => {
+    const empresa = await semearEmpresa(a);
+    const conta = await novaConta(a);
+    await mp.ligar(empresa, conta, credencialDeTeste({ mpUsuario: "111" }));
+    const pedido = await autorizacaoNoPasso(a, empresa, conta, "autorizada");
+    const [dona] = await donoQuery<{ sessao_hash: Buffer }>(
+      a,
+      "SELECT sessao_hash FROM public.mp_autorizacoes WHERE id = $1",
+      [pedido],
+      empresa,
+    );
+    const conexoesAntes = await fotoConexoes(empresa);
+    const linhaAntes = await linhaDaAutorizacao(empresa, pedido);
+
+    await expect(
+      confirmar(empresa, conta, naoNulo(dona?.sessao_hash), pedido),
+    ).rejects.toMatchObject({ codigo: "erro_interno" });
+    expect(await fotoConexoes(empresa)).toEqual(conexoesAntes);
+    expect(await linhaDaAutorizacao(empresa, pedido)).toEqual(linhaAntes);
+  });
+
+  it.each<[string, { code: string; constraint?: string }]>([
+    ["23514 de outro constraint", { code: "23514", constraint: "mp_conexoes_rotulo_cifrado" }],
+    ["23514 sem constraint (o gatilho)", { code: "23514" }],
+    [
+      "outro código com o constraint do prazo",
+      { code: "23505", constraint: "mp_autorizacoes_confirmar_no_prazo" },
+    ],
+  ])(
+    "A25. o banco recusa a confirmação com %s: erro_interno, nunca expirada",
+    async (_caso, dados) => {
+      const empresa = await semearEmpresa(a);
+      const conta = await novaConta(a);
+      const falha: ComEmpresa = () => Promise.reject(Object.assign(new Error("recusado"), dados));
+      const comFalha = criarMpConexoes({ comEmpresa: falha, cofre });
+
+      await expect(
+        comFalha.confirmarAutorizada(empresa, {
+          contaId: conta,
+          sessaoHash: sessaoDeTeste(),
+          pedido: "019b0000-0000-7000-8000-000000000001",
+          ambiente: "producao",
+        }),
+      ).rejects.toMatchObject({ codigo: "erro_interno" });
+    },
+  );
+
+  it("A25b. o banco recusa com o constraint do prazo: expirada (a referência dos casos da A25)", async () => {
+    const empresa = await semearEmpresa(a);
+    const falha: ComEmpresa = () =>
+      Promise.reject(
+        Object.assign(new Error("recusado"), {
+          code: "23514",
+          constraint: "mp_autorizacoes_confirmar_no_prazo",
+        }),
+      );
+    const comFalha = criarMpConexoes({ comEmpresa: falha, cofre });
+
+    expect(
+      await comFalha.confirmarAutorizada(empresa, {
+        contaId: await novaConta(a),
+        sessaoHash: sessaoDeTeste(),
+        pedido: "019b0000-0000-7000-8000-000000000001",
+        ambiente: "producao",
+      }),
+    ).toEqual({ tipo: "expirada" });
+  });
 });
 
 describe("V. vencer a espera (tarefa do laço)", () => {
@@ -909,5 +1008,19 @@ describe("S. a situação com o nome e a validade", () => {
     const situacao = naoNulo(await mp.situacao(empresa));
     expect(situacao.mpUsuario).toBe("333");
     expect(situacao.rotulo).toBeNull();
+  });
+
+  it.each([
+    ["1 letra (34 bytes cifrados)", "M"],
+    ["120 emojis (513 bytes cifrados)", "\u{1F600}".repeat(120)],
+  ])("S5. nome de %s: guardado, mostrado, confirmado e lido igual", async (_caso, rotulo) => {
+    const empresa = await semearEmpresa(a);
+    const conta = await novaConta(a);
+    const sessao = sessaoDeTeste();
+    const aut = await autorizar(empresa, { conta, sessao, mpUsuario: "222", rotulo });
+    expect((await pendenciaDe(empresa, conta, sessao))?.rotulo).toBe(rotulo);
+
+    expect(await confirmar(empresa, conta, sessao, aut.pedido)).toMatchObject({ tipo: "ligada" });
+    expect((await mp.situacao(empresa))?.rotulo).toBe(rotulo);
   });
 });
