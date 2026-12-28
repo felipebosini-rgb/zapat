@@ -5,6 +5,7 @@ import type { EmpresaId } from "../../dominio/empresa-id.ts";
 import { lerUuid } from "../../dominio/uuid.ts";
 import { codigoParaLog } from "../codigo-log.ts";
 import { textoDoCorpo } from "../corpo.ts";
+import { depoisDeResponder } from "../depois-da-resposta.ts";
 import { avisoErro, avisoOk, botao, campoTexto, formulario } from "../formularios.ts";
 import { exigirPapel, sessaoDaRequisicao } from "../guardas.ts";
 import { type HtmlSeguro, html } from "../html.ts";
@@ -28,6 +29,9 @@ import { diaLocal, formatarDia, formatarHora } from "./agenda.ts";
  *   POST /painel/pagamento/descartar  "Não é esta conta": apaga a espera
  *   GET  /painel/pagamento/desligar   página de confirmação, com o aviso dos serviços
  *   POST /painel/pagamento/desligar   desliga a conta
+ *
+ * Ligar, trocar e desligar mandam o aviso por e-mail depois da resposta (B2a, PR C): o envio não atrasa
+ * o 303 e não muda o resultado da troca.
  *
  * O `Location` nunca leva `code`, `state` nem senha. O log leva só códigos fixos.
  */
@@ -468,6 +472,11 @@ ${requisitosDaLigacao()}
         sessaoHash: sessao.tokenHash,
         pedido,
       });
+      if (desfecho === "ligada") {
+        depoisDeResponder(req, reply, async () => {
+          await req.server.painel.avisos.enviarDaEmpresa(empresaId);
+        });
+      }
       return reply.redirect(
         desfecho === "expirada"
           ? "/painel/pagamento?aviso=expirada"
@@ -523,7 +532,12 @@ ${requisitosDaLigacao()}
       return reply.code(404).send();
     }
     const sessao = sessaoDaRequisicao(req);
-    await pagamento.desligar(empresaDoDono(req), sessao.contaId);
+    const empresaId = empresaDoDono(req);
+    if (await pagamento.desligar(empresaId, sessao.contaId)) {
+      depoisDeResponder(req, reply, async () => {
+        await req.server.painel.avisos.enviarDaEmpresa(empresaId);
+      });
+    }
     return reply.redirect("/painel/pagamento?ok=desligada", 303);
   });
 }

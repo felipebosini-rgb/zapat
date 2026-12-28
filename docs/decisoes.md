@@ -720,6 +720,30 @@ A PR B põe a tela da conta do Mercado Pago no painel do dono (`/painel/pagament
 
 Rulings do diretor, a informar ao Felipe: as linhas "Mesma conta à espera" e "Conta sem acesso". Também os avisos de "ligada" e de "desligada" só aparecem se forem verdade na hora da leitura.
 
+### B2a, PR C: e-mail aos donos (28/12/2026)
+
+Todo dono ativo da empresa recebe um e-mail quando a conta do Mercado Pago é ligada, trocada ou desligada, e quando o Mercado Pago recusa a renovação ou tira o acesso. O aviso usa a fila `avisos_email` que já existia.
+
+| Tema | Decisão | Motivo e custo |
+| --- | --- | --- |
+| Aviso na mesma transação | O aviso entra na fila na mesma transação da mudança, um por dono ativo. O e-mail sai depois, e servidor de e-mail fora do ar não impede nem desfaz a mudança | Descartado: gravar num `SAVEPOINT` e seguir sem o aviso, porque a conta mudaria sem aviso. Custo: se gravar o aviso falhar, a mudança também falha com erro interno, e o dono tenta de novo |
+| Chave por evento | Cada aviso tem uma chave, e o mesmo dono não recebe dois com a mesma chave. `ligada` e `trocada` usam o pedido de ligar (`<evento>:<conexao>:<pedido>`). `desligada` e `problema` usam a versão da chave (`desligada:<conexao>:<versao>`); `problema` leva `-r` na recusa de renovação e `-s` na perda de acesso | Motivo: o mesmo evento não manda duas vezes (`ON CONFLICT` e índice `avisos_email_pagamento_key`). Custo: desligar, religar e desligar de novo manda dois avisos de desligada |
+| Recusa e perda de acesso | Em seguida, viram um e-mail só por dono. Se o de recusa ainda está na fila, a perda não manda outro, e o envio sai com o texto de "parou", porque lê a conta na hora. A decisão é por dono, com `FOR UPDATE` nas linhas pendentes: se o envio já pegou o primeiro, sai o segundo | Motivo: a mensagem diz a situação atual, não duas coisas. Custo: a perda de acesso espera a reserva do envio terminar, não o envio do e-mail |
+| Problema só com conta ligada | O aviso de problema só é gravado quando a conta estava ligada. No envio, conta religada, trocada ou desligada encerra com `sem_efeito`, que não conta como enviado nem como falha, e o log é `info` | Motivo: o dono já resolveu o que o aviso diria. Custo: esse encerramento não aparece no resumo de falhas do envio |
+| Nome da conta | O nome vem de um leitor injetado na hora do envio (`contaParaAviso`, sem ator), fora da transação. A fila segue sem cofre e sem ler `mp_conexoes`. Sem leitor, ou com falha, o aviso de ligada, trocada ou desligada sai só com o número, e o de problema sai no texto geral | Descartado: cofre na fila e nome em claro no `conteudo`. Custo: quando a leitura falha, o dono recebe o número sem o nome |
+| Envio depois da resposta | Em confirmar, o envio sai logo depois da resposta, e só se a conta ficou ligada. Em desligar, só se a conta foi desligada. O de problema não sai na hora: espera o laço, de até 5 min | Motivo: a tela não espera o e-mail, e um servidor de e-mail lento não atrasa o dono. O problema não tem ação do dono na hora. Custo: o aviso de recusa pode levar até 5 min |
+| Destino do dinheiro no e-mail | Ligada e trocada saem sempre, mas só dizem para onde vai o dinheiro se a conta ainda recebe na hora do envio. Conta sem acesso, encerrando ou desligada não recebe; conta ligada com renovação recusada ainda recebe até vencer. A devolução da conta anterior sai com "enquanto ela tiver acesso" | Motivo: o aviso atrasado não pode afirmar um destino que já saiu. Custo: uma leitura da conta que falha deixa o e-mail sem essa frase, e o texto diz para conferir em Pagamento |
+| Aviso repetido | "Parou de cobrar" pode chegar duas vezes ao mesmo dono, se a 1ª tentativa do aviso de recusa falhou e a conta perdeu o acesso antes da 2ª. A recusa e a perda de acesso têm chaves diferentes | Motivo: repetir é melhor do que perder o aviso. Custo: o dono pode ler a mesma mensagem duas vezes |
+
+Rulings, a informar ao Felipe (decisão, motivo e custo se eu estiver errado). Foram confirmados por um Fable consultor em 28/12/2026: (a) a (c).
+
+| Decisão | Motivo e custo se eu estiver errado |
+| --- | --- |
+| (a) Nenhum e-mail de problema sobre conta já trocada ou desligada | O plano curto promete nenhum e-mail sobre conta já trocada, e a troca e o desligamento têm e-mail próprio. Custo: a pessoa não recebe aviso de recusa de uma conta que já foi trocada ou desligada |
+| (b) Em desligada, "confira a conta em Pagamento" no lugar de "desligue a conta". O aviso de problema não tem a frase "Se não foi você" | Desligar uma conta já desligada não faz sentido, e em problema quem age é o Mercado Pago. Custo: se o Felipe preferir a frase única do plano, os textos de desligada e de problema mudam juntos em `src/email/modelos.ts` |
+| (c) `contaParaAviso` lê sem ator, como `situacao` e `chave`. O plano citava o ator de pagamento | A leitura não grava nada, e sem ator o banco recusa qualquer escrita. Custo: se a leitura precisar de ator, a função muda |
+| (d) `ligada` também sai ao religar a mesma conta | Cada ligação tem o seu pedido, e a chave é do pedido. Custo: o dono recebe um e-mail a mais quando religa a mesma conta |
+
 ## 27. Decisões da fatia 2.1c-2 (entrevista guiada e ligar a secretária, 22/12/2026)
 
 O plano com as 7 recomendações foi aprovado pelo Felipe por cartão em 22/12/2026 ("Aprovar tudo e começar a A já"). Abaixo, o que vale para a PR A (ligar e desligar).

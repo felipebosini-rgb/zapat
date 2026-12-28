@@ -11,7 +11,7 @@ import type { BuscarSessao } from "./sessao.ts";
 export interface ContextoPainel {
   readonly config: ConfigPainel;
   readonly enviador: EnviadorEmail;
-  /** Envio dos avisos de e-mail das mudanças de dinheiro (fatia 2.1c-1, PR B). Só `main.ts` chama `iniciar`. */
+  /** Envio dos avisos de e-mail (mudanças de dinheiro, B2a PR C: também a conta do MP). Só `main.ts` chama `iniciar`. */
   readonly avisos: EnvioDeAvisos;
   readonly buscarSessao: BuscarSessao;
   /** Acesso ao schema `plataforma` (login, sessão, redefinição, administração). */

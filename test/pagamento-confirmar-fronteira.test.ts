@@ -171,4 +171,11 @@ describe("CF. fronteira da conta a confirmar (PR A, etapa 5; PR B, etapa 2)", ()
     expect(antes).toBeGreaterThanOrEqual(0);
     expect(depois).toBeGreaterThan(antes);
   });
+
+  it("AV-F5. em src/web/, contaParaAviso só aparece em servidor.ts (o aviso lê a conta pela montagem, não pela rota)", () => {
+    const quem = FONTES.filter((f) => f.caminho.startsWith("src/web/"))
+      .filter((f) => f.fonte.includes("contaParaAviso"))
+      .map((f) => f.caminho);
+    expect(quem).toEqual(["src/web/servidor.ts"]);
+  });
 });

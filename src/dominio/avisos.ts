@@ -18,7 +18,7 @@ export const ENVIOS_POR_CHAMADA_MAX = 50;
 
 export type CodigoDeFalhaDeEnvio = "falha_envio" | "prazo";
 export type CodigoDeEncerramento =
-  "empresa_inativa" | "sem_resposta" | "destinatario_inativo" | "mudanca_invalida";
+  "empresa_inativa" | "sem_resposta" | "destinatario_inativo" | "mudanca_invalida" | "sem_efeito";
 
 /** Minutos até a próxima tentativa depois da falha da tentativa `n` (1 a 6); `null` de 7 em diante (termina). */
 export function esperaDepoisDaFalha(tentativa: number): number | null {

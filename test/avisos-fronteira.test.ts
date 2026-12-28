@@ -139,4 +139,30 @@ describe("AV-F. fronteiras de avisos e histórico (PR B)", () => {
     const post = fonte.indexOf("app.post<");
     expect(chamadasDesfazer[0] ?? -1).toBeGreaterThan(post);
   });
+
+  it("AV-F2. a fila e o envio não tocam a conta do MP: sem mp_conexoes, mp_chaves, cofre, seguranca/ nem decifrar", () => {
+    for (const caminho of [FILA, ENVIO]) {
+      const fonte = semComentarios(ler(caminho));
+      expect(fonte, caminho).not.toMatch(
+        /mp_conexoes|mp_chaves|mp-conexoes|seguranca\/|cofre|decifrar/,
+      );
+    }
+  });
+
+  it("AV-F3. dominio/avisos-pagamento.ts só importa zod", () => {
+    for (const caminho of importsDe(ler("src/dominio/avisos-pagamento.ts"))) {
+      expect(caminho, `import proibido: ${caminho}`).toBe("zod");
+    }
+  });
+
+  it("AV-F4. em src/, INSERT INTO public.avisos_email só aparece em ligacao-comum, mudancas-config e mp-conexoes", () => {
+    const quem = arquivosDe("src")
+      .filter((caminho) => /INSERT INTO public\.avisos_email/.test(ler(caminho)))
+      .sort();
+    expect(quem).toEqual([
+      "src/db/ligacao-comum.ts",
+      "src/db/mp-conexoes.ts",
+      "src/db/mudancas-config.ts",
+    ]);
+  });
 });

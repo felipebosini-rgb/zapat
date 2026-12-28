@@ -7,6 +7,7 @@ import {
   RESERVA_MIN,
   TENTATIVAS_MAX,
 } from "../dominio/avisos.ts";
+import { type ConteudoContaMp, lerConteudoContaMp } from "../dominio/avisos-pagamento.ts";
 import { type EmpresaId, parseEmpresaId } from "../dominio/empresa-id.ts";
 import { type ConteudoLigada, lerConteudoLigada } from "../dominio/ligar-secretaria.ts";
 import { descreverItens, type LinhaDaMudanca, lerItens } from "../dominio/mudancas.ts";
@@ -44,12 +45,25 @@ export type Reserva =
       readonly criadoEm: Date;
       readonly fuso: string;
       readonly conteudo: ConteudoLigada;
+    }
+  | {
+      /** O aviso da conta do Mercado Pago (B2a, PR C): o conteúdo vem gravado no aviso; o nome da empresa, da consulta. */
+      readonly tipo: "enviar_pagamento";
+      readonly avisoId: string;
+      readonly tentativa: number;
+      readonly para: string;
+      readonly nomeDoDono: string;
+      readonly empresaNome: string;
+      readonly criadoEm: Date;
+      readonly fuso: string;
+      readonly conteudo: ConteudoContaMp;
     };
 
 /** Os dados de um envio, sem o aviso e a tentativa (esses vêm da reserva). */
 type DadosDoEnvio =
   | Omit<Extract<Reserva, { tipo: "enviar" }>, "avisoId" | "tentativa">
-  | Omit<Extract<Reserva, { tipo: "enviar_ligada" }>, "avisoId" | "tentativa">;
+  | Omit<Extract<Reserva, { tipo: "enviar_ligada" }>, "avisoId" | "tentativa">
+  | Omit<Extract<Reserva, { tipo: "enviar_pagamento" }>, "avisoId" | "tentativa">;
 
 export interface AvisosEmail {
   empresasParaAvisos(): Promise<EmpresaId[]>;
@@ -67,6 +81,13 @@ export interface AvisosEmail {
     codigo: CodigoDeFalhaDeEnvio,
     agora: Date,
   ): Promise<boolean>;
+  /** Encerra um aviso sem envio (`pendente` e a mesma tentativa). `false` = a linha já mudou. */
+  registrarEncerrado(
+    empresaId: EmpresaId,
+    avisoId: string,
+    tentativa: number,
+    codigo: CodigoDeEncerramento,
+  ): Promise<boolean>;
   estadosPorMudanca(
     empresaId: EmpresaId,
     mudancaIds: readonly string[],
@@ -80,7 +101,7 @@ interface AvisoVencido {
   mudanca_id: string | null;
   conta_id: string;
   tentativas: number;
-  tipo: "mudanca" | "ligada";
+  tipo: "mudanca" | "ligada" | "pagamento";
   conteudo: unknown;
   criado_em: Date;
 }
@@ -135,8 +156,8 @@ export function criarAvisosEmail({
           };
 
           // 2. A empresa ainda está ativa (leitura simples, sem trava).
-          const empresa = await tx.query<{ ativo: boolean; fuso_horario: string }>(
-            "SELECT ativo, fuso_horario FROM public.empresas WHERE id = $1",
+          const empresa = await tx.query<{ ativo: boolean; fuso_horario: string; nome: string }>(
+            "SELECT ativo, fuso_horario, nome FROM public.empresas WHERE id = $1",
             [empresaId],
           );
           const linhaEmpresa = empresa.rows[0];
@@ -158,9 +179,24 @@ export function criarAvisosEmail({
             return encerrar("destinatario_inativo");
           }
 
-          // 5. O conteúdo do aviso é legível: o da primeira ligação (gravado no aviso) ou a mudança.
+          // 5. O conteúdo do aviso é legível: o da conta do MP (gravado no aviso), o da primeira ligação
+          // (gravado no aviso) ou a mudança.
           let envio: DadosDoEnvio;
-          if (aviso.tipo === "ligada") {
+          if (aviso.tipo === "pagamento") {
+            const conteudo = lerConteudoContaMp(aviso.conteudo);
+            if (conteudo === null) {
+              return encerrar("mudanca_invalida");
+            }
+            envio = {
+              tipo: "enviar_pagamento",
+              para: dono.email,
+              nomeDoDono: dono.nome,
+              empresaNome: linhaEmpresa.nome,
+              criadoEm: aviso.criado_em,
+              fuso: linhaEmpresa.fuso_horario,
+              conteudo,
+            };
+          } else if (aviso.tipo === "ligada") {
             const conteudo = lerConteudoLigada(aviso.conteudo);
             if (conteudo === null) {
               return encerrar("mudanca_invalida");
@@ -225,6 +261,21 @@ export function criarAvisosEmail({
                 SET estado = 'enviado', enviado_em = $3, erro = NULL
               WHERE id = $1 AND estado = 'pendente' AND tentativas = $2`,
             [avisoId, tentativa, agora],
+          ),
+        { atorId: ATOR_AVISOS },
+      );
+      return r.rowCount === 1;
+    },
+
+    async registrarEncerrado(empresaId, avisoId, tentativa, codigo) {
+      const r = await comEmpresa(
+        empresaId,
+        (tx) =>
+          tx.query(
+            `UPDATE public.avisos_email
+                SET estado = 'falhou', erro = $3
+              WHERE id = $1 AND estado = 'pendente' AND tentativas = $2`,
+            [avisoId, tentativa, codigo],
           ),
         { atorId: ATOR_AVISOS },
       );

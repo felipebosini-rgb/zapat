@@ -1,6 +1,8 @@
 import { ATOR_PAGAMENTO } from "../dominio/atores.ts";
+import type { ContaDoAviso, ConteudoContaMp } from "../dominio/avisos-pagamento.ts";
 import type { ContaId } from "../dominio/conta-id.ts";
 import type { EmpresaId } from "../dominio/empresa-id.ts";
+import { AUTOR_SEM_DONO } from "../dominio/mudancas.ts";
 import {
   ADIAR_PARADA_H,
   type AmbienteMp,
@@ -21,7 +23,7 @@ import { ErroPagamentos } from "./pagamentos.ts";
  * cima, que chama estas funções com as credenciais já lidas.
  *
  * Ordem das travas (nunca voltar atrás): empresa, autorização, conexões (por id), chaves, cobranças,
- * devoluções.
+ * devoluções, avisos_email.
  * Toda hora vem do banco (`clock_timestamp()`), nunca do Node. Erro inesperado vira `ErroPagamentos`
  * com código fixo; a mensagem do banco nunca é lida nem sai.
  *
@@ -224,6 +226,11 @@ export interface MpConexoes {
   marcarSemAcesso(empresaId: EmpresaId, conexaoId: string, versao: number): Promise<boolean>;
   /** Apaga a chave de uma conta encerrada, quando não há nada pendente dela. */
   apagarChave(empresaId: EmpresaId, conexaoId: string): Promise<ResultadoApagar>;
+  /**
+   * A conta como está agora, para o aviso (sem ator: só leitura). Nunca lê a chave de acesso nem a de
+   * renovação. `null` se a conexão não existe nesta empresa.
+   */
+  contaParaAviso(empresaId: EmpresaId, conexaoId: string): Promise<ContaDoAviso | null>;
 }
 
 export interface OpcoesMpConexoes {
@@ -419,6 +426,36 @@ function prazoAcabouAoConfirmar(erro: unknown): boolean {
   return e?.code === "23514" && e.constraint === "mp_autorizacoes_confirmar_no_prazo";
 }
 
+/** Nome do dono que fez a mudança, como o aviso mostra. Quem não é dono ativo: `AUTOR_SEM_DONO`. */
+async function nomeDoAutor(tx: Transacao, contaId: ContaId): Promise<string> {
+  const { rows } = await tx.query<{ nome: string }>(
+    "SELECT nome FROM app.donos_da_empresa() WHERE conta_id = $1",
+    [contaId],
+  );
+  return rows[0]?.nome ?? AUTOR_SEM_DONO;
+}
+
+/**
+ * Um aviso por dono ativo, na transação da mudança. `menos`: donos que já têm um que serve. O
+ * `ON CONFLICT` faz a mesma chave não gravar duas vezes (a recusa que se repete, por exemplo).
+ */
+async function avisarDonos(
+  tx: Transacao,
+  empresaId: EmpresaId,
+  chave: string,
+  conteudo: ConteudoContaMp,
+  menos: readonly string[] = [],
+): Promise<void> {
+  await tx.query(
+    `INSERT INTO public.avisos_email (empresa_id, conta_id, tipo, conteudo, chave)
+     SELECT $1::uuid, d.conta_id, 'pagamento', $2::jsonb, $3::text
+       FROM app.donos_da_empresa() d
+      WHERE d.conta_id <> ALL ($4::uuid[])
+     ON CONFLICT (empresa_id, conta_id, chave) WHERE tipo = 'pagamento' DO NOTHING`,
+    [empresaId, JSON.stringify(conteudo), chave, [...menos]],
+  );
+}
+
 /** A conta a ligar, em cifra (`mp_chaves.*` e `mp_conexoes.rotulo`) e em claro (mp_usuario, ambiente). */
 interface ContaParaLigar {
   readonly mpUsuario: string;
@@ -436,8 +473,21 @@ async function ligarNaTransacao(
   empresaId: EmpresaId,
   contaId: ContaId,
   conta: ContaParaLigar,
-): Promise<{ readonly conexaoId: string; readonly trocou: boolean }> {
+): Promise<{
+  readonly conexaoId: string;
+  readonly trocou: boolean;
+  /** Número da conta que saiu (ligada, ou sem acesso se não havia ligada). `null`: nenhuma saiu. */
+  readonly anterior: string | null;
+}> {
   const conexoes = await travarConexoes(tx, empresaId);
+
+  // A conta que sai, lida da lista travada: a ligada, se houver; senão a sem acesso. A mesma conta
+  // não conta (ela revive abaixo, não troca).
+  const outra = (c: LinhaConexaoTravada): boolean =>
+    !(c.mp_usuario === conta.mpUsuario && c.ambiente === conta.ambiente);
+  const saiu =
+    conexoes.find((c) => c.estado === "ligada" && outra(c)) ??
+    conexoes.find((c) => c.estado === "sem_acesso" && outra(c));
 
   // As outras contas saem antes (o índice único só aceita uma ligada). Guardam a chave
   // mais 30 dias, para um pagamento ou aviso tardio ainda poder ser devolvido.
@@ -530,7 +580,7 @@ async function ligarNaTransacao(
     [empresaId, conexaoId],
   );
 
-  return { conexaoId, trocou: (trocadas ?? 0) > 0 };
+  return { conexaoId, trocou: (trocadas ?? 0) > 0, anterior: saiu?.mp_usuario ?? null };
 }
 
 /**
@@ -618,7 +668,8 @@ export function criarMpConexoes({ comEmpresa, cofre }: OpcoesMpConexoes): MpCone
           async (tx) => {
             // Duas ligações da mesma empresa ficam em fila aqui.
             await travarEmpresa(tx, empresaId, "NO KEY UPDATE");
-            return ligarNaTransacao(tx, empresaId, contaId, {
+            // Sem aviso: quem liga assim são só os testes. A confirmação é a que grava o aviso.
+            const ligada = await ligarNaTransacao(tx, empresaId, contaId, {
               mpUsuario: credencial.mpUsuario,
               ambiente: credencial.ambiente,
               acessoCifrado,
@@ -626,6 +677,7 @@ export function criarMpConexoes({ comEmpresa, cofre }: OpcoesMpConexoes): MpCone
               expiraEmSegundos: credencial.expiraEmSegundos,
               rotuloCifrado: null,
             });
+            return { conexaoId: ligada.conexaoId, trocou: ligada.trocou };
           },
           { atorId: contaId },
         );
@@ -807,6 +859,28 @@ export function criarMpConexoes({ comEmpresa, cofre }: OpcoesMpConexoes): MpCone
               });
               // Depois de ligar: o gatilho procura a conexão desta conta nesta mesma transação.
               await resolverAutorizacao(tx, empresaId, id, "confirmada");
+              // O aviso sai na mesma transação: se ele falha, a ligação também volta.
+              const conteudo: ConteudoContaMp =
+                ligada.anterior === null
+                  ? {
+                      evento: "ligada",
+                      conexaoId: ligada.conexaoId,
+                      contaNumero: l.mp_usuario,
+                      autorNome: await nomeDoAutor(tx, dados.contaId),
+                    }
+                  : {
+                      evento: "trocada",
+                      conexaoId: ligada.conexaoId,
+                      contaNumero: l.mp_usuario,
+                      autorNome: await nomeDoAutor(tx, dados.contaId),
+                      contaAnterior: ligada.anterior,
+                    };
+              await avisarDonos(
+                tx,
+                empresaId,
+                `${conteudo.evento}:${ligada.conexaoId}:${id}`,
+                conteudo,
+              );
               return { tipo: "ligada", conexaoId: ligada.conexaoId, trocou: ligada.trocou };
             },
             { atorId: dados.contaId },
@@ -873,14 +947,36 @@ export function criarMpConexoes({ comEmpresa, cofre }: OpcoesMpConexoes): MpCone
           async (tx) => {
             await travarEmpresa(tx, empresaId, "SHARE");
             await travarConexoes(tx, empresaId);
-            const { rowCount } = await tx.query(
+            const { rows } = await tx.query<{
+              id: string;
+              mp_usuario: string;
+              versao: number | null;
+            }>(
               `UPDATE public.mp_conexoes
                   SET estado = 'encerrando',
                       apagar_chave_em = clock_timestamp() + make_interval(days => $2::integer)
-                WHERE empresa_id = $1 AND estado IN ('ligada', 'sem_acesso')`,
+                WHERE empresa_id = $1 AND estado IN ('ligada', 'sem_acesso')
+                RETURNING id, mp_usuario,
+                  (SELECT k.versao FROM public.mp_chaves k
+                    WHERE k.empresa_id = mp_conexoes.empresa_id AND k.conexao_id = mp_conexoes.id)
+                    AS versao`,
               [empresaId, DIAS_GUARDA_CHAVE],
             );
-            return (rowCount ?? 0) > 0;
+            if (rows.length === 0) {
+              return false;
+            }
+            // Um aviso por conexão desligada. A versão da chave no nome: religar e desligar de novo
+            // gera outro aviso; sem chave (versão nula), vale 0.
+            const autorNome = await nomeDoAutor(tx, contaId);
+            for (const c of rows) {
+              await avisarDonos(tx, empresaId, `desligada:${c.id}:${c.versao ?? 0}`, {
+                evento: "desligada",
+                conexaoId: c.id,
+                contaNumero: c.mp_usuario,
+                autorNome,
+              });
+            }
+            return true;
           },
           { atorId: contaId },
         ),
@@ -1162,6 +1258,14 @@ export function criarMpConexoes({ comEmpresa, cofre }: OpcoesMpConexoes): MpCone
                   WHERE empresa_id = $1 AND id = $2`,
                 [empresaId, conexaoId],
               );
+              // Só quando a conta estava ligada: encerrando ou sem acesso não gera aviso de problema.
+              if (conexao.estado === "ligada") {
+                await avisarDonos(tx, empresaId, `problema:${conexaoId}:${reserva.versao}-r`, {
+                  evento: "problema",
+                  conexaoId,
+                  contaNumero: conexao.mp_usuario,
+                });
+              }
             }
             return true;
           },
@@ -1190,10 +1294,28 @@ export function criarMpConexoes({ comEmpresa, cofre }: OpcoesMpConexoes): MpCone
               return false;
             }
             if (conexao.estado === "ligada") {
+              // Quem já tem um aviso de recusa pendente (que o envio ainda não pegou) não recebe outro.
+              // A condição `tentativas = 0` fica nesta consulta: se o envio pega a linha agora, esta
+              // espera, relê, e a linha deixa de contar.
+              const { rows: pendentes } = await tx.query<{ conta_id: string }>(
+                `SELECT conta_id FROM public.avisos_email
+                  WHERE empresa_id = $1 AND tipo = 'pagamento' AND starts_with(chave, $2)
+                    AND estado = 'pendente' AND tentativas = 0
+                  ORDER BY id
+                    FOR UPDATE`,
+                [empresaId, `problema:${conexaoId}:`],
+              );
               await tx.query(
                 `UPDATE public.mp_conexoes SET estado = 'sem_acesso', problema = 'sem_acesso'
                   WHERE empresa_id = $1 AND id = $2`,
                 [empresaId, conexaoId],
+              );
+              await avisarDonos(
+                tx,
+                empresaId,
+                `problema:${conexaoId}:${versao}-s`,
+                { evento: "problema", conexaoId, contaNumero: conexao.mp_usuario },
+                pendentes.map((p) => p.conta_id),
               );
               return true;
             }
@@ -1282,6 +1404,40 @@ export function criarMpConexoes({ comEmpresa, cofre }: OpcoesMpConexoes): MpCone
           { atorId: ATOR_PAGAMENTO },
         ),
       );
+    },
+
+    contaParaAviso(empresaId, conexaoId) {
+      const id = lerUuid(conexaoId);
+      if (id === null) {
+        return Promise.resolve(null);
+      }
+      return executar(async () => {
+        const cifrador = await cofre.daEmpresa(empresaId);
+        return comEmpresa(empresaId, async (tx) => {
+          const { rows } = await tx.query<{
+            estado: ContaDoAviso["estado"];
+            problema: string | null;
+            rotulo: Buffer | null;
+            expira_em: Date | null;
+          }>(
+            `SELECT m.estado, m.problema, m.rotulo, c.expira_em
+               FROM public.mp_conexoes m
+               LEFT JOIN public.mp_chaves c ON c.empresa_id = m.empresa_id AND c.conexao_id = m.id
+              WHERE m.empresa_id = $1 AND m.id = $2`,
+            [empresaId, id],
+          );
+          const l = rows[0];
+          if (l === undefined) {
+            return null;
+          }
+          return {
+            estado: l.estado,
+            problema: l.problema,
+            expiraEm: l.expira_em,
+            rotulo: decifrarRotulo(cifrador, "mp_conexoes.rotulo", l.rotulo),
+          };
+        });
+      });
     },
   };
 }

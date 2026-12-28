@@ -1,3 +1,4 @@
+import type { RecebeAgora } from "../dominio/avisos-pagamento.ts";
 import { formatarReais } from "../dominio/dinheiro.ts";
 import { type ConteudoLigada, linhaDoServico } from "../dominio/ligar-secretaria.ts";
 import type { LinhaDaMudanca } from "../dominio/mudancas.ts";
@@ -207,6 +208,155 @@ ${linhaLimite === null ? "" : html`<p>${linhaLimite}</p>`}
   return {
     para: d.para,
     assunto: ASSUNTO_SECRETARIA_LIGADA,
+    texto,
+    html: corpo.valor,
+  };
+}
+
+/** Assuntos fixos dos avisos da conta do Mercado Pago (B2a, PR C), por tipo de fato: nada de dado neles. */
+export const ASSUNTOS_CONTA_MERCADO_PAGO = {
+  ligada: "Conta do Mercado Pago ligada",
+  trocada: "Conta do Mercado Pago trocada",
+  desligada: "Conta do Mercado Pago desligada",
+  vai_parar: "O Mercado Pago não renovou a ligação da sua conta",
+  parou: "Sua conta do Mercado Pago parou de cobrar",
+  problema_geral: "Problema na ligação com o Mercado Pago",
+} as const;
+
+/** Última linha do meio da conta ligada, conforme ela ainda recebe na hora do envio. */
+const RECEBE_LIGADA: Record<RecebeAgora, string> = {
+  sim: "Os pagamentos feitos ao reservar vão para essa conta.",
+  nao: "Nenhuma cobrança nova vai para essa conta. Veja a situação atual em Pagamento.",
+  desconhecido: "Veja em Pagamento qual conta recebe agora.",
+};
+
+/** Início da última linha do meio da conta trocada (a devolução vem depois, na mesma linha). */
+const RECEBE_TROCADA: Record<RecebeAgora, string> = {
+  sim: "Os novos pagamentos vão para a conta nova.",
+  nao: "Nenhuma cobrança nova vai para a conta nova. Veja a situação atual em Pagamento.",
+  desconhecido: "Veja em Pagamento qual conta recebe agora.",
+};
+
+/** Só vale com a conta anterior com acesso: sem acesso, ela não devolve (`contaParada`, `db/devolucoes.ts`). */
+const DEVOLUCOES_DA_ANTERIOR =
+  "As devoluções de pagamentos já feitos continuam saindo da conta anterior, enquanto ela tiver acesso.";
+
+const FRASE_DESLIGAR =
+  "Se não foi você, entre no painel, troque a senha e desligue a conta em Pagamento.";
+const FRASE_CONFERIR =
+  "Se não foi você, entre no painel, troque a senha e confira a conta em Pagamento.";
+
+/**
+ * O que aconteceu com a conta. `ate` é a data em que a conta para, já no fuso da empresa. `recebe`
+ * diz se a conta ainda recebe na hora do envio: só então o aviso afirma para onde vai o dinheiro.
+ */
+export type FatoDaConta =
+  | { readonly tipo: "ligada"; readonly autorNome: string; readonly recebe: RecebeAgora }
+  | {
+      readonly tipo: "trocada";
+      readonly autorNome: string;
+      readonly contaAnterior: string;
+      readonly recebe: RecebeAgora;
+    }
+  | { readonly tipo: "desligada"; readonly autorNome: string }
+  | { readonly tipo: "vai_parar"; readonly ate: string | null }
+  | { readonly tipo: "parou" }
+  | { readonly tipo: "problema_geral" };
+
+export interface DadosContaMercadoPago {
+  readonly para: string;
+  readonly nome: string;
+  readonly empresaNome: string;
+  /** Quando aconteceu, já formatado no fuso da empresa ("05/01/2027 às 09:30"). */
+  readonly quando: string;
+  readonly contaNumero: string;
+  /** Nome da conta (já com o número mascarado, como `Maria Souza (m***@…)`); `null` = sem nome. */
+  readonly rotulo: string | null;
+  readonly fato: FatoDaConta;
+  readonly painelUrlBase: string;
+}
+
+/**
+ * Aviso da conta do Mercado Pago (B2a, PR C): diz o que aconteceu com a conta da empresa e leva ao
+ * painel. Todo dado passa por `sanear` e pelo `html` (escapado). A frase "Se não foi você" só vai
+ * quando a conta foi ligada, trocada ou desligada por alguém.
+ */
+export function modeloContaMercadoPago(d: DadosContaMercadoPago): MensagemEmail {
+  const nome = sanear(d.nome);
+  const empresa = sanear(d.empresaNome);
+  const quando = sanear(d.quando);
+  const numero = sanear(d.contaNumero);
+  const conta = d.rotulo === null ? `número ${numero}` : `${sanear(d.rotulo)}, número ${numero}`;
+  const fato = d.fato;
+  const meio: string[] = (() => {
+    switch (fato.tipo) {
+      case "ligada":
+        return [
+          `${sanear(fato.autorNome)} ligou uma conta do Mercado Pago na empresa ${empresa}, em ${quando}.`,
+          `Conta: ${conta}.`,
+          RECEBE_LIGADA[fato.recebe],
+        ];
+      case "trocada":
+        return [
+          `${sanear(fato.autorNome)} trocou a conta do Mercado Pago da empresa ${empresa}, em ${quando}.`,
+          `Conta nova: ${conta}.`,
+          `Conta anterior: número ${sanear(fato.contaAnterior)}.`,
+          `${RECEBE_TROCADA[fato.recebe]} ${DEVOLUCOES_DA_ANTERIOR}`,
+        ];
+      case "desligada":
+        return [
+          `${sanear(fato.autorNome)} desligou a conta do Mercado Pago da empresa ${empresa}, em ${quando}.`,
+          `Conta: ${conta}.`,
+          'Serviços "Paga ao reservar" deixam de ser marcados pelo link e pela secretária até uma conta ser ligada.',
+        ];
+      case "vai_parar":
+        return [
+          `O Mercado Pago não renovou a ligação da conta da empresa ${empresa}. O problema apareceu em ${quando}.`,
+          `Conta: ${conta}.`,
+          fato.ate === null
+            ? "Ligue a conta de novo para não parar de cobrar."
+            : `Ligue a conta de novo antes de ${sanear(fato.ate)} para não parar de cobrar.`,
+        ];
+      case "parou":
+        return [
+          `A conta do Mercado Pago da empresa ${empresa} parou de cobrar. O problema apareceu em ${quando}.`,
+          `Conta: ${conta}.`,
+          'Serviços "Paga ao reservar" não são marcados pelo link nem pela secretária até a conta ser ligada de novo.',
+        ];
+      case "problema_geral":
+        return [
+          `A ligação da empresa ${empresa} com o Mercado Pago teve um problema. Ele apareceu em ${quando}.`,
+          `Conta: ${conta}.`,
+          "Abra Pagamento no painel para ver a situação.",
+        ];
+    }
+  })();
+  // Ligada ou trocada que já não recebe: a conta não é mais a que está ligada, e a frase é a de desligada.
+  const fraseFinal =
+    fato.tipo === "ligada" || fato.tipo === "trocada"
+      ? fato.recebe === "nao"
+        ? FRASE_CONFERIR
+        : FRASE_DESLIGAR
+      : fato.tipo === "desligada"
+        ? FRASE_CONFERIR
+        : null;
+  const link = new URL("/painel/pagamento", d.painelUrlBase).toString();
+  const texto = [
+    `Olá, ${nome}.`,
+    "",
+    ...meio.flatMap((l) => [l, ""]),
+    "Para ver a conta, entre no painel:",
+    link,
+    ...(fraseFinal === null ? [] : ["", fraseFinal]),
+  ].join("\n");
+  const corpo = html`<p>Olá, ${nome}.</p>
+${meio.map((l) => html`<p>${l}</p>`)}
+<p>Para ver a conta, entre no painel:</p>
+<p><a href="${link}">Abrir Pagamento</a></p>
+${fraseFinal === null ? "" : html`<p>${fraseFinal}</p>`}`;
+  return {
+    para: d.para,
+    assunto: ASSUNTOS_CONTA_MERCADO_PAGO[fato.tipo],
     texto,
     html: corpo.valor,
   };
