@@ -7,7 +7,7 @@ import { type ContaId, parseContaId } from "../../src/dominio/conta-id.ts";
 import type { EmpresaId } from "../../src/dominio/empresa-id.ts";
 import { provedorDoAmbiente } from "../../src/seguranca/chave-mestra.ts";
 import { type Ambiente, comoDonoAtor } from "./agenda.ts";
-import { inserirPagamento, type Mundo } from "./pagamento.ts";
+import { cifradoFalso, inserirPagamento, type Mundo } from "./pagamento.ts";
 
 /** Ferramentas das conexões, conferências e devoluções do Mercado Pago no banco (fatia B1, PR B). Sem rede. */
 
@@ -172,4 +172,93 @@ export function devolucaoVencida(
 /** Mundo de pagamento com a conexão trocada pela que `ligar` devolveu (que tem chave). */
 export function comConexao(m: Mundo, conexaoId: string): Mundo {
   return { ...m, conexao: conexaoId };
+}
+
+/**
+ * Uma tentativa de ligar no passo pedido, gravada pelo app com SQL direto (chaves de mentira, no
+ * formato cifrado): para provar o gatilho e os CHECKs sem passar pelas funções de `mp-conexoes`.
+ */
+export async function autorizacaoNoPasso(
+  a: Ambiente,
+  empresa: EmpresaId,
+  conta: ContaId,
+  passo: "criada" | "usada" | "autorizada",
+  o: { mpUsuario?: string; ambiente?: "teste" | "producao" } = {},
+): Promise<string> {
+  return a.comEmpresa(
+    empresa,
+    async (tx) => {
+      const { rows } = await tx.query<{ id: string }>(
+        `INSERT INTO public.mp_autorizacoes
+           (empresa_id, conta_id, estado_hash, sessao_hash, verificador, expira_em)
+         VALUES ($1, $2, $3, $4, $5, now() + interval '5 minutes')
+         RETURNING id`,
+        [empresa, conta, sessaoDeTeste(), sessaoDeTeste(), cifradoFalso()],
+      );
+      const id = rows[0]?.id ?? "";
+      if (passo !== "criada") {
+        await tx.query(
+          "UPDATE public.mp_autorizacoes SET usada_em = clock_timestamp() WHERE id = $1",
+          [id],
+        );
+      }
+      if (passo === "autorizada") {
+        await tx.query(
+          `UPDATE public.mp_autorizacoes
+              SET mp_usuario = $2, ambiente = $3, acesso = $4, renovacao = $5,
+                  conta_rotulo = $6, chave_expira_em = clock_timestamp() + interval '180 days'
+            WHERE id = $1`,
+          [
+            id,
+            o.mpUsuario ?? "222",
+            o.ambiente ?? "producao",
+            cifradoFalso(),
+            cifradoFalso(),
+            cifradoFalso(),
+          ],
+        );
+      }
+      return id;
+    },
+    { atorId: conta },
+  );
+}
+
+/** Como dono: a espera fica `segundos` mais velha (autorizada_em e confirmar_ate juntos, pelo CHECK). */
+export async function recuarEspera(
+  a: Ambiente,
+  empresa: EmpresaId,
+  id: string,
+  segundos: number,
+): Promise<void> {
+  await comoDonoAtor(a.dono, empresa, a.ator, async (c) => {
+    await c.query("ALTER TABLE public.mp_autorizacoes DISABLE TRIGGER mp_autorizacoes_2_transicao");
+    await c.query(
+      `UPDATE public.mp_autorizacoes
+          SET autorizada_em = autorizada_em - make_interval(secs => $3::double precision),
+              confirmar_ate = confirmar_ate - make_interval(secs => $3::double precision)
+        WHERE empresa_id = $1 AND id = $2`,
+      [empresa, id, segundos],
+    );
+    await c.query("ALTER TABLE public.mp_autorizacoes ENABLE TRIGGER mp_autorizacoes_2_transicao");
+  });
+}
+
+/** Como dono: a chave de acesso da espera vence daqui a `segundos` (negativo: já venceu). */
+export async function vencerChaveDaEspera(
+  a: Ambiente,
+  empresa: EmpresaId,
+  id: string,
+  segundos = -1,
+): Promise<void> {
+  await comoDonoAtor(a.dono, empresa, a.ator, async (c) => {
+    await c.query("ALTER TABLE public.mp_autorizacoes DISABLE TRIGGER mp_autorizacoes_2_transicao");
+    await c.query(
+      `UPDATE public.mp_autorizacoes
+          SET chave_expira_em = clock_timestamp() + make_interval(secs => $3::double precision)
+        WHERE empresa_id = $1 AND id = $2`,
+      [empresa, id, segundos],
+    );
+    await c.query("ALTER TABLE public.mp_autorizacoes ENABLE TRIGGER mp_autorizacoes_2_transicao");
+  });
 }

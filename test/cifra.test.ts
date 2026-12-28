@@ -21,6 +21,10 @@ const TODOS_OS_CAMPOS: readonly CampoCifrado[] = [
   "mp_chaves.acesso",
   "mp_chaves.renovacao",
   "mp_autorizacoes.verificador",
+  "mp_autorizacoes.acesso",
+  "mp_autorizacoes.renovacao",
+  "mp_autorizacoes.conta_rotulo",
+  "mp_conexoes.rotulo",
 ];
 
 function cifradorDe(empresa: EmpresaId, dek = randomBytes(32), versao = 1): CifradorEmpresa {
