@@ -946,9 +946,13 @@ describe("FA1: controles do Mercado Pago falso", () => {
     ).rejects.toMatchObject({
       codigo: "sem_rede",
     });
+    await expect(falso.consultarConta(dono.acesso)).rejects.toMatchObject({
+      codigo: "sem_rede",
+    });
     expect(falso.controle.chamadas.consultarPagamento).toBe(1);
     expect(falso.controle.chamadas.renovar).toBe(1);
     expect(falso.controle.chamadas.devolver).toBe(1);
+    expect(falso.controle.chamadas.consultarConta).toBe(1);
   });
 
   it("demora respeita o sinal: cancelar no meio dá prazo", async () => {
@@ -971,5 +975,179 @@ describe("FA1: controles do Mercado Pago falso", () => {
     await expect(falso.consultarPagamento(dono.acesso, "1", controle.signal)).rejects.toMatchObject(
       { codigo: "prazo" },
     );
+  });
+});
+
+describe("A16: consultarConta (adaptador real)", () => {
+  /** Texto que só o perfil do MP tem (endereço, telefone e documento): não pode sair do resultado. */
+  const MARCA_DO_PERFIL = "PERFIL-DE-MP-NAO-PODE-SAIR";
+  const PERFIL = {
+    id: 111,
+    first_name: "Maria",
+    last_name: "Souza",
+    nickname: "MARIA22",
+    email: "maria@exemplo.com.br",
+    address: { street_name: MARCA_DO_PERFIL, zip_code: MARCA_DO_PERFIL },
+    phone: { area_code: "11", number: MARCA_DO_PERFIL },
+    identification: { type: "CPF", number: MARCA_DO_PERFIL },
+  };
+
+  it("devolve só os quatro campos; endereço, telefone e documento não entram", async () => {
+    const g = gravador(() => resposta(200, PERFIL));
+    const conta = await mp(g.buscar).consultarConta("APP_USR-acesso");
+    expect(conta).toEqual({
+      mpUsuario: "111",
+      nome: "Maria Souza",
+      apelido: "MARIA22",
+      email: "maria@exemplo.com.br",
+    });
+    expect(JSON.stringify(conta)).not.toContain(MARCA_DO_PERFIL);
+  });
+
+  it("pedido: GET /users/me com o Authorization, sem corpo e sem seguir redirecionamento", async () => {
+    const g = gravador(() => resposta(200, PERFIL));
+    await mp(g.buscar).consultarConta("APP_USR-acesso");
+    const [c] = g.chamadas;
+    expect(c?.url).toBe("https://api.mercadopago.com/users/me");
+    expect(c?.init.method).toBe("GET");
+    expect(c?.init.body).toBeUndefined();
+    expect(c?.init.redirect).toBe("error");
+    expect(cabecalhosDe(c?.init ?? {})).toEqual({ Authorization: "Bearer APP_USR-acesso" });
+  });
+
+  it("só o id: nome, apelido e e-mail nulos", async () => {
+    const g = gravador(() => resposta(200, { id: "111" }));
+    await expect(mp(g.buscar).consultarConta("APP_USR-acesso")).resolves.toEqual({
+      mpUsuario: "111",
+      nome: null,
+      apelido: null,
+      email: null,
+    });
+  });
+
+  it("campos de tipo errado viram nulo e a chamada segue: sobrenome vira o nome", async () => {
+    const g = gravador(() =>
+      resposta(200, { id: 111, first_name: 5, last_name: "Souza", nickname: {}, email: ["x"] }),
+    );
+    await expect(mp(g.buscar).consultarConta("APP_USR-acesso")).resolves.toEqual({
+      mpUsuario: "111",
+      nome: "Souza",
+      apelido: null,
+      email: null,
+    });
+  });
+
+  it("nome com espaço nas pontas; sobrenome só de espaço não entra", async () => {
+    const g = gravador(() => resposta(200, { id: 111, first_name: " Maria ", last_name: "  " }));
+    await expect(mp(g.buscar).consultarConta("APP_USR-acesso")).resolves.toMatchObject({
+      nome: "Maria",
+    });
+  });
+
+  it.each([
+    ["sem id", { first_name: "Maria" }],
+    ["id com letra", { id: "12a" }],
+    ["id decimal", { id: 1.5 }],
+    ["corpo em forma de lista", []],
+    ["corpo que não é JSON", `<html>${MARCA_DO_PERFIL}`],
+  ])("%s: resposta_invalida, sem vazamento", async (_descricao, corpo) => {
+    const g = gravador(() => resposta(200, corpo));
+    const erro = await erroDe(mp(g.buscar).consultarConta("APP_USR-acesso"));
+    expect(erro.codigo).toBe("resposta_invalida");
+    semVazamento(erro);
+  });
+
+  it.each<[number, CodigoErroMp]>([
+    [401, "sem_acesso"],
+    [404, "recusado"],
+    [429, "limite"],
+    [500, "sem_rede"],
+  ])("status %i: %s, sem vazamento", async (status, codigo) => {
+    const g = gravador(() => resposta(status, { message: MARCA_DO_PERFIL }));
+    const erro = await erroDe(mp(g.buscar).consultarConta("APP_USR-acesso"));
+    expect(erro.codigo).toBe(codigo);
+    semVazamento(erro);
+  });
+
+  it("resposta que não chega: prazo", async () => {
+    const buscar = (() => new Promise<Response>(() => undefined)) as unknown as typeof fetch;
+    const erro = await erroDe(mp(buscar, { prazoMs: 50 }).consultarConta("APP_USR-acesso"));
+    expect(erro.codigo).toBe("prazo");
+  });
+});
+
+describe("FA2: consultarConta do Mercado Pago falso", () => {
+  it("sem configurar: só o número, e nome, apelido e e-mail nulos", async () => {
+    const falso = criarMercadoPagoFalso();
+    const dono = falso.controle.credencial("111");
+    await expect(falso.consultarConta(dono.acesso)).resolves.toEqual({
+      mpUsuario: "111",
+      nome: null,
+      apelido: null,
+      email: null,
+    });
+  });
+
+  it("definirConta: devolve o nome e os outros nulos; de novo só com o apelido, o nome some", async () => {
+    const falso = criarMercadoPagoFalso();
+    const dono = falso.controle.credencial("111");
+    falso.controle.definirConta("111", { nome: "Maria Souza" });
+    await expect(falso.consultarConta(dono.acesso)).resolves.toEqual({
+      mpUsuario: "111",
+      nome: "Maria Souza",
+      apelido: null,
+      email: null,
+    });
+    falso.controle.definirConta("111", { apelido: "MARIA22" });
+    await expect(falso.consultarConta(dono.acesso)).resolves.toEqual({
+      mpUsuario: "111",
+      nome: null,
+      apelido: "MARIA22",
+      email: null,
+    });
+  });
+
+  it("acesso revogado e acesso desconhecido: sem_acesso", async () => {
+    const falso = criarMercadoPagoFalso();
+    const dono = falso.controle.credencial("111");
+    falso.controle.revogar(dono.acesso);
+    await expect(falso.consultarConta(dono.acesso)).rejects.toMatchObject({
+      codigo: "sem_acesso",
+    });
+    await expect(falso.consultarConta("acesso-que-nao-existe")).rejects.toMatchObject({
+      codigo: "sem_acesso",
+    });
+  });
+
+  it("falhaDaConta: consultarConta dá o código; as outras chamadas seguem", async () => {
+    const falso = criarMercadoPagoFalso();
+    const dono = falso.controle.credencial("111");
+    falso.controle.falhaDaConta = "limite";
+    await expect(falso.consultarConta(dono.acesso)).rejects.toMatchObject({ codigo: "limite" });
+    await expect(falso.buscarPorReferencia(dono.acesso, "ref-x")).resolves.toMatchObject({
+      pagamentos: [],
+    });
+    falso.controle.falhaDaConta = null;
+    await expect(falso.consultarConta(dono.acesso)).resolves.toMatchObject({ mpUsuario: "111" });
+  });
+
+  it("outroIdDaConta: mpUsuario é o outro número; o nome continua o da conta", async () => {
+    const falso = criarMercadoPagoFalso();
+    const dono = falso.controle.credencial("111");
+    falso.controle.definirConta("111", { nome: "Maria Souza" });
+    falso.controle.outroIdDaConta = "999";
+    await expect(falso.consultarConta(dono.acesso)).resolves.toMatchObject({
+      mpUsuario: "999",
+      nome: "Maria Souza",
+    });
+  });
+
+  it("chamadas.consultarConta conta cada chamada, com falha ou não", async () => {
+    const falso = criarMercadoPagoFalso();
+    const dono = falso.controle.credencial("111");
+    await falso.consultarConta(dono.acesso);
+    falso.controle.falhaDaConta = "recusado";
+    await expect(falso.consultarConta(dono.acesso)).rejects.toMatchObject({ codigo: "recusado" });
+    expect(falso.controle.chamadas.consultarConta).toBe(2);
   });
 });

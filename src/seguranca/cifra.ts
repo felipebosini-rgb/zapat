@@ -63,7 +63,12 @@ export type CampoCifrado =
   // o verificador PKCE da tentativa de ligar a conta.
   | "mp_chaves.acesso"
   | "mp_chaves.renovacao"
-  | "mp_autorizacoes.verificador";
+  | "mp_autorizacoes.verificador"
+  // Conta a confirmar (B2a, PR A): chaves e nome da conta autorizada, e o nome da conta ligada.
+  | "mp_autorizacoes.acesso"
+  | "mp_autorizacoes.renovacao"
+  | "mp_autorizacoes.conta_rotulo"
+  | "mp_conexoes.rotulo";
 
 export type CodigoErroCifra =
   "formato_invalido" | "versao_desconhecida" | "autenticacao_falhou" | "chave_mestra_desconhecida";

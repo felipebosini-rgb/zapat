@@ -41,6 +41,7 @@ const FUNCOES_DA_APP = [
   "permite_marcar_link(bytea)",
   "redefinir_senha(bytea,text)",
   "registrar_falha_login(uuid,uuid)",
+  "registrar_senha_de_novo(bytea,uuid,boolean)",
   "reservar_tentativa_login(bytea,inet)",
   "sessao_por_token(bytea)",
 ];

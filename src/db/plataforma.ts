@@ -167,6 +167,11 @@ export interface Plataforma {
   /** Registra o evento de falha de uma tentativa reservada; `contaId` só vai ao evento de acesso. */
   registrarFalhaLogin(tentativaId: string, contaId?: string | null): Promise<void>;
   /**
+   * Registra a senha pedida de novo numa sessão já aberta. A conta sai da sessão e o IP, da
+   * tentativa reservada. Sessão inválida ou tentativa inexistente: não grava nada.
+   */
+  registrarSenhaDeNovo(sessaoHash: Buffer, tentativaId: string, ok: boolean): Promise<void>;
+  /**
    * Abre sessão depois de a senha ser verificada. `null` se a conta não existe, está inativa,
    * sem senha ou se o hash gravado não é mais o `hashVerificado`. Limites por papel:
    * dono/funcionário 3 dias ocioso e 14 dias total; admin 2 h e 12 h.
@@ -342,6 +347,14 @@ export function criarPlataforma(executor: Executor): Plataforma {
 
     async registrarFalhaLogin(tentativaId, contaId = null) {
       await consultar("SELECT plataforma.registrar_falha_login($1, $2)", [tentativaId, contaId]);
+    },
+
+    async registrarSenhaDeNovo(sessaoHash, tentativaId, ok) {
+      await consultar("SELECT plataforma.registrar_senha_de_novo($1, $2, $3)", [
+        exigirHash32(sessaoHash, "sessaoHash"),
+        tentativaId,
+        exigirBooleano(ok, "ok"),
+      ]);
     },
 
     async abrirSessao(e) {

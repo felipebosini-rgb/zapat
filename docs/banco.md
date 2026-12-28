@@ -206,7 +206,7 @@ Toda função do schema (as de interface e as internas) segue, e o teste C2 conf
 5. `app.empresa_id`: a função que precisa de contexto de empresa (as que tocam `public.empresas` ou `public.auditoria`, que têm `FORCE RLS` até para o dono: `criar_empresa`, `empresa_existe` e, desde a 1.3b, `empresa_do_link`, `gerar_link`, `definir_link_ativo`, `definir_precos_link`) guarda o valor anterior, define o da empresa só durante a chamada e **restaura** antes de sair (teste C4). Não dá para usar `SET app.empresa_id = ''` na definição da função: o PostgreSQL recusa parâmetro personalizado ali para quem não é superusuário (`permission denied to set parameter`). Se a função falhar, a transação (ou o savepoint) desfaz o contexto também.
 6. Erros previstos usam SQLSTATE fixos, traduzidos em `src/db/plataforma.ts`: `42501` sem permissão, `P0002` empresa inexistente, `22023`/`23514` dado inválido, `23505` em `contas_email_key` e-mail repetido.
 
-Funções de interface (assinaturas em `src/db/plataforma.ts`; a lista exata, com os tipos dos argumentos, está no teste C2d): `credencial_para_login`, `reservar_tentativa_login`, `registrar_falha_login`, `abrir_sessao`, `sessao_por_token`, `encerrar_sessao`, `pedir_redefinicao`, `redefinir_senha`, `criar_empresa`, `listar_empresas`, `criar_conta`, `atuar_em_empresa` e, desde a 1.3b, as do link público (seção abaixo).
+Funções de interface (assinaturas em `src/db/plataforma.ts`; a lista exata, com os tipos dos argumentos, está no teste C2d): `credencial_para_login`, `reservar_tentativa_login`, `registrar_falha_login`, `registrar_senha_de_novo`, `abrir_sessao`, `sessao_por_token`, `encerrar_sessao`, `pedir_redefinicao`, `redefinir_senha`, `criar_empresa`, `listar_empresas`, `criar_conta`, `atuar_em_empresa` e, desde a 1.3b, as do link público (seção abaixo). `registrar_senha_de_novo` (B2a) grava `senha_de_novo_ok` ou `senha_de_novo_falhou`, com a conta e a empresa da sessão e o IP da tentativa reservada, não o da sessão. Sessão inválida ou tentativa inexistente não grava nada.
 
 ### O que as funções `SECURITY DEFINER` protegem (e o que não)
 
@@ -997,7 +997,7 @@ Migração `20270110000001_cobranca_na_reserva.sql`. Código: `src/dominio/pagam
 
 ### Ator
 
-`ATOR_PAGAMENTO = 00000000-0000-4000-8000-000000000004` (`src/dominio/atores.ts`). Confirma, libera e devolve. Não marca, não cancela, não remarca e não grava no financeiro.
+`ATOR_PAGAMENTO = 00000000-0000-4000-8000-000000000004` (`src/dominio/atores.ts`). Confirma, libera e devolve, e vence a conta autorizada que ninguém confirmou (ver "Conversa com o Mercado Pago"). Não marca, não cancela, não remarca e não grava no financeiro.
 
 ### Transições de `agendamentos` (`app.agendamento_transicao`)
 
@@ -1015,8 +1015,9 @@ O resto é `agendamento_imutavel` (`proposto` nunca vira `remarcado`; `expirado`
 
 | Tabela | O que guarda | Quem grava |
 | --- | --- | --- |
-| `mp_conexoes` | contas do Mercado Pago da empresa; uma `ligada` por vez | pessoa e `...0004` |
+| `mp_conexoes` | contas do Mercado Pago da empresa; uma `ligada` por vez; `rotulo` é o nome da conta, cifrado (nulo se o Mercado Pago não informou) | pessoa e `...0004` |
 | `mp_chaves` | chaves cifradas da conta; **sem auditoria**, por ser credencial | pessoa e `...0004` |
+| `mp_autorizacoes` | a tentativa de ligar a conta e, depois de autorizada, a conta à espera de confirmação (chaves cifradas, 15 minutos); no máximo uma com chaves por empresa. **Sem auditoria**, como `mp_chaves` | pessoa; `...0004` só para vencer |
 | `cobrancas` | uma por agendamento reservado: referência, valor, `reserva_ate`, endereço, estado (`criando`, `aguardando`, `paga`, `encerrada`) | insere link ou secretária; `...0004` atualiza estado, endereço, conferências e falhas; uma pessoa só muda `conferir_em` (para religar a conta). Só vira `paga` com um pagamento desta cobrança com destino `confirmou` |
 | `cobrancas_avisos` | o que um aviso mandou consultar, até 20 por cobrança; não é prova de pagamento | `...0004` |
 | `pagamentos` | cada pagamento informado e o seu `destino` | `...0004` |
@@ -1028,11 +1029,13 @@ Cobrança que teve endereço só vira `encerrada` depois de uma consulta com suc
 
 ### Fila em `plataforma`
 
-`cobrancas_referencia` (referência para empresa) e `tarefas_pagamento` (`liberar`, `conferir`, `devolver`, `renovar`, `apagar_chave`), mantidas por gatilhos `SECURITY DEFINER` que usam **só NEW e OLD**: com FORCE RLS, ler `public` ali dependeria da empresa da transação. O id de `liberar` é o do **agendamento**; o de `conferir`, o da cobrança. O app não lê as tabelas; usa `plataforma.empresa_da_cobranca(referencia)` e `plataforma.pagamentos_a_fazer(tarefas, limite)`, que devolvem só ids.
+`cobrancas_referencia` (referência para empresa) e `tarefas_pagamento` (`liberar`, `conferir`, `devolver`, `renovar`, `apagar_chave`, `descartar_autorizacao`), mantidas por gatilhos `SECURITY DEFINER` que usam **só NEW e OLD**: com FORCE RLS, ler `public` ali dependeria da empresa da transação. O id de `liberar` é o do **agendamento**; o de `conferir`, o da cobrança. A tarefa `descartar_autorizacao` é o id da conta autorizada que ninguém confirmou: vence em `confirmar_ate`, existe só enquanto a espera tem chaves (`app.pagamento_espelho_autorizacao`), e entra na volta do laço que só mexe no banco, junto com `liberar`. O app não lê as tabelas; usa `plataforma.empresa_da_cobranca(referencia)` e `plataforma.pagamentos_a_fazer(tarefas, limite)`, que devolvem só ids.
 
 ### Ordem das travas
 
 Empresa (`FOR SHARE`), cliente (consultiva 7301, só ao marcar), conexão (`FOR SHARE`, só ao marcar serviço pago), profissional (`FOR UPDATE`), agendamento, cobrança, pagamento, devolução. Quem não precisa de uma pula, mas nunca volta atrás. A trava do profissional ao resolver impede confirmar por cima de um compromisso criado no mesmo instante. A linha do serviço não é travada ao marcar: as mudanças de configuração a travam antes da empresa, e as duas ordens opostas poderiam se esperar para sempre.
+
+**Contas do Mercado Pago** (`src/db/mp-conexoes.ts`): empresa, autorização, conexões (por id), chaves, cobranças, devoluções. Confirmar e guardar travam a empresa (`FOR NO KEY UPDATE`) e depois a linha da autorização. Vencer e descartar travam só a linha da autorização. Migração que altera `mp_conexoes` e `plataforma.tarefas_pagamento` segue a mesma ordem, a conexão primeiro: o programa trava a conexão e só depois grava a tarefa, pelo gatilho.
 
 ### Resolver
 
@@ -1054,13 +1057,27 @@ Migração `20270110000002_ligar_mercado_pago.sql` (só `mp_autorizacoes`). A re
 | Fachada que as rotas usam | `src/pagamento/online.ts` (`painel.pagamento`; `null` = desligado neste ambiente) |
 | Rotas | `src/web/rotas/{aviso-mercado-pago,pagamento,link-marcacao}.ts` |
 
-- **`mp_autorizacoes`**: a tentativa de ligar a conta. Uma vez, 10 minutos, só pela mesma pessoa, sessão e empresa. Guarda o hash do estado e o verificador PKCE cifrado. Sem auditoria, como `mp_chaves`: é credencial.
+- **`mp_autorizacoes`**: a tentativa de ligar a conta e, depois, a conta à espera de confirmação (migração `20270115000001_conta_a_confirmar.sql`, PR A da B2a). A tentativa vale 10 minutos, é de uso único e só serve à mesma pessoa, sessão e empresa; guarda o hash do estado e o verificador PKCE cifrado. Autorizada, guarda as chaves cifradas e o nome da conta (`conta_rotulo`) por 15 minutos. Sem auditoria, como `mp_chaves`: é credencial.
+- **Dois caminhos convivem até a PR B.** `concluirLigacao` liga direto (é a rota de hoje, sem espera). `autorizarLigacao` mais `confirmarLigacao` deixam a conta à espera e só então ligam. Só o segundo passa pela espera.
+- **Passos de uma conta à espera.** O gatilho `app.mp_autorizacao_transicao` (`SECURITY INVOKER`, relógio do banco) confere cada passo; os quatro desfechos apagam chaves e nome na mesma gravação, porque o CHECK exige.
+
+| De | Para | Quem | O gatilho confere |
+| --- | --- | --- | --- |
+| (não existe) | criada (`INSERT`) | a pessoa (`conta_id` = ator) | nenhuma coluna de uso, conta, chave, prazo ou desfecho preenchida; `...0004` recusado (`42501`) |
+| criada | usada (`usada_em`) | a pessoa | só `usada_em` muda, e antes de `expira_em` |
+| usada, sem chaves | autorizada (chaves, conta, nome) | a pessoa | só as colunas de conta mudam; o gatilho grava `autorizada_em` e `confirmar_ate` (agora mais 15 min) e ignora o que veio |
+| autorizada | confirmada | a pessoa | antes de `confirmar_ate` (senão `mp_autorizacoes_confirmar_no_prazo`); a mesma conta `ligada` por ela depois da autorização (`ligada_em >= autorizada_em`): a ligação antiga da mesma conta não serve |
+| autorizada | descartada | a pessoa | só o desfecho, com as chaves e o nome apagados |
+| autorizada | substituida | qualquer pessoa da empresa, menos `...0001`, `...0002` e `...0004` | só o desfecho, com as chaves e o nome apagados |
+| autorizada | vencida | `...0004` ou a pessoa (`...0001` e `...0002` recusados) | `clock_timestamp() >= confirmar_ate` |
+
+- **Nome da conta.** `consultarConta` (`src/pagamento/mercado-pago.ts`) chama `GET /users/me` e lê só id, nome, sobrenome, apelido e e-mail. Se falhar ou vier ilegível, a espera segue sem nome, e o registro leva só o código fixo. Se o `id` não for o da troca de código, a ligação falha e nada é guardado. Endereço, telefone e documento da resposta não são lidos. O Mercado Pago não documenta essa chamada: medir na B2b. No nome e no apelido, toda palavra com `@` sai antes do corte. Se o campo de e-mail faltar ou vier fora do formato, vale o primeiro e-mail achado neles, mascarado (`rotuloDaConta`).
 - **Reserva de tarefa:** 60 s (`conferindo_ate`, `enviando_ate`, `renovando_ate`). Se o processo cair, outro toma quando ela vence. Quem fecha confere que a reserva ainda é a sua, comparando o instante como texto: o `Date` do Node perde os microssegundos.
 - **Conferir:** consulta pelo id o que os avisos trouxeram e os pagamentos ainda em aberto, e depois busca pela referência. O que se achou é resolvido mesmo se outra parte falhou. Falha não gasta um ponto da conferência: repete em 1, 2, 5, 15 e 60 min. Aviso que chega no meio (`avisos_seq` mudou) faz conferir de novo na hora.
 - **Devolver:** a tentativa é contada antes do envio, e da segunda em diante consulta o pagamento primeiro. São 12 tentativas em 6,36 dias; depois, `falhou`. Pagamento contestado (`charged_back`) visto na consulta conta como tentativa e não manda pedido.
 - **Chave recusada (401):** renova uma vez e repete uma vez. Não deu: `sem_acesso`, e as tarefas da conta param (adiadas de 24 em 24 h) até religar, ou até uma renovação que já estava em curso dar certo. A tarefa do laço renova 30 dias antes do vencimento; recusa ali só marca `renovacao_recusada`, porque a chave em uso ainda pode valer.
 - **Validade curta:** chave que vale 60 dias ou menos só entra na fila do laço depois de metade da validade (`renovando_ate`). Um 401 renova na hora: só o segura uma espera de até 5 min. Sem a espera a fila a daria sempre por vencida e o laço giraria sem parar.
-- **Ambiente:** a conta só cobra, confere e devolve se o `ambiente` dela for o da configuração (`criarAcessoMp`, `conexaoLigadaNaTransacao`).
+- **Ambiente:** a conta só cobra, confere e devolve se o `ambiente` dela for o da configuração (`criarAcessoMp`, `conexaoLigadaNaTransacao`). Conta à espera de outro ambiente não aparece, e a volta repetida e a confirmação respondem `expirada` sem tocar na linha. O laço apaga as chaves no prazo, seja qual for o ambiente.
 - **Trocar ou desligar a conta:** a antiga fica `encerrando` e guarda a chave por 30 dias, e mais enquanto houver cobrança aberta ou devolução pendente. Religar a mesma conta revive a mesma linha e acorda as conferências, as devoluções e os avisos que ficaram sem consulta.
 - **Laço:** duas voltas independentes, `liberar` (só banco) e rede (até 4 tarefas ao mesmo tempo, uma por empresa). Tarefa que lança erro fica 60 s de fora. Só `main.ts` inicia.
 - **Aviso** (`POST /avisos/mercado-pago/:referencia`): só diz o que consultar. O corpo é descartado; valor e situação vêm sempre da consulta ao Mercado Pago.
@@ -1075,11 +1092,18 @@ Migração `20270110000002_ligar_mercado_pago.sql` (só `mp_autorizacoes`). A re
 - Situação de pagamento que o Mercado Pago inventar depois é `resposta_invalida`: a conferência repete e a cobrança não encerra até o código conhecê-la.
 - A busca por referência lê até 200 pagamentos por cobrança, e o laço até 500 tarefas por vez: uma empresa com mais de 500 vencidas atrasa as outras.
 - Cobrança que ficou numa conta de outro ambiente (configuração trocada com reserva aberta) é conferida de hora em hora sem sucesso, e a devolução dela termina `falhou`. Só acontece em ambiente de teste.
-- `mp_autorizacoes` só cresce (nada se apaga, R10).
+- `mp_autorizacoes` só cresce (nada se apaga, R10); as chaves e o nome saem no desfecho, na mesma gravação.
+- O laço lê até 500 tarefas por leitura da fila, somando reserva vencida e espera vencida (ordem por `vence_em`): muitas de um tipo atrasam o outro.
+- Os 15 minutos estão na migração `20270115000001` (gatilho) e em `VALIDADE_CONFIRMACAO_MIN` (`src/dominio/pagamento.ts`); um teste compara os dois.
+- Sem as variáveis `MERCADO_PAGO_*` o laço não roda: uma conta à espera guarda as chaves, cifradas, até elas voltarem.
+- O nome da conta é o que o dono escreveu no Mercado Pago. Telefone ou documento escrito no nome aparece, assim como e-mail disfarçado (com espaços em volta do `@`, ou com arroba de largura total), e um nome só com a letra invisível U+3164 aparece em branco.
+- Em `mp_autorizacoes`, o ator dos avisos de e-mail conseguiria gravar `substituida` e, depois do prazo, `vencida`: o banco não o conhece (D21), e nenhum código faz isso.
 
 ### Para testes
 
 `test/ajudantes/pagamento.ts` (`mundoPagamento`, `semearReserva`, `confirmarComPagamento`, `vencida`). Reserva vencida: `semearReserva` com `criadaEm` e `reservaAte` no passado. Testes `pagamento-*`, casos `PG` do plano.
+
+Conta à espera (PR A): `autorizacaoNoPasso` (grava a tentativa no passo pedido, com SQL direto), `recuarEspera` (envelhece a espera) e `vencerChaveDaEspera` (`test/ajudantes/mercado-pago-banco.ts`); `falsoComEscolha` (`test/ajudantes/pagamento-online.ts`) escolhe a conta que o falso autoriza. `recuarEspera` e `vencerChaveDaEspera` agem como dono: chame-os antes de abrir qualquer transação de teste, porque o `DISABLE TRIGGER` espera as transações abertas na tabela.
 
 ### Reversão
 

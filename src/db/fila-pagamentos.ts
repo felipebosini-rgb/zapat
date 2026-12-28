@@ -14,6 +14,7 @@ export const TAREFAS_PAGAMENTO = [
   "devolver",
   "renovar",
   "apagar_chave",
+  "descartar_autorizacao",
 ] as const;
 
 /** O que a fila pode pedir (fechado; o banco confere a mesma lista). */

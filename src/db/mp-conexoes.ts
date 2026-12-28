@@ -8,6 +8,7 @@ import {
   RESERVA_TAREFA_S,
   VALIDADE_AUTORIZACAO_MIN,
 } from "../dominio/pagamento.ts";
+import { lerUuid } from "../dominio/uuid.ts";
 import { gerarCodigoLink, gerarToken, pareceCodigoLink, sha256 } from "../seguranca/token.ts";
 import type { Cofre } from "./chaves.ts";
 import type { ComEmpresa, Transacao } from "./com-empresa.ts";
@@ -18,7 +19,8 @@ import { ErroPagamentos } from "./pagamentos.ts";
  * as chaves cifradas e renovar. Só banco, sem rede: quem troca código e renova com o MP é a camada de
  * cima, que chama estas funções com as credenciais já lidas.
  *
- * Ordem das travas (nunca voltar atrás): empresa, conexões (por id), chaves, cobranças, devoluções.
+ * Ordem das travas (nunca voltar atrás): empresa, autorização, conexões (por id), chaves, cobranças,
+ * devoluções.
  * Toda hora vem do banco (`clock_timestamp()`), nunca do Node. Erro inesperado vira `ErroPagamentos`
  * com código fixo; a mensagem do banco nunca é lida nem sai.
  *
@@ -77,7 +79,26 @@ export interface SituacaoConexao {
   readonly estado: "ligada" | "sem_acesso";
   readonly problema: string | null;
   readonly ligadaEm: Date;
+  /** Nome da conta, decifrado. `null` se o MP não informou ou se a conta foi ligada sem nome. */
+  readonly rotulo: string | null;
+  /** Validade da chave de acesso. `null` sem chave. */
+  readonly expiraEm: Date | null;
 }
+
+/** A conta autorizada no MP e ainda não confirmada: o que a tela mostra. Nunca as chaves. */
+export interface ContaPendente {
+  /** Id da autorização mostrada: confirmar e descartar só valem para ela. */
+  readonly pedido: string;
+  readonly mpUsuario: string;
+  readonly ambiente: AmbienteMp;
+  readonly rotulo: string | null;
+  readonly confirmarAte: Date;
+}
+
+export type ResultadoConfirmacao =
+  | { readonly tipo: "ligada"; readonly conexaoId: string; readonly trocou: boolean }
+  | { readonly tipo: "ja_confirmada" }
+  | { readonly tipo: "expirada" };
 
 export interface ChaveDaConexao {
   readonly acesso: string;
@@ -120,7 +141,50 @@ export interface MpConexoes {
     empresaId: EmpresaId,
     dados: { readonly contaId: ContaId; readonly sessaoHash: Uint8Array; readonly estado: string },
   ): Promise<{ readonly verificador: string } | null>;
-  /** Liga a conta (ator: a pessoa). Troca a anterior para `encerrando`. Mesma conta: revive a linha. */
+  /**
+   * Guarda a conta que o MP autorizou, à espera da confirmação (15 min, prazo do banco). A última a
+   * voltar substitui a outra da empresa. `false`: a tentativa não existe, não foi usada, já foi
+   * guardada ou não é desta pessoa e sessão; nada muda.
+   */
+  guardarAutorizada(
+    empresaId: EmpresaId,
+    dados: {
+      readonly contaId: ContaId;
+      readonly sessaoHash: Uint8Array;
+      readonly estado: string;
+      readonly credencial: CredencialMp;
+      readonly rotulo: string | null;
+    },
+  ): Promise<boolean>;
+  /** A conta à espera desta pessoa nesta sessão, dentro do prazo. Só leitura. */
+  pendenciaDaSessao(
+    empresaId: EmpresaId,
+    dados: { readonly contaId: ContaId; readonly sessaoHash: Uint8Array },
+  ): Promise<ContaPendente | null>;
+  /**
+   * Confirma a conta mostrada (`pedido`): só aqui a conexão muda, na mesma transação. Espera de outro
+   * `ambiente` (o da configuração é o de quem chama): `expirada`, sem tocar na linha.
+   */
+  confirmarAutorizada(
+    empresaId: EmpresaId,
+    dados: {
+      readonly contaId: ContaId;
+      readonly sessaoHash: Uint8Array;
+      readonly pedido: string;
+      readonly ambiente: AmbienteMp;
+    },
+  ): Promise<ResultadoConfirmacao>;
+  /** "Não é esta": apaga as chaves da espera mostrada. `false` se não havia o que descartar. */
+  descartarAutorizada(
+    empresaId: EmpresaId,
+    dados: { readonly contaId: ContaId; readonly sessaoHash: Uint8Array; readonly pedido: string },
+  ): Promise<boolean>;
+  /** A tarefa do laço (ator: pagamento): apaga as chaves da espera que passou do prazo. */
+  vencerAutorizada(empresaId: EmpresaId, autorizacaoId: string): Promise<boolean>;
+  /**
+   * Liga a conta (ator: a pessoa). Troca a anterior para `encerrando`. Mesma conta: revive a linha.
+   * Liga sem conferência: só a confirmação, `concluirLigacao` (até a PR B) e os testes a chamam.
+   */
   ligar(
     empresaId: EmpresaId,
     contaId: ContaId,
@@ -285,6 +349,166 @@ async function haOutraLigada(
   return (rowCount ?? 0) > 0;
 }
 
+/** O que a confirmação e a espera acabam por fazer: o desfecho gravado na autorização. */
+type Desfecho = "confirmada" | "descartada" | "vencida";
+
+/** A autorização travada pela confirmação, com o que ela precisa para ligar (ou para não ligar). */
+interface LinhaAutorizacaoTravada {
+  readonly mp_usuario: string | null;
+  readonly ambiente: AmbienteMp | null;
+  readonly acesso: Buffer | null;
+  readonly renovacao: Buffer | null;
+  readonly conta_rotulo: Buffer | null;
+  readonly desfecho: string | null;
+  readonly vencida: boolean;
+  readonly validade_s: number | null;
+}
+
+/** Uma espera viva desta pessoa, como a tela a lê (sem as chaves). */
+interface LinhaPendente {
+  readonly id: string;
+  readonly mp_usuario: string | null;
+  readonly ambiente: AmbienteMp | null;
+  readonly conta_rotulo: Buffer | null;
+  readonly confirmar_ate: Date;
+}
+
+/** Encerra a autorização e apaga as chaves e o nome na mesma gravação (o CHECK exige os dois). */
+async function resolverAutorizacao(
+  tx: Transacao,
+  empresaId: EmpresaId,
+  id: string,
+  desfecho: Desfecho,
+): Promise<void> {
+  await tx.query(
+    `UPDATE public.mp_autorizacoes
+        SET acesso = NULL, renovacao = NULL, conta_rotulo = NULL,
+            resolvida_em = clock_timestamp(), desfecho = $3
+      WHERE empresa_id = $1 AND id = $2`,
+    [empresaId, id, desfecho],
+  );
+}
+
+/** O prazo acabou enquanto a confirmação esperava uma trava: a transação foi toda desfeita. */
+function prazoAcabouAoConfirmar(erro: unknown): boolean {
+  const e = erro as { code?: string; constraint?: string } | null;
+  return e?.code === "23514" && e.constraint === "mp_autorizacoes_confirmar_no_prazo";
+}
+
+/** A conta a ligar, em cifra (`mp_chaves.*` e `mp_conexoes.rotulo`) e em claro (mp_usuario, ambiente). */
+interface ContaParaLigar {
+  readonly mpUsuario: string;
+  readonly ambiente: AmbienteMp;
+  readonly acessoCifrado: Buffer;
+  readonly renovacaoCifrada: Buffer;
+  readonly expiraEmSegundos: number;
+  /** `null` = nome desconhecido: a mesma conta mantém o que já tinha. */
+  readonly rotuloCifrado: Buffer | null;
+}
+
+/** A ligação, com a empresa já travada (NO KEY UPDATE) por quem chama. */
+async function ligarNaTransacao(
+  tx: Transacao,
+  empresaId: EmpresaId,
+  contaId: ContaId,
+  conta: ContaParaLigar,
+): Promise<{ readonly conexaoId: string; readonly trocou: boolean }> {
+  const conexoes = await travarConexoes(tx, empresaId);
+
+  // As outras contas saem antes (o índice único só aceita uma ligada). Guardam a chave
+  // mais 30 dias, para um pagamento ou aviso tardio ainda poder ser devolvido.
+  const { rowCount: trocadas } = await tx.query(
+    `UPDATE public.mp_conexoes
+        SET estado = 'encerrando',
+            apagar_chave_em = clock_timestamp() + make_interval(days => $4::integer)
+      WHERE empresa_id = $1 AND estado IN ('ligada', 'sem_acesso')
+        AND NOT (mp_usuario = $2 AND ambiente = $3)`,
+    [empresaId, conta.mpUsuario, conta.ambiente, DIAS_GUARDA_CHAVE],
+  );
+
+  // A mesma conta (mesmo usuário e ambiente, em qualquer estado) revive a mesma linha.
+  const mesma = conexoes.find(
+    (c) => c.mp_usuario === conta.mpUsuario && c.ambiente === conta.ambiente,
+  );
+  let conexaoId: string;
+  if (mesma !== undefined) {
+    conexaoId = mesma.id;
+    await tx.query(
+      `UPDATE public.mp_conexoes
+          SET estado = 'ligada', ligada_por = $3::uuid, ligada_em = clock_timestamp(),
+              problema = NULL, apagar_chave_em = NULL,
+              rotulo = coalesce($4::bytea, rotulo)
+        WHERE empresa_id = $1 AND id = $2`,
+      [empresaId, conexaoId, contaId, conta.rotuloCifrado],
+    );
+  } else {
+    const { rows } = await tx.query<{ id: string }>(
+      `INSERT INTO public.mp_conexoes
+         (empresa_id, mp_usuario, ambiente, estado, ligada_por, ligada_em, rotulo)
+       VALUES ($1, $2, $3, 'ligada', $4::uuid, clock_timestamp(), $5::bytea)
+       RETURNING id`,
+      [empresaId, conta.mpUsuario, conta.ambiente, contaId, conta.rotuloCifrado],
+    );
+    const id = rows[0]?.id;
+    if (id === undefined) {
+      throw new ErroPagamentos("estado_inconsistente");
+    }
+    conexaoId = id;
+  }
+
+  // Chave: atualiza (versão nova) ou insere. A espera é a de `esperaDaChaveS`.
+  const espera = esperaDaChaveS(conta.expiraEmSegundos);
+  const { rowCount: atualizadas } = await tx.query(
+    `UPDATE public.mp_chaves
+        SET acesso = $3::bytea, renovacao = $4::bytea,
+            expira_em = clock_timestamp() + make_interval(secs => $5::integer),
+            versao = versao + 1,
+            renovando_ate = CASE WHEN $6::integer IS NULL THEN NULL
+                                 ELSE clock_timestamp() + make_interval(secs => $6::integer) END
+      WHERE empresa_id = $1 AND conexao_id = $2`,
+    [
+      empresaId,
+      conexaoId,
+      conta.acessoCifrado,
+      conta.renovacaoCifrada,
+      conta.expiraEmSegundos,
+      espera,
+    ],
+  );
+  if ((atualizadas ?? 0) === 0) {
+    await tx.query(
+      `INSERT INTO public.mp_chaves
+         (conexao_id, empresa_id, acesso, renovacao, expira_em, renovando_ate)
+       VALUES ($1, $2, $3::bytea, $4::bytea,
+               clock_timestamp() + make_interval(secs => $5::integer),
+               CASE WHEN $6::integer IS NULL THEN NULL
+                    ELSE clock_timestamp() + make_interval(secs => $6::integer) END)`,
+      [
+        conexaoId,
+        empresaId,
+        conta.acessoCifrado,
+        conta.renovacaoCifrada,
+        conta.expiraEmSegundos,
+        espera,
+      ],
+    );
+  }
+
+  await acordarConexao(tx, empresaId, conexaoId);
+  await tx.query(
+    `UPDATE public.devolucoes d
+        SET estado = 'pendente', rodada = d.rodada + 1, proxima_em = clock_timestamp()
+       FROM public.pagamentos p
+       JOIN public.cobrancas c ON c.empresa_id = p.empresa_id AND c.id = p.cobranca_id
+      WHERE d.empresa_id = $1 AND c.conexao_id = $2
+        AND d.empresa_id = p.empresa_id AND d.pagamento_id = p.id
+        AND d.estado = 'falhou'`,
+    [empresaId, conexaoId],
+  );
+
+  return { conexaoId, trocou: (trocadas ?? 0) > 0 };
+}
+
 /**
  * Fábrica das conexões do Mercado Pago sobre o `comEmpresa` e o cofre injetados (os testes passam
  * os seus; a aplicação, os padrões).
@@ -370,103 +594,254 @@ export function criarMpConexoes({ comEmpresa, cofre }: OpcoesMpConexoes): MpCone
           async (tx) => {
             // Duas ligações da mesma empresa ficam em fila aqui.
             await travarEmpresa(tx, empresaId, "NO KEY UPDATE");
-            const conexoes = await travarConexoes(tx, empresaId);
-
-            // As outras contas saem antes (o índice único só aceita uma ligada). Guardam a chave
-            // mais 30 dias, para um pagamento ou aviso tardio ainda poder ser devolvido.
-            const { rowCount: trocadas } = await tx.query(
-              `UPDATE public.mp_conexoes
-                  SET estado = 'encerrando',
-                      apagar_chave_em = clock_timestamp() + make_interval(days => $4::integer)
-                WHERE empresa_id = $1 AND estado IN ('ligada', 'sem_acesso')
-                  AND NOT (mp_usuario = $2 AND ambiente = $3)`,
-              [empresaId, credencial.mpUsuario, credencial.ambiente, DIAS_GUARDA_CHAVE],
-            );
-
-            // A mesma conta (mesmo usuário e ambiente, em qualquer estado) revive a mesma linha.
-            const mesma = conexoes.find(
-              (c) => c.mp_usuario === credencial.mpUsuario && c.ambiente === credencial.ambiente,
-            );
-            let conexaoId: string;
-            if (mesma !== undefined) {
-              conexaoId = mesma.id;
-              await tx.query(
-                `UPDATE public.mp_conexoes
-                    SET estado = 'ligada', ligada_por = $3::uuid, ligada_em = clock_timestamp(),
-                        problema = NULL, apagar_chave_em = NULL
-                  WHERE empresa_id = $1 AND id = $2`,
-                [empresaId, conexaoId, contaId],
-              );
-            } else {
-              const { rows } = await tx.query<{ id: string }>(
-                `INSERT INTO public.mp_conexoes
-                   (empresa_id, mp_usuario, ambiente, estado, ligada_por, ligada_em)
-                 VALUES ($1, $2, $3, 'ligada', $4::uuid, clock_timestamp())
-                 RETURNING id`,
-                [empresaId, credencial.mpUsuario, credencial.ambiente, contaId],
-              );
-              const id = rows[0]?.id;
-              if (id === undefined) {
-                throw new ErroPagamentos("estado_inconsistente");
-              }
-              conexaoId = id;
-            }
-
-            // Chave: atualiza (versão nova) ou insere. A espera é a de `esperaDaChaveS`.
-            const espera = esperaDaChaveS(credencial.expiraEmSegundos);
-            const { rowCount: atualizadas } = await tx.query(
-              `UPDATE public.mp_chaves
-                  SET acesso = $3::bytea, renovacao = $4::bytea,
-                      expira_em = clock_timestamp() + make_interval(secs => $5::integer),
-                      versao = versao + 1,
-                      renovando_ate = CASE WHEN $6::integer IS NULL THEN NULL
-                                           ELSE clock_timestamp() + make_interval(secs => $6::integer) END
-                WHERE empresa_id = $1 AND conexao_id = $2`,
-              [
-                empresaId,
-                conexaoId,
-                acessoCifrado,
-                renovacaoCifrada,
-                credencial.expiraEmSegundos,
-                espera,
-              ],
-            );
-            if ((atualizadas ?? 0) === 0) {
-              await tx.query(
-                `INSERT INTO public.mp_chaves
-                   (conexao_id, empresa_id, acesso, renovacao, expira_em, renovando_ate)
-                 VALUES ($1, $2, $3::bytea, $4::bytea,
-                         clock_timestamp() + make_interval(secs => $5::integer),
-                         CASE WHEN $6::integer IS NULL THEN NULL
-                              ELSE clock_timestamp() + make_interval(secs => $6::integer) END)`,
-                [
-                  conexaoId,
-                  empresaId,
-                  acessoCifrado,
-                  renovacaoCifrada,
-                  credencial.expiraEmSegundos,
-                  espera,
-                ],
-              );
-            }
-
-            await acordarConexao(tx, empresaId, conexaoId);
-            await tx.query(
-              `UPDATE public.devolucoes d
-                  SET estado = 'pendente', rodada = d.rodada + 1, proxima_em = clock_timestamp()
-                 FROM public.pagamentos p
-                 JOIN public.cobrancas c ON c.empresa_id = p.empresa_id AND c.id = p.cobranca_id
-                WHERE d.empresa_id = $1 AND c.conexao_id = $2
-                  AND d.empresa_id = p.empresa_id AND d.pagamento_id = p.id
-                  AND d.estado = 'falhou'`,
-              [empresaId, conexaoId],
-            );
-
-            return { conexaoId, trocou: (trocadas ?? 0) > 0 };
+            return ligarNaTransacao(tx, empresaId, contaId, {
+              mpUsuario: credencial.mpUsuario,
+              ambiente: credencial.ambiente,
+              acessoCifrado,
+              renovacaoCifrada,
+              expiraEmSegundos: credencial.expiraEmSegundos,
+              rotuloCifrado: null,
+            });
           },
           { atorId: contaId },
         );
       });
+    },
+
+    guardarAutorizada(empresaId, dados) {
+      // Formato errado: nem vai ao banco (o estado não pode bater com nenhuma linha).
+      if (!pareceCodigoLink(dados.estado) || !ehHashDeSessao(dados.sessaoHash)) {
+        return Promise.resolve(false);
+      }
+      return executar(async () => {
+        if (!ehCredencialValida(dados.credencial)) {
+          throw new ErroPagamentos("dado_incoerente");
+        }
+        const { credencial } = dados;
+        const cifrador = await cofre.daEmpresa(empresaId);
+        const acessoCifrado = cifrador.cifrar("mp_autorizacoes.acesso", credencial.acesso);
+        const renovacaoCifrada = cifrador.cifrar("mp_autorizacoes.renovacao", credencial.renovacao);
+        const rotuloCifrado =
+          dados.rotulo === null
+            ? null
+            : cifrador.cifrar("mp_autorizacoes.conta_rotulo", dados.rotulo);
+        return comEmpresa(
+          empresaId,
+          async (tx) => {
+            await travarEmpresa(tx, empresaId, "NO KEY UPDATE");
+            // Só a tentativa desta pessoa, desta sessão, usada e ainda sem chaves. Sem ela, nada muda:
+            // a espera de outra pessoa ou de outra sessão não é tocada.
+            const { rows } = await tx.query<{ id: string }>(
+              `SELECT id FROM public.mp_autorizacoes
+                WHERE empresa_id = $1 AND estado_hash = $2::bytea AND sessao_hash = $3::bytea
+                  AND conta_id = $4::uuid AND usada_em IS NOT NULL AND autorizada_em IS NULL
+                  FOR UPDATE`,
+              [empresaId, sha256(dados.estado), Buffer.from(dados.sessaoHash), dados.contaId],
+            );
+            const propria = rows[0];
+            if (propria === undefined) {
+              return false;
+            }
+            // Qualquer espera com chaves (outra aba, outro dono, ou a que já passou do prazo) sai agora:
+            // o índice único só aceita uma por empresa.
+            await tx.query(
+              `UPDATE public.mp_autorizacoes
+                  SET acesso = NULL, renovacao = NULL, conta_rotulo = NULL,
+                      resolvida_em = clock_timestamp(), desfecho = 'substituida'
+                WHERE empresa_id = $1 AND acesso IS NOT NULL`,
+              [empresaId],
+            );
+            // autorizada_em e confirmar_ate não entram aqui: o gatilho os grava com o relógio do banco.
+            await tx.query(
+              `UPDATE public.mp_autorizacoes
+                  SET mp_usuario = $3, ambiente = $4, acesso = $5::bytea, renovacao = $6::bytea,
+                      chave_expira_em = clock_timestamp() + make_interval(secs => $7::integer),
+                      conta_rotulo = $8::bytea
+                WHERE empresa_id = $1 AND id = $2`,
+              [
+                empresaId,
+                propria.id,
+                credencial.mpUsuario,
+                credencial.ambiente,
+                acessoCifrado,
+                renovacaoCifrada,
+                credencial.expiraEmSegundos,
+                rotuloCifrado,
+              ],
+            );
+            return true;
+          },
+          { atorId: dados.contaId },
+        );
+      });
+    },
+
+    pendenciaDaSessao(empresaId, dados) {
+      if (!ehHashDeSessao(dados.sessaoHash)) {
+        return Promise.resolve(null);
+      }
+      return executar(async () => {
+        const cifrador = await cofre.daEmpresa(empresaId);
+        return comEmpresa(empresaId, async (tx) => {
+          // Nunca as chaves: só o que a tela mostra.
+          const { rows } = await tx.query<LinhaPendente>(
+            `SELECT id, mp_usuario, ambiente, conta_rotulo, confirmar_ate
+               FROM public.mp_autorizacoes
+              WHERE empresa_id = $1 AND conta_id = $2::uuid AND sessao_hash = $3::bytea
+                AND acesso IS NOT NULL AND confirmar_ate > clock_timestamp()`,
+            [empresaId, dados.contaId, Buffer.from(dados.sessaoHash)],
+          );
+          const l = rows[0];
+          if (l === undefined) {
+            return null;
+          }
+          if (l.mp_usuario === null || l.ambiente === null) {
+            throw new ErroPagamentos("estado_inconsistente");
+          }
+          return {
+            pedido: l.id,
+            mpUsuario: l.mp_usuario,
+            ambiente: l.ambiente,
+            rotulo:
+              l.conta_rotulo === null
+                ? null
+                : cifrador.decifrar("mp_autorizacoes.conta_rotulo", l.conta_rotulo),
+            confirmarAte: l.confirmar_ate,
+          };
+        });
+      });
+    },
+
+    confirmarAutorizada(empresaId, dados) {
+      const id = lerUuid(dados.pedido);
+      if (id === null || !ehHashDeSessao(dados.sessaoHash)) {
+        return Promise.resolve({ tipo: "expirada" });
+      }
+      return executar(async () => {
+        const cifrador = await cofre.daEmpresa(empresaId);
+        try {
+          return await comEmpresa(
+            empresaId,
+            async (tx): Promise<ResultadoConfirmacao> => {
+              await travarEmpresa(tx, empresaId, "NO KEY UPDATE");
+              const { rows } = await tx.query<LinhaAutorizacaoTravada>(
+                `SELECT mp_usuario, ambiente, acesso, renovacao, conta_rotulo, desfecho,
+                        confirmar_ate <= clock_timestamp() AS vencida,
+                        floor(extract(epoch FROM chave_expira_em - clock_timestamp()))::integer
+                          AS validade_s
+                   FROM public.mp_autorizacoes
+                  WHERE empresa_id = $1 AND id = $2::uuid AND conta_id = $3::uuid
+                    AND sessao_hash = $4::bytea
+                    FOR UPDATE`,
+                [empresaId, id, dados.contaId, Buffer.from(dados.sessaoHash)],
+              );
+              const l = rows[0];
+              if (l === undefined) {
+                return { tipo: "expirada" };
+              }
+              // Conta de outro ambiente não é vista aqui, nem a já confirmada. A linha não muda: se a
+              // configuração voltar dentro do prazo, dá para confirmar; senão, o laço apaga as chaves.
+              if (l.ambiente !== dados.ambiente) {
+                return { tipo: "expirada" };
+              }
+              if (l.desfecho === "confirmada") {
+                return { tipo: "ja_confirmada" };
+              }
+              if (l.acesso === null || l.renovacao === null) {
+                return { tipo: "expirada" };
+              }
+              if (l.mp_usuario === null || l.ambiente === null || l.validade_s === null) {
+                throw new ErroPagamentos("estado_inconsistente");
+              }
+              if (l.vencida) {
+                await resolverAutorizacao(tx, empresaId, id, "vencida");
+                return { tipo: "expirada" };
+              }
+              // Validade que resta em segundos inteiros: zero ou menos não serve para uma chave. Não é
+              // "vencida": o gatilho só aceita essa depois de confirmar_ate, e aqui ainda não passou.
+              if (l.validade_s <= 0) {
+                await resolverAutorizacao(tx, empresaId, id, "descartada");
+                return { tipo: "expirada" };
+              }
+              const ligada = await ligarNaTransacao(tx, empresaId, dados.contaId, {
+                mpUsuario: l.mp_usuario,
+                ambiente: l.ambiente,
+                acessoCifrado: cifrador.cifrar(
+                  "mp_chaves.acesso",
+                  cifrador.decifrar("mp_autorizacoes.acesso", l.acesso),
+                ),
+                renovacaoCifrada: cifrador.cifrar(
+                  "mp_chaves.renovacao",
+                  cifrador.decifrar("mp_autorizacoes.renovacao", l.renovacao),
+                ),
+                expiraEmSegundos: l.validade_s,
+                rotuloCifrado:
+                  l.conta_rotulo === null
+                    ? null
+                    : cifrador.cifrar(
+                        "mp_conexoes.rotulo",
+                        cifrador.decifrar("mp_autorizacoes.conta_rotulo", l.conta_rotulo),
+                      ),
+              });
+              // Depois de ligar: o gatilho procura a conexão desta conta nesta mesma transação.
+              await resolverAutorizacao(tx, empresaId, id, "confirmada");
+              return { tipo: "ligada", conexaoId: ligada.conexaoId, trocou: ligada.trocou };
+            },
+            { atorId: dados.contaId },
+          );
+        } catch (erro) {
+          // O prazo acabou enquanto a confirmação esperava uma trava: tudo foi desfeito.
+          if (prazoAcabouAoConfirmar(erro)) {
+            return { tipo: "expirada" };
+          }
+          throw erro;
+        }
+      });
+    },
+
+    descartarAutorizada(empresaId, dados) {
+      const id = lerUuid(dados.pedido);
+      if (id === null || !ehHashDeSessao(dados.sessaoHash)) {
+        return Promise.resolve(false);
+      }
+      return executar(() =>
+        comEmpresa(
+          empresaId,
+          async (tx) => {
+            // Só a linha: não toca em conexão, então não trava a empresa. Vale também depois do prazo.
+            const { rowCount } = await tx.query(
+              `UPDATE public.mp_autorizacoes
+                  SET acesso = NULL, renovacao = NULL, conta_rotulo = NULL,
+                      resolvida_em = clock_timestamp(), desfecho = 'descartada'
+                WHERE empresa_id = $1 AND id = $2::uuid AND conta_id = $3::uuid
+                  AND sessao_hash = $4::bytea AND acesso IS NOT NULL`,
+              [empresaId, id, dados.contaId, Buffer.from(dados.sessaoHash)],
+            );
+            return (rowCount ?? 0) > 0;
+          },
+          { atorId: dados.contaId },
+        ),
+      );
+    },
+
+    vencerAutorizada(empresaId, autorizacaoId) {
+      return executar(() =>
+        comEmpresa(
+          empresaId,
+          async (tx) => {
+            const { rowCount } = await tx.query(
+              `UPDATE public.mp_autorizacoes
+                  SET acesso = NULL, renovacao = NULL, conta_rotulo = NULL,
+                      resolvida_em = clock_timestamp(), desfecho = 'vencida'
+                WHERE empresa_id = $1 AND id = $2::uuid AND acesso IS NOT NULL
+                  AND confirmar_ate <= clock_timestamp()`,
+              [empresaId, autorizacaoId],
+            );
+            return (rowCount ?? 0) > 0;
+          },
+          { atorId: ATOR_PAGAMENTO },
+        ),
+      );
     },
 
     desligar(empresaId, contaId) {
@@ -491,8 +866,9 @@ export function criarMpConexoes({ comEmpresa, cofre }: OpcoesMpConexoes): MpCone
     },
 
     situacao(empresaId) {
-      return executar(() =>
-        comEmpresa(empresaId, async (tx) => {
+      return executar(async () => {
+        const cifrador = await cofre.daEmpresa(empresaId);
+        return comEmpresa(empresaId, async (tx) => {
           const { rows } = await tx.query<{
             id: string;
             mp_usuario: string;
@@ -500,11 +876,15 @@ export function criarMpConexoes({ comEmpresa, cofre }: OpcoesMpConexoes): MpCone
             estado: "ligada" | "sem_acesso";
             problema: string | null;
             ligada_em: Date;
+            rotulo: Buffer | null;
+            expira_em: Date | null;
           }>(
-            `SELECT id, mp_usuario, ambiente, estado, problema, ligada_em
-               FROM public.mp_conexoes
-              WHERE empresa_id = $1 AND estado IN ('ligada', 'sem_acesso')
-              ORDER BY (estado = 'ligada') DESC, ligada_em DESC
+            `SELECT m.id, m.mp_usuario, m.ambiente, m.estado, m.problema, m.ligada_em,
+                    m.rotulo, c.expira_em
+               FROM public.mp_conexoes m
+               LEFT JOIN public.mp_chaves c ON c.empresa_id = m.empresa_id AND c.conexao_id = m.id
+              WHERE m.empresa_id = $1 AND m.estado IN ('ligada', 'sem_acesso')
+              ORDER BY (m.estado = 'ligada') DESC, m.ligada_em DESC
               LIMIT 1`,
             [empresaId],
           );
@@ -519,9 +899,11 @@ export function criarMpConexoes({ comEmpresa, cofre }: OpcoesMpConexoes): MpCone
             estado: l.estado,
             problema: l.problema,
             ligadaEm: l.ligada_em,
+            rotulo: l.rotulo === null ? null : cifrador.decifrar("mp_conexoes.rotulo", l.rotulo),
+            expiraEm: l.expira_em,
           };
-        }),
-      );
+        });
+      });
     },
 
     chave(empresaId, conexaoId) {

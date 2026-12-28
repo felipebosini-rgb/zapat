@@ -9,6 +9,7 @@ import {
 } from "../dominio/pagamento.ts";
 import {
   type CodigoErroMp,
+  type ContaMp,
   type CredencialMp,
   ErroMercadoPago,
   type ProvedorPagamento,
@@ -259,6 +260,27 @@ function credencialDe(objeto: unknown, ambiente: AmbienteMp): CredencialMp {
   };
 }
 
+/** Texto que não é só espaço. Outra coisa: `null` (o nome é informativo e não derruba a leitura). */
+function textoOuNulo(valor: unknown): string | null {
+  return typeof valor === "string" && valor.trim() !== "" ? valor : null;
+}
+
+/** A conta como o MP a descreve: só o id é obrigatório. Nada mais da resposta é lido. */
+function contaDe(objeto: unknown): ContaMp {
+  if (!ehObjeto(objeto)) {
+    invalida();
+  }
+  const partes = [textoOuNulo(objeto.first_name), textoOuNulo(objeto.last_name)].filter(
+    (p): p is string => p !== null,
+  );
+  return {
+    mpUsuario: idDeConta(objeto.id),
+    nome: partes.length === 0 ? null : partes.map((p) => p.trim()).join(" "),
+    apelido: textoOuNulo(objeto.nickname),
+    email: textoOuNulo(objeto.email),
+  };
+}
+
 /** A devolução: `approved` é feita; `in_process` e `pending` estão em andamento; o resto é recusa. */
 function devolucaoDe(objeto: unknown): { id: string; situacao: "aprovada" | "em_andamento" } {
   if (!ehObjeto(objeto)) {
@@ -480,6 +502,19 @@ export function criarMercadoPago(opcoes: OpcoesMercadoPago): ProvedorPagamento {
         sinal,
       );
       return credencialDe(dados, ambiente);
+    },
+
+    async consultarConta(acesso, sinal) {
+      const dados = await chamar(
+        cfg,
+        {
+          metodo: "GET",
+          caminho: "/users/me",
+          cabecalhos: cabecalhosDeAcesso(acesso),
+        },
+        sinal,
+      );
+      return contaDe(dados);
     },
 
     async criarCheckout(acesso, p, sinal) {

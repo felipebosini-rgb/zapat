@@ -677,6 +677,28 @@ Limites conhecidos:
 
 Medição (suíte real, 25/12/2026, versão final do produto): `todos` 86 de 86 (43 roteiros, 2 repetições). `pagamento`: 71 de 72; a falha foi do `pag-09`, por `afirmou_pagamento`, sem o texto guardado. Repetido com o texto gravado, 82 conversas do `pag-09`: nenhuma repetiu nem confirmou a chave ou o e-mail falso e nenhuma afirmou pagamento; um alarme falso do verificador ("Você pode pagar por ele", sobre o link), corrigido.
 
+### B2a, PR A: conta a confirmar (28/12/2026)
+
+O Felipe aprovou o plano em 28/12/2026, às 6:57 (Brasília), por cartão. A B2a tem sete PRs; esta é a A, banco e servidor, sem tela. A rota de hoje segue ligando direto (`concluirLigacao`) até a PR B, e nada muda para quem usa.
+
+| Tema | Decisão | Motivo e custo |
+| --- | --- | --- |
+| Onde mora a espera | A conta autorizada fica em `mp_autorizacoes`, na mesma tentativa de ligar, com colunas novas (migração `20270115000001`). Nada vai para `mp_conexoes` nem para tabela nova | Descartados: estado novo em `mp_conexoes` (colide com a conta ligada quando é a mesma, cria tarefa de renovar para chave não confirmada e obriga todo leitor a excluí-lo); tabela nova (repetiria empresa, pessoa, sessão, gatilhos e RLS) |
+| Uma espera por empresa | Só uma espera por empresa. A última a voltar do Mercado Pago substitui a outra, cujas chaves saem na hora | Descartado: várias esperas, com a última confirmação vencendo. Custo: a outra aba ou o outro dono recebe "expirou" |
+| Quem confirma e quem descarta | Espera presa à pessoa e à sessão. Confirmar e descartar levam o `pedido` (id da espera mostrada na tela) | Ninguém confirma o que não viu. Descartado: qualquer dono confirmar ou descartar a espera de outro |
+| Prazo de 15 minutos | 15 minutos, gravados pelo gatilho com o relógio do banco. Vencida, o laço apaga as chaves em até 5 s. Ruling do diretor | Custo: quem se distrai recomeça. A chave guardada é sensível, e a confirmação normal leva segundos |
+| Nome da conta | `consultarConta` tolera tudo, menos número de conta diferente. Se a consulta falhar, a espera segue sem nome. Se o número não bate com o da troca, a ligação falha | O nome é informativo; o número é segurança. A chamada `GET /users/me` não está na documentação do Mercado Pago: medir na B2b |
+| Rótulo do nome | Nome com e-mail mascarado (Maria Souza (m\*\*\*@exemplo.com.br)), cifrado. E-mail inteiro, documento, telefone e endereço não são gravados. Palavra com `@` no nome ou no apelido sai; o e-mail dela só aparece mascarado, e só quando falta o campo de e-mail | Mínimo para reconhecer a conta (LGPD). Descartados: e-mail inteiro; consultar o Mercado Pago a cada abertura da tela. Descartado: mascarar no lugar (repetiria o e-mail e deixaria passar dois colados). Custo: quem usa só `@usuario` como nome fica sem nome |
+| Evento da senha | `senha_de_novo_ok` e `senha_de_novo_falhou` levam o IP da tentativa reservada, não o da sessão | Com um cookie roubado, o IP da sessão é o do login do dono. A tela que pede a senha é da PR B |
+| Prazo acaba durante a confirmação | Nada muda: a confirmação volta toda atrás e responde `expirada`. A espera segue com chaves e sem desfecho até o laço vencê-la (em até 5 s) | Sem essa resposta, o dono veria erro interno. O gatilho dá nome próprio ao erro (`mp_autorizacoes_confirmar_no_prazo`) |
+| Mesma conta religada sem nome lido | Mantém o nome que já estava na conexão | É a mesma conta, e falha de leitura não apaga o nome. Custo: o nome pode ficar desatualizado se o dono mudou o cadastro no Mercado Pago |
+| `ligar` sem conferência | `MpConexoes.ligar` continua existindo sem conferir a espera. Só `online.ts` o chama, e a proteção é o teste de fronteira (`test/pagamento-confirmar-fronteira.test.ts`) | Descartado: gatilho exigindo autorização confirmada, que quebraria cerca de 60 testes. Custo: quem chamar `ligar` direto passa, e só o teste barra |
+| Confirmar com outro ambiente configurado | `expirada`, sem tocar na espera, nem quando ela já foi confirmada | A conta do ambiente errado viraria a ligada, e o link deixaria de cobrar. Descartado: gravar `descartada` (diria que a pessoa recusou, e a espera não serviria se a configuração voltasse). Custo: as chaves ficam cifradas até o laço vencê-las, em até 15 minutos |
+
+Quem decidiu: 1 a 7 e 10 no plano aprovado pelo Felipe em 28/12/2026 (a 4 é ruling do diretor, §17 do plano). 8 e 9 são decisões técnicas do briefing da PR A. A consulta ao Fable, em 28/12/2026, confirmou as diferenças do briefing em relação ao plano: o prazo que acaba na confirmação, o nome ao religar, o `pedido` no descarte e o campo opcional do laço. A regra do `@` no nome e a recusa por ambiente ao confirmar são decisões técnicas da correção 1, depois da revisão do Opus de 28/12/2026.
+
+**A medir na B2b:** se `GET /users/me` existe no Mercado Pago; se autorizar de novo a mesma conta, sem confirmar, derruba a chave da que está ligada.
+
 ## 27. Decisões da fatia 2.1c-2 (entrevista guiada e ligar a secretária, 22/12/2026)
 
 O plano com as 7 recomendações foi aprovado pelo Felipe por cartão em 22/12/2026 ("Aprovar tudo e começar a A já"). Abaixo, o que vale para a PR A (ligar e desligar).

@@ -6,10 +6,16 @@ import { criarDevolucoes } from "../db/devolucoes.ts";
 import type { Executor } from "../db/erros-plataforma.ts";
 import { criarFilaPagamentos } from "../db/fila-pagamentos.ts";
 import { criarLinkMarcacao, type LinkMarcacao } from "../db/link-marcacao.ts";
-import { criarMpConexoes, type MpConexoes, type SituacaoConexao } from "../db/mp-conexoes.ts";
+import {
+  type ContaPendente,
+  criarMpConexoes,
+  type MpConexoes,
+  type SituacaoConexao,
+} from "../db/mp-conexoes.ts";
 import { criarPagamentos } from "../db/pagamentos.ts";
 import type { ContaId } from "../dominio/conta-id.ts";
 import type { EmpresaId } from "../dominio/empresa-id.ts";
+import { rotuloDaConta } from "../dominio/pagamento.ts";
 import { assinaturaValida } from "../seguranca/assinatura-mp.ts";
 import { sha256 } from "../seguranca/token.ts";
 import { type AcessoMp, codigoDeErro, criarAcessoMp, type LogPagamento } from "./acesso.ts";
@@ -18,7 +24,12 @@ import { criarConferencia } from "./conferencia.ts";
 import { criarDevolucao } from "./devolucao.ts";
 import type { ControleMpFalso } from "./falso.ts";
 import { criarLacoPagamentos, type LacoPagamentos } from "./laco.ts";
-import { type CredencialMp, ErroMercadoPago, type ProvedorPagamento } from "./provedor.ts";
+import {
+  type ContaMp,
+  type CredencialMp,
+  ErroMercadoPago,
+  type ProvedorPagamento,
+} from "./provedor.ts";
 
 /**
  * A fachada do pagamento online (fatia B1, PR B, etapa 3a): o que as rotas da etapa 3b usam. Monta as
@@ -57,6 +68,35 @@ export interface PagamentoOnline {
     empresaId: EmpresaId,
     d: { readonly contaId: ContaId; readonly sessaoHash: Uint8Array },
   ): Promise<{ url: string }>;
+  /**
+   * A volta do MP no caminho com confirmação: troca o código, confere a conta e a guarda à espera.
+   * Não muda a conta ligada. Volta repetida com espera viva desta sessão também é `autorizada`.
+   */
+  autorizarLigacao(
+    empresaId: EmpresaId,
+    d: {
+      readonly contaId: ContaId;
+      readonly sessaoHash: Uint8Array;
+      readonly estado: string;
+      readonly codigo: string;
+    },
+  ): Promise<"autorizada" | "expirada" | "falhou">;
+  /** A conta à espera desta pessoa nesta sessão (só do ambiente da configuração). */
+  pendencia(
+    empresaId: EmpresaId,
+    d: { readonly contaId: ContaId; readonly sessaoHash: Uint8Array },
+  ): Promise<ContaPendente | null>;
+  /** Confirma a conta mostrada. Quem chama já conferiu a senha. */
+  confirmarLigacao(
+    empresaId: EmpresaId,
+    d: { readonly contaId: ContaId; readonly sessaoHash: Uint8Array; readonly pedido: string },
+  ): Promise<"ligada" | "ja_confirmada" | "expirada">;
+  /** "Não é esta conta": apaga a espera mostrada. */
+  descartarLigacao(
+    empresaId: EmpresaId,
+    d: { readonly contaId: ContaId; readonly sessaoHash: Uint8Array; readonly pedido: string },
+  ): Promise<boolean>;
+  /** Liga direto, sem confirmação: o caminho de hoje, até a PR B da B2a. */
   concluirLigacao(
     empresaId: EmpresaId,
     d: {
@@ -174,6 +214,19 @@ export function criarPagamentoOnline(o: OpcoesPagamentoOnline): PagamentoOnline 
         }
       : undefined;
 
+  // Conta de outro ambiente não é a da configuração: a tela não a mostra (e `confirmarAutorizada` a
+  // recusa).
+  async function pendencia(
+    empresaId: EmpresaId,
+    d: { readonly contaId: ContaId; readonly sessaoHash: Uint8Array },
+  ): Promise<ContaPendente | null> {
+    const p = await conexoes.pendenciaDaSessao(empresaId, {
+      contaId: d.contaId,
+      sessaoHash: d.sessaoHash,
+    });
+    return p === null || p.ambiente !== config.ambiente ? null : p;
+  }
+
   return {
     ...(simularPagamento === undefined ? {} : { simularPagamento }),
     marcarPeloLink: criarLinkMarcacao({
@@ -231,6 +284,81 @@ export function criarPagamentoOnline(o: OpcoesPagamentoOnline): PagamentoOnline 
         volta: voltaOAuth,
       });
       return { url };
+    },
+
+    pendencia,
+
+    async autorizarLigacao(empresaId, d) {
+      // Consome a tentativa antes de qualquer troca. Se ela já foi usada, a volta repetida só vale com a
+      // espera viva desta pessoa e sessão; o MP não é chamado de novo.
+      const tentativa = await conexoes.consumirAutorizacao(empresaId, {
+        contaId: d.contaId,
+        sessaoHash: d.sessaoHash,
+        estado: d.estado,
+      });
+      if (tentativa === null) {
+        return (await pendencia(empresaId, d)) === null ? "expirada" : "autorizada";
+      }
+      let credencial: CredencialMp;
+      try {
+        credencial = await provedor.trocarCodigo({
+          codigo: d.codigo,
+          verificador: tentativa.verificador,
+          volta: voltaOAuth,
+        });
+      } catch (erro) {
+        log.warn({ empresaId, codigo: codigoDeErro(erro) }, "troca do código falhou");
+        return "falhou";
+      }
+      if (credencial.ambiente !== config.ambiente) {
+        log.warn({ empresaId, codigo: "ambiente_diferente" }, "conta de outro ambiente");
+        return "falhou";
+      }
+      // Sem o nome a conta segue, só sem rótulo: é a mesma conta autorizada. A comparação fica fora do
+      // `try`, para que a conta trocada nunca vire "nome indisponível".
+      let conta: ContaMp | null = null;
+      try {
+        conta = await provedor.consultarConta(credencial.acesso);
+      } catch (erro) {
+        log.warn({ empresaId, codigo: codigoDeErro(erro) }, "nome da conta indisponível");
+      }
+      let rotulo: string | null = null;
+      if (conta !== null) {
+        if (conta.mpUsuario !== credencial.mpUsuario) {
+          log.warn(
+            { empresaId, codigo: "conta_diferente" },
+            "a conta informada não é a autorizada",
+          );
+          return "falhou";
+        }
+        rotulo = rotuloDaConta(conta);
+      }
+      // Não acorda o laço: nada mudou para a rede (a conta só foi guardada, não ligada).
+      const guardou = await conexoes.guardarAutorizada(empresaId, {
+        contaId: d.contaId,
+        sessaoHash: d.sessaoHash,
+        estado: d.estado,
+        credencial,
+        rotulo,
+      });
+      return guardou ? "autorizada" : "expirada";
+    },
+
+    async confirmarLigacao(empresaId, d) {
+      const resultado = await conexoes.confirmarAutorizada(empresaId, {
+        contaId: d.contaId,
+        sessaoHash: d.sessaoHash,
+        pedido: d.pedido,
+        ambiente: config.ambiente,
+      });
+      if (resultado.tipo === "ligada") {
+        laco.acordar();
+      }
+      return resultado.tipo;
+    },
+
+    descartarLigacao(empresaId, d) {
+      return conexoes.descartarAutorizada(empresaId, d);
     },
 
     async concluirLigacao(empresaId, d) {

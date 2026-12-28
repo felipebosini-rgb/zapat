@@ -44,6 +44,14 @@ export interface PedidoDeCheckout {
   readonly voltaUrl: string;
 }
 
+/** O que se lê da conta autorizada, só para o dono a reconhecer. Endereço, telefone e documento não. */
+export interface ContaMp {
+  readonly mpUsuario: string;
+  readonly nome: string | null;
+  readonly apelido: string | null;
+  readonly email: string | null;
+}
+
 export interface ProvedorPagamento {
   urlDeAutorizacao(p: { estado: string; desafio: string; volta: string }): string;
   trocarCodigo(
@@ -51,6 +59,7 @@ export interface ProvedorPagamento {
     sinal?: AbortSignal,
   ): Promise<CredencialMp>;
   renovar(p: { renovacao: string }, sinal?: AbortSignal): Promise<CredencialMp>;
+  consultarConta(acesso: string, sinal?: AbortSignal): Promise<ContaMp>;
   criarCheckout(
     acesso: string,
     p: PedidoDeCheckout,

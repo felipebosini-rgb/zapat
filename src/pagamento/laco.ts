@@ -7,9 +7,9 @@ import type { Devolucao } from "./devolucao.ts";
 
 /**
  * O laço dos pagamentos (fatia B1, PR B, etapa 3a): duas voltas independentes. *Liberar* só mexe no
- * banco (reservas vencidas). *Rede* confere, devolve, renova e apaga chaves, e tem limites: no máximo
- * `simultaneas` tarefas no processo e no máximo uma por empresa, valendo também entre varreduras (uma
- * tarefa lenta não impede as outras empresas de andar). Uma tarefa que lança erro fica 60 s fora das
+ * banco (reservas vencidas e contas autorizadas que ninguém confirmou). *Rede* confere, devolve, renova
+ * e apaga chaves, e tem limites: no máximo `simultaneas` tarefas no processo e no máximo uma por
+ * empresa, valendo também entre varreduras (uma tarefa lenta não impede as outras empresas de andar). Uma tarefa que lança erro fica 60 s fora das
  * varreduras, para não girar sem parar.
  *
  * Quem chama `iniciar()` é só `main.ts`. `parar()` cancela a rede em curso pelo sinal e espera tudo.
@@ -34,7 +34,9 @@ export interface OpcoesLaco {
   readonly conferencia: Pick<Conferencia, "conferir">;
   readonly devolucao: Pick<Devolucao, "devolver">;
   readonly acesso: Pick<AcessoMp, "renovarPelaTarefa">;
-  readonly conexoes: Pick<MpConexoes, "apagarChave">;
+  /** `vencerAutorizada` só falta em teste que não monta a espera da conta: a tarefa então não age. */
+  readonly conexoes: Pick<MpConexoes, "apagarChave"> &
+    Partial<Pick<MpConexoes, "vencerAutorizada">>;
   readonly log: LogPagamento;
   readonly intervaloMs?: number;
   readonly simultaneas?: number;
@@ -43,7 +45,7 @@ export interface OpcoesLaco {
 /** Tamanho da leitura da fila a cada varredura (o máximo que a função do banco aceita). */
 const LIMITE_DA_FILA = 500;
 const TAREFAS_REDE = ["conferir", "devolver", "renovar", "apagar_chave"] as const;
-const TAREFAS_LIBERAR = ["liberar"] as const;
+const TAREFAS_LIBERAR = ["liberar", "descartar_autorizacao"] as const;
 /** Tempo que uma tarefa que lançou erro fica fora das varreduras. */
 const QUARENTENA_MS = 60_000;
 /** Resultados que andaram: quem terminou um deles dispara uma varredura nova já. */
@@ -144,6 +146,11 @@ export function criarLacoPagamentos({
           continue;
         }
         try {
+          if (t.tarefa === "descartar_autorizacao") {
+            // Apaga as chaves da espera vencida. Não entra na contagem de reservas liberadas.
+            await conexoes.vencerAutorizada?.(t.empresaId, t.id);
+            continue;
+          }
           if ((await pagamentos.liberar(t.empresaId, t.id)) === "liberado") {
             liberadas += 1;
           }

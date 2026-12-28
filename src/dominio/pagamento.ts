@@ -50,6 +50,12 @@ export const DIAS_GUARDA_CHAVE = 30;
 /** Minutos de validade da tentativa de ligar a conta (uso único). */
 export const VALIDADE_AUTORIZACAO_MIN = 10;
 
+/**
+ * Minutos que a conta autorizada espera a confirmação do dono. Quem grava o prazo é o gatilho do banco
+ * (`app.mp_autorizacao_transicao`); um teste mantém os dois iguais.
+ */
+export const VALIDADE_CONFIRMACAO_MIN = 15;
+
 /** Situações de pagamento que o Mercado Pago pode devolver (lista fechada). */
 export type SituacaoMp =
   | "pending"
@@ -333,4 +339,81 @@ export function situacaoDaPagina(f: FatosDaReserva, emAnalise: boolean): Situaca
     }
   }
   return "vencido";
+}
+
+/** Letras do nome e do e-mail mascarado, cada um, e do rótulo inteiro. */
+const LIMITE_PARTE_DO_ROTULO = 60;
+const LIMITE_DO_ROTULO = 120;
+
+/** Sem caractere de controle nem invisível, espaços reduzidos. Vazio vira `null`. */
+function limparParaRotulo(texto: string | null): string | null {
+  if (texto === null) {
+    return null;
+  }
+  const limpo = texto
+    .replace(/\p{Cc}/gu, " ")
+    .replace(/[\p{Cf}\p{Cs}]/gu, "")
+    .replace(/\s+/gu, " ")
+    .trim();
+  return limpo === "" ? null : limpo;
+}
+
+/** Corta por letra (ponto de código), nunca no meio de um emoji. */
+function cortar(texto: string, limite: number): string {
+  return Array.from(texto).slice(0, limite).join("").trimEnd();
+}
+
+/** `maria@exemplo.com.br` vira `m***@exemplo.com.br`. Fora do formato: `null`. */
+function mascararEmail(email: string | null): string | null {
+  const limpo = limparParaRotulo(email);
+  if (limpo === null || limpo.includes(" ")) {
+    return null;
+  }
+  const partes = limpo.split("@");
+  const [antes, dominio] = partes;
+  if (partes.length !== 2 || !antes || !dominio) {
+    return null;
+  }
+  return cortar(`${Array.from(antes)[0] ?? ""}***@${dominio}`, LIMITE_PARTE_DO_ROTULO);
+}
+
+/**
+ * Nome ou apelido sem as palavras com `@`: quem usa o e-mail como nome o escreveria inteiro no
+ * rótulo. Não sobrou nada: `null`.
+ */
+function semArroba(texto: string | null): string | null {
+  const palavras = limparParaRotulo(texto)?.split(" ") ?? [];
+  const resto = palavras.filter((palavra) => !palavra.includes("@")).join(" ");
+  return resto === "" ? null : resto;
+}
+
+/** O primeiro e-mail escrito no nome ou no apelido, já mascarado. Sem nenhum: `null`. */
+function emailNoTexto(texto: string | null): string | null {
+  for (const palavra of limparParaRotulo(texto)?.split(" ") ?? []) {
+    const mascarado = mascararEmail(palavra);
+    if (mascarado !== null) {
+      return mascarado;
+    }
+  }
+  return null;
+}
+
+/**
+ * O nome que o dono vê para reconhecer a conta: o nome (ou o apelido) e o e-mail mascarado entre
+ * parênteses. Só com o e-mail, ele sozinho. Sem nada: `null`. Palavra com `@` do nome e do apelido
+ * sai antes do corte; o e-mail dela só aparece mascarado, e só se o campo `email` não servir.
+ */
+export function rotuloDaConta(conta: {
+  readonly nome: string | null;
+  readonly apelido: string | null;
+  readonly email: string | null;
+}): string | null {
+  const nome = semArroba(conta.nome) ?? semArroba(conta.apelido);
+  const email =
+    mascararEmail(conta.email) ?? emailNoTexto(conta.nome) ?? emailNoTexto(conta.apelido);
+  if (nome === null) {
+    return email;
+  }
+  const curto = cortar(nome, LIMITE_PARTE_DO_ROTULO);
+  return email === null ? curto : cortar(`${curto} (${email})`, LIMITE_DO_ROTULO);
 }

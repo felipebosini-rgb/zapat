@@ -1823,7 +1823,20 @@ describe("M-CATALOGO. tabelas e funções novas com as regras do projeto", () =>
 
   it("privilégio de UPDATE por coluna é exatamente o do plano", async () => {
     const esperado: Record<string, string[]> = {
-      mp_conexoes: ["apagar_chave_em", "estado", "ligada_em", "ligada_por", "problema"],
+      mp_conexoes: ["apagar_chave_em", "estado", "ligada_em", "ligada_por", "problema", "rotulo"],
+      mp_autorizacoes: [
+        "acesso",
+        "ambiente",
+        "autorizada_em",
+        "chave_expira_em",
+        "confirmar_ate",
+        "conta_rotulo",
+        "desfecho",
+        "mp_usuario",
+        "renovacao",
+        "resolvida_em",
+        "usada_em",
+      ],
       mp_chaves: ["acesso", "expira_em", "renovacao", "renovando_ate", "versao"],
       cobrancas: [
         "avisos_seq",
@@ -1880,6 +1893,8 @@ describe("M-CATALOGO. tabelas e funções novas com as regras do projeto", () =>
       "app.pagamento_espelho_devolucao()",
       "app.pagamento_espelho_chave()",
       "app.pagamento_espelho_conexao()",
+      "app.pagamento_espelho_autorizacao()",
+      "app.mp_autorizacao_transicao()",
       "plataforma.empresa_da_cobranca(text)",
       "plataforma.pagamentos_a_fazer(text[], integer)",
     ];

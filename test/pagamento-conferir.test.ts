@@ -164,6 +164,7 @@ function comGanchoNaBusca(mp: MercadoPagoFalso, depois: () => Promise<void>): Pr
     urlDeAutorizacao: (p) => mp.urlDeAutorizacao(p),
     trocarCodigo: (p, s) => mp.trocarCodigo(p, s),
     renovar: (p, s) => mp.renovar(p, s),
+    consultarConta: (acesso, s) => mp.consultarConta(acesso, s),
     criarCheckout: (acesso, p, s) => mp.criarCheckout(acesso, p, s),
     consultarPagamento: (acesso, id, s) => mp.consultarPagamento(acesso, id, s),
     devolver: (acesso, p, s) => mp.devolver(acesso, p, s),
