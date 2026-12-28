@@ -815,11 +815,13 @@ Migração `db/migracoes/20261230000001_mudancas_por_mensagem.sql` (depois de `2
 | Tabela | O app tem | Observação |
 |---|---|---|
 | `mudancas_config` | `SELECT`, `INSERT` | uma linha por mudança (`origem` `modo_dono` ou `desfazer`); `itens` em JSON (até 20 itens, 90.000 bytes); `criado_em` é a hora do relógio do banco, em milissegundos (D18); sem `UPDATE` nem `DELETE` (nada se apaga); auditada com canal |
-| `avisos_email` | `SELECT`, `INSERT`, `UPDATE (estado, tentativas, proxima_em, enviado_em, erro)` | fila do e-mail de dinheiro: uma linha por dono ativo e mudança de dinheiro; `tentativas` de 0 a 7; `erro` é código fechado (`^[a-z_]{1,40}$`); sem auditoria (fila não é decisão) |
+| `avisos_email` | `SELECT`, `INSERT`, `UPDATE (estado, tentativas, proxima_em, enviado_em, erro)` | fila do e-mail: uma linha por dono ativo e aviso, de três tipos: `mudanca` (mudança de dinheiro), `ligada` (primeira ligação da secretária) e `pagamento` (evento da conta do Mercado Pago, com a coluna `chave`); `chave` e `conteudo` não têm `UPDATE`; `tentativas` de 0 a 7; `erro` é código fechado (`^[a-z_]{1,40}$`); sem auditoria (fila não é decisão) |
 
-`mudancas_config` recusa ator de sistema (`app.modo_dono_ator_pessoa`, como as tabelas do Modo Dono). `avisos_email` só tem `app.exigir_ator()`: quem atualiza a fila (o envio da PR B) grava com `ATOR_AVISOS`, que só existe no código (D21).
+`mudancas_config` recusa ator de sistema (`app.modo_dono_ator_pessoa`, como as tabelas do Modo Dono). `avisos_email` só tem `app.exigir_ator()`: quem atualiza a fila (o envio da PR B) grava com `ATOR_AVISOS`, que só existe no código (D21). Quem insere um aviso de `pagamento` é a conta do dono que confirma ou desliga, ou o ator de pagamento (`...0004`) quando a recusa ou a perda de acesso vem do Mercado Pago, sempre na mesma transação da mudança.
 
 Migração `db/migracoes/20261231000001_empresas_para_avisos.sql` (PR B, D34): `CREATE OR REPLACE` de `app.empresas_para_avisos()` sem o filtro de conta ativa. A `20261230000001` não muda.
+
+Migração `db/migracoes/20270116000001_avisos_pagamento.sql` (B2a, PR C, etapa 1). Só acrescenta: a coluna `chave` (nula nas linhas antigas), o tipo `pagamento` no CHECK `avisos_email_tipo_valido`, o CHECK `avisos_email_tipo_coerente` trocado (`pagamento` exige `conteudo` e `chave` e proíbe `mudanca_id`), o CHECK `avisos_email_chave_valida` (`^[a-z_]+:[0-9a-f-]{36}:[0-9a-z-]{1,40}$`) e o índice único parcial `avisos_email_pagamento_key` (empresa, conta e chave, só para `tipo = 'pagamento'`). Sem GRANT novo: `chave` e `conteudo` ficam sem `UPDATE` para o app, de propósito. Só para frente. Não reverter o programa com aviso `pagamento` pendente: a versão anterior o encerra como `falhou`, `mudanca_invalida`, e ele não volta.
 
 ### Gatilhos de `mudancas_config`
 
@@ -909,11 +911,13 @@ Mudar preço ou forma num serviço com `cobrar_online` para algo que não seja p
 | `empresa_inativa` | a empresa está desativada (D22) | `falhou`, sem tentativa |
 | `sem_resposta` | a 7ª tentativa foi reservada e o resultado nunca chegou (D23); vale na visita seguinte | `falhou` |
 | `destinatario_inativo` | o dono não é mais dono ativo da empresa, ou não tem e-mail | `falhou`, sem tentativa |
-| `mudanca_invalida` | a mudança não existe mais ou os itens não leem | `falhou`, sem tentativa |
+| `mudanca_invalida` | a mudança não existe mais ou os itens não leem; no aviso `pagamento`, o conteúdo não se lê ou a conexão não é da empresa | `falhou`, sem tentativa, se o conteúdo não se lê; `falhou`, sem e-mail e com a tentativa da reserva já contada, se a conexão é de outra empresa |
+| `sem_efeito` | aviso de conta do Mercado Pago que não vale mais na hora do envio: conta religada, trocada ou desligada, ou sem problema | `falhou`, sem e-mail (a reserva já contou uma tentativa); não conta como enviado nem como falha no resumo; log `info` |
 
 - **Empresa desativada.** Nenhum e-mail sai. `app.empresas_para_avisos()` não filtra `ativo`; a conferência é de `reservarProximo`, dentro de `comEmpresa` (termina `falhou`, `empresa_inativa`, D22).
 - **Endereço.** Sai só de `app.donos_da_empresa()`, nunca de `avisos_email.conta_id` direto (o banco não confere que a conta é da empresa).
-- **Log.** Só ids, códigos e contagens (`empresaId`, `avisoId`, `mudancaId`, `tentativa`, `codigo`). Nunca endereço, nome, assunto, linha da mudança nem mensagem de erro do servidor de e-mail.
+- **Log.** Só ids, códigos e contagens (`empresaId`, `avisoId`, `mudancaId`, `tentativa`, `codigo`). Nunca endereço, nome, assunto, linha da mudança, rótulo da conta do Mercado Pago nem mensagem de erro do servidor de e-mail.
+- **Aviso de conta do Mercado Pago (B2a, PR C).** Para `tipo` `pagamento`, a conta é lida depois da reserva e fora de transação, pelo leitor injetado no envio (`contaDoAviso`); o nome da conta vem dele, e a fila não lê `mp_conexoes`. Sem leitor, ou com falha, o aviso sai sem o nome, só com o número. O encerramento `sem_efeito` sai dessa leitura (ver a tabela de códigos).
 - **Desfazer.** A tela explica `preco_zerado` e manda ajustar o preço no painel: o desfazer não cria R$ 0,00 fora de sob orçamento (D20). A tela não promete "ajuste e desfaça de novo": se a mudança mexeu no preço, depois do ajuste a resposta é `ja_alterado`. A rota usa `exigirConfigurador`, com teste: funcionário e conta de outra empresa são recusados pela rota, não pelo módulo.
 
 ### Conversa (PR C)
@@ -1033,9 +1037,11 @@ Cobrança que teve endereço só vira `encerrada` depois de uma consulta com suc
 
 ### Ordem das travas
 
-Empresa (`FOR SHARE`), cliente (consultiva 7301, só ao marcar), conexão (`FOR SHARE`, só ao marcar serviço pago), profissional (`FOR UPDATE`), agendamento, cobrança, pagamento, devolução. Quem não precisa de uma pula, mas nunca volta atrás. A trava do profissional ao resolver impede confirmar por cima de um compromisso criado no mesmo instante. A linha do serviço não é travada ao marcar: as mudanças de configuração a travam antes da empresa, e as duas ordens opostas poderiam se esperar para sempre.
+Empresa (`FOR SHARE`), cliente (consultiva 7301, só ao marcar), conexão (`FOR SHARE`, só ao marcar serviço pago), profissional (`FOR UPDATE`), agendamento, cobrança, pagamento, devolução, aviso de e-mail (`avisos_email`). Quem não precisa de uma pula, mas nunca volta atrás. A trava do profissional ao resolver impede confirmar por cima de um compromisso criado no mesmo instante. A linha do serviço não é travada ao marcar: as mudanças de configuração a travam antes da empresa, e as duas ordens opostas poderiam se esperar para sempre.
 
-**Contas do Mercado Pago** (`src/db/mp-conexoes.ts`): empresa, autorização, conexões (por id), chaves, cobranças, devoluções. Confirmar e guardar travam a empresa (`FOR NO KEY UPDATE`) e depois a linha da autorização. Vencer e descartar travam só a linha da autorização. Migração que altera `mp_conexoes` e `plataforma.tarefas_pagamento` segue a mesma ordem, a conexão primeiro: o programa trava a conexão e só depois grava a tarefa, pelo gatilho.
+**Contas do Mercado Pago** (`src/db/mp-conexoes.ts`): empresa, autorização, conexões (por id), chaves, cobranças, devoluções, `avisos_email`. Confirmar e guardar travam a empresa (`FOR NO KEY UPDATE`) e depois a linha da autorização. Vencer e descartar travam só a linha da autorização. Migração que altera `mp_conexoes` e `plataforma.tarefas_pagamento` segue a mesma ordem, a conexão primeiro: o programa trava a conexão e só depois grava a tarefa, pelo gatilho. Só a perda de acesso (`marcarSemAcesso`) trava as linhas pendentes de `avisos_email` com `FOR UPDATE`, as de todos os donos de uma vez, depois das chaves. A recusa de renovação só insere.
+
+**Aviso de e-mail da conta (B2a, PR C).** Confirmar, desligar, a recusa de renovação e a perda de acesso gravam o aviso de e-mail na mesma transação da mudança, um por dono ativo, com chave única por evento. O envio sai depois, fora da transação, e servidor de e-mail fora do ar não desfaz a mudança. Chaves e decisões: `docs/decisoes.md`, seção 26, "B2a, PR C"; a tabela e a migração de `avisos_email` estão em "Mudar por mensagem".
 
 ### Resolver
 

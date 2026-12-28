@@ -1,9 +1,11 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
+import type { EnvioDeAvisos } from "../src/avisos/envio.ts";
 import { criarPlataforma, type Plataforma } from "../src/db/plataforma.ts";
 import type { EmpresaId } from "../src/dominio/empresa-id.ts";
 import { criarMercadoPagoFalso } from "../src/pagamento/falso.ts";
 import type { PagamentoOnline } from "../src/pagamento/online.ts";
+import { aguardarTarefasPosteriores } from "../src/web/contexto.ts";
 import { criarLimiteIp } from "../src/web/limite-ip.ts";
 import {
   contaComSenha,
@@ -19,6 +21,7 @@ import {
   limparTudo,
   semearServico,
 } from "./ajudantes/agenda.ts";
+import { criarConta } from "./ajudantes/banco.ts";
 import { recuarEspera } from "./ajudantes/mercado-pago-banco.ts";
 import { donoQuery, type Mundo, mundoPagamento } from "./ajudantes/pagamento.ts";
 import {
@@ -72,6 +75,8 @@ async function montar(
     pagamento?: (base: PagamentoOnline) => PagamentoOnline;
     plataforma?: (base: Plataforma) => Plataforma;
     ambiente?: "teste";
+    /** Os avisos de e-mail trocados (B2a, PR C): sem ele, o envio real com o enviador falso. */
+    avisos?: EnvioDeAvisos;
   } = {},
 ): Promise<Tela> {
   // O falso casa com o ambiente da configuração (como P1 em pagamento-ligar): conta de outro ambiente não aparece.
@@ -93,6 +98,7 @@ async function montar(
     pagamento,
     limiteLink: criarLimiteIp({ maximo: 1_000_000 }),
     limiteMarcacaoLink: criarLimiteIp({ maximo: 1_000_000 }),
+    ...(o.avisos === undefined ? {} : { avisos: o.avisos }),
   });
   return { s, mp, escolha };
 }
@@ -1214,3 +1220,187 @@ async function cenarioDesligar(cobrando: number, email: string): Promise<void> {
   expect(semConta.headers.location).toBe("/painel/pagamento");
   await t.s.fechar();
 }
+
+/**
+ * Avisos de teste para a tela (B2a, PR C): o envio termina só quando o teste solta. Cada chamada fica
+ * anotada com a empresa; `soltar` deixa o envio terminar.
+ */
+function avisosQueEspera(): { avisos: EnvioDeAvisos; chamadas: EmpresaId[]; soltar: () => void } {
+  const chamadas: EmpresaId[] = [];
+  let soltar: () => void = () => {};
+  const espera = new Promise<void>((resolver) => {
+    soltar = resolver;
+  });
+  const resumo = { enviados: 0, falhas: 0 };
+  return {
+    chamadas,
+    soltar: () => soltar(),
+    avisos: {
+      async enviarDaEmpresa(empresa) {
+        chamadas.push(empresa);
+        await espera;
+        return resumo;
+      },
+      async rodada() {
+        return resumo;
+      },
+      iniciar() {},
+      async parar() {},
+    },
+  };
+}
+
+const esperarMs = (ms: number): Promise<void> =>
+  new Promise((resolver) => setTimeout(resolver, ms));
+
+describe("AV. o aviso da conta do Mercado Pago pela tela (B2a, PR C, etapa 2)", () => {
+  it("AV-C16. confirmar pela tela: a resposta 303 chega antes de o envio terminar; uma chamada, com a empresa da sessão", async () => {
+    const m = await mundoPagamento(a, { conexao: false });
+    const f = avisosQueEspera();
+    const t = await montar({ avisos: f.avisos });
+    contasDeTeste(t);
+    const dono = await logado(t.s, "dono@a.test", "dono", m.empresa);
+    const pedido = await esperaDe(dono, t.escolha, "222");
+
+    const status = await Promise.race([
+      confirmar(dono, pedido, SENHA_BOA).then((r) => r.statusCode),
+      esperarMs(3000).then(() => 0),
+    ]);
+    expect(status).toBe(303);
+    await esperarMs(20);
+    expect(f.chamadas).toEqual([m.empresa]);
+
+    f.soltar();
+    await aguardarTarefasPosteriores(t.s.app.painel);
+    expect(f.chamadas).toEqual([m.empresa]);
+    await t.s.fechar();
+  });
+
+  it("AV-C16b. desligar sem conta, senha errada e pedido repetido não chamam o envio; confirmar e desligar com conta chamam uma vez cada", async () => {
+    const m = await mundoPagamento(a, { conexao: false });
+    const f = avisosQueEspera();
+    f.soltar();
+    const t = await montar({ avisos: f.avisos });
+    contasDeTeste(t);
+    const dono = await logado(t.s, "dono@a.test", "dono", m.empresa);
+
+    expect((await postarLogado(dono, "/painel/pagamento/desligar", {})).statusCode).toBe(303);
+    await aguardarTarefasPosteriores(t.s.app.painel);
+    expect(f.chamadas).toHaveLength(0);
+
+    const pedido = await esperaDe(dono, t.escolha, "222");
+    expect((await confirmar(dono, pedido, SENHA_ERRADA)).statusCode).toBe(401);
+    await aguardarTarefasPosteriores(t.s.app.painel);
+    expect(f.chamadas).toHaveLength(0);
+
+    const certa = await confirmar(dono, pedido, SENHA_BOA);
+    expect(certa.headers.location).toBe("/painel/pagamento?ok=ligada");
+    await aguardarTarefasPosteriores(t.s.app.painel);
+    expect(f.chamadas).toEqual([m.empresa]);
+
+    const repetida = await confirmar(dono, pedido, SENHA_BOA);
+    expect(repetida.headers.location).toBe("/painel/pagamento?ok=ligada");
+    await aguardarTarefasPosteriores(t.s.app.painel);
+    expect(f.chamadas).toHaveLength(1);
+
+    expect((await postarLogado(dono, "/painel/pagamento/desligar", {})).headers.location).toBe(
+      "/painel/pagamento?ok=desligada",
+    );
+    await aguardarTarefasPosteriores(t.s.app.painel);
+    expect(f.chamadas).toHaveLength(2);
+    await t.s.fechar();
+  });
+
+  it("AV-C16c. pedido vencido: a confirmação responde 'expirada' e o envio não é chamado", async () => {
+    const m = await mundoPagamento(a, { conexao: false });
+    const f = avisosQueEspera();
+    f.soltar();
+    const t = await montar({ avisos: f.avisos });
+    contasDeTeste(t);
+    const dono = await logado(t.s, "dono@a.test", "dono", m.empresa);
+    const pedido = await esperaDe(dono, t.escolha, "222");
+    await recuarEspera(a, m.empresa, pedido, 16 * 60);
+
+    const vencida = await confirmar(dono, pedido, SENHA_BOA);
+    expect(vencida.headers.location).toBe("/painel/pagamento?aviso=expirada");
+    await aguardarTarefasPosteriores(t.s.app.painel);
+    expect(f.chamadas).toHaveLength(0);
+    await t.s.fechar();
+  });
+
+  it("AV-C16d. sem avisos injetados (a montagem real), confirmar manda o aviso com o nome da conta pelo enviador falso", async () => {
+    const m = await mundoPagamento(a, { conexao: false });
+    const t = await montar();
+    contasDeTeste(t);
+    const dono = await logado(t.s, "dono@a.test", "dono", m.empresa);
+    const pedido = await esperaDe(dono, t.escolha, "222");
+
+    expect((await confirmar(dono, pedido, SENHA_BOA)).headers.location).toBe(
+      "/painel/pagamento?ok=ligada",
+    );
+    await aguardarTarefasPosteriores(t.s.app.painel);
+    const enviados = t.s.enviador.enviados;
+    expect(enviados.map((x) => x.assunto)).toEqual(["Conta do Mercado Pago ligada"]);
+    expect(enviados[0]?.texto).toContain("Maria Souza (m***@exemplo.com.br), número 222.");
+    await t.s.fechar();
+  });
+
+  it("AV-C16e. desligar com o envio preso (D14): 303 em menos de 3 s, com o envio ainda preso; uma chamada, com a empresa da sessão", async () => {
+    const m = await mundoPagamento(a, { conexao: false });
+    const f = avisosQueEspera();
+    const t = await montar({ avisos: f.avisos });
+    contasDeTeste(t);
+    await ligarComChave(a, t.mp, m.empresa, "222");
+    const dono = await logado(t.s, "dono@a.test", "dono", m.empresa);
+
+    const status = await Promise.race([
+      postarLogado(dono, "/painel/pagamento/desligar", {}).then((r) => r.statusCode),
+      esperarMs(3000).then(() => 0),
+    ]);
+    expect(status).toBe(303);
+    await esperarMs(20);
+    expect(f.chamadas).toEqual([m.empresa]);
+
+    f.soltar();
+    await aguardarTarefasPosteriores(t.s.app.painel);
+    expect(f.chamadas).toEqual([m.empresa]);
+    await t.s.fechar();
+  });
+
+  it("AV-C16f. servidor sem pagamento com um 'ligada' na fila (D15): 1 e-mail, com o número e sem o nome da conta, e 'Veja em Pagamento qual conta recebe agora.'", async () => {
+    const m = await mundoPagamento(a, { conexao: false });
+    const conta = await criarConta(a.dono, {
+      email: `ana-${randomBytes(4).toString("hex")}@teste.local`,
+      nome: "Ana Dona",
+      papel: "dono",
+      empresaId: m.empresa,
+      ativo: true,
+    });
+    const conexao = randomUUID();
+    const conteudo = JSON.stringify({
+      evento: "ligada",
+      conexaoId: conexao,
+      contaNumero: "222",
+      autorNome: "Bruno Dono",
+    });
+    await comoDonoAtor(a.dono, m.empresa, a.ator, (c) =>
+      c.query(
+        `INSERT INTO public.avisos_email (empresa_id, conta_id, tipo, conteudo, chave)
+         VALUES ($1, $2, 'pagamento', $3::jsonb, $4)`,
+        [m.empresa, conta, conteudo, `ligada:${conexao}:x1`],
+      ),
+    );
+    const t = await montar({ semPagamento: true });
+
+    expect(await t.s.app.painel.avisos.enviarDaEmpresa(m.empresa)).toEqual({
+      enviados: 1,
+      falhas: 0,
+    });
+    expect(t.s.enviador.enviados).toHaveLength(1);
+    const texto = t.s.enviador.enviados[0]?.texto ?? "";
+    expect(texto).toContain("Conta: número 222.");
+    expect(texto).not.toContain("Maria");
+    expect(texto).toContain("Veja em Pagamento qual conta recebe agora.");
+    await t.s.fechar();
+  });
+});

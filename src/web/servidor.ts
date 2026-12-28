@@ -17,6 +17,7 @@ import { obterCofre } from "../db/chaves.ts";
 import { comEmpresa } from "../db/com-empresa.ts";
 import { criarOrcamentosPainel, type OrcamentosPainel } from "../db/orcamentos-painel.ts";
 import type { Plataforma } from "../db/plataforma.ts";
+import type { EmpresaId } from "../dominio/empresa-id.ts";
 import type { EnviadorEmail } from "../email/enviador.ts";
 import type { LacoDono } from "../modo-dono/laco-dono.ts";
 import type { PagamentoOnline } from "../pagamento/online.ts";
@@ -261,6 +262,9 @@ export async function criarServidor(opcoes: OpcoesServidor): Promise<FastifyInst
     app.addHook("onRoute", opcoes.aoRegistrarRota);
   }
 
+  // O pagamento: o laço para ao fechar o servidor (o `main.ts` também o para antes, e espera). Vem antes
+  // dos avisos: o aviso da conta do MP lê a conta por ele.
+  const pagamento = opcoes.pagamento ?? null;
   // Os avisos de e-mail (fatia 2.1c-1, PR B): criar não toca o banco e não liga o laço (D28): quem
   // liga é o `main.ts`, depois de escutar. `parar` roda ao fechar o servidor, para o laço e os envios
   // em curso não ficarem pendurados.
@@ -276,9 +280,14 @@ export async function criarServidor(opcoes: OpcoesServidor): Promise<FastifyInst
         warn: (campos, msg) => app.log.warn(campos, msg),
         error: (campos, msg) => app.log.error(campos, msg),
       },
+      // Sem pagamento neste ambiente não há conta do MP a ler: o aviso sai sem a conta (ver `envio.ts`).
+      ...(pagamento === null
+        ? {}
+        : {
+            contaDoAviso: (empresaId: EmpresaId, conexaoId: string) =>
+              pagamento.contaParaAviso(empresaId, conexaoId),
+          }),
     });
-  // O pagamento: o laço para ao fechar o servidor (o `main.ts` também o para antes, e espera).
-  const pagamento = opcoes.pagamento ?? null;
   app.addHook("onClose", async () => {
     await avisos.parar();
     await pagamento?.laco.parar();

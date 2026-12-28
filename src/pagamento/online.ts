@@ -13,6 +13,7 @@ import {
   type SituacaoConexao,
 } from "../db/mp-conexoes.ts";
 import { criarPagamentos } from "../db/pagamentos.ts";
+import type { ContaDoAviso } from "../dominio/avisos-pagamento.ts";
 import type { ContaId } from "../dominio/conta-id.ts";
 import type { EmpresaId } from "../dominio/empresa-id.ts";
 import { rotuloDaConta } from "../dominio/pagamento.ts";
@@ -63,6 +64,8 @@ export interface PagamentoOnline {
    */
   readonly simularPagamento?: (referencia: string) => Promise<boolean>;
   situacao(empresaId: EmpresaId): Promise<SituacaoConexao | null>;
+  /** A conta de uma conexão da empresa, para o aviso de e-mail (sem filtro de ambiente: a mudança já aconteceu). */
+  contaParaAviso(empresaId: EmpresaId, conexaoId: string): Promise<ContaDoAviso | null>;
   /** Devolve a URL de autorização do MP (PKCE S256). */
   iniciarLigacao(
     empresaId: EmpresaId,
@@ -353,6 +356,10 @@ export function criarPagamentoOnline(o: OpcoesPagamentoOnline): PagamentoOnline 
 
     desligar(empresaId, contaId) {
       return conexoes.desligar(empresaId, contaId);
+    },
+
+    contaParaAviso(empresaId, conexaoId) {
+      return conexoes.contaParaAviso(empresaId, conexaoId);
     },
   };
 }

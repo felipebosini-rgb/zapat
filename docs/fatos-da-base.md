@@ -39,6 +39,10 @@ Armadilhas já medidas neste repositório, com origem e data. Só entra o que fo
 - **Duas guardas em `SHARE` passam juntas, e o `23505` do índice `mp_autorizacoes_uma_pendente` aparece como `erro_interno` numa execução e não em outra.** Só uma porta `SHARE` na empresa prova a trava de forma determinística. Origem: B2a PR A, etapa 5, 28/12/2026.
 - **O CHECK de `mp_conexoes.rotulo` pede de 34 a 4.096 bytes.** Um rótulo em claro curto (14 bytes) é recusado com 23514 antes de chegar à varredura de segredos. Origem: B2a PR A, etapa 5, 28/12/2026.
 - **Migração que altera `tarefas_pagamento` antes de `mp_conexoes` dá `40P01` com o programa no ar.** O programa trava a conexão e depois grava a tarefa pelo gatilho; se for uma renovação, a chave nova se perde. Altere a conexão primeiro. Origem: revisão 1 da B2a PR A (reproduzido), 28/12/2026.
+- **Com mais de um CHECK violado, o erro cita o que vem antes em ordem alfabética de nome.** Em `avisos_email`, um tipo desconhecido é acusado por `avisos_email_tipo_coerente`, não por `avisos_email_tipo_valido`. Teste de CHECK deve esperar o nome que o banco mostra. Medido com o tipo `outro`. Origem: B2a PR C, etapa 1, 28/12/2026.
+- **A chave de `desligada` é igual para todos os donos.** `desligada:<conexao>:<versao>` vale para cada dono; o que separa os avisos é a tripla empresa, conta e chave. Quem consulta a fila só pela chave acha vários. Medido com desligar, religar e desligar de novo. Origem: B2a PR C, etapa 1, 28/12/2026.
+- **Um tipo novo de aviso sem tratamento em `reservarProximo` termina como `falhou`.** Sem `mudanca_id`, o aviso encerra com `mudanca_invalida` e nenhuma tentativa. Lido no código na etapa 1; a etapa 2 tratou o tipo `pagamento` e tem teste com a fila real. Origem: B2a PR C, etapas 1 e 2, 28/12/2026.
+- **`mudanca` com chave dá 23514 em `avisos_email_tipo_coerente`, não erro de chave estrangeira.** Um `INSERT` com `tipo` `mudanca`, `chave` preenchida e um `mudanca_id` que não existe acusa o CHECK, que roda antes da checagem da chave estrangeira. Origem: B2a PR C, correção 1 (D13), 28/12/2026.
 
 ## Testes
 
@@ -137,7 +141,17 @@ Armadilhas já medidas neste repositório, com origem e data. Só entra o que fo
 - **`reiniciarDados` limpa `plataforma.tentativas_login`.** O limite de 30 por IP não se acumula entre testes do mesmo arquivo. Origem: `test/ajudantes/banco.ts`, B2a PR B, etapa 1, 28/12/2026.
 - **Mutante do `coalesce` do nome só morre com a mesma conta religada com nome ilegível.** Trocar `coalesce($4::bytea, rotulo)` por `$4::bytea` passa nos casos de conta nova. Quem mata é o caso da mesma conta com o nome antigo (RI3, e S3 em `pagamento-autorizada`). Origem: B2a PR B, etapa 2, mutante M3, 28/12/2026.
 - **Mutante que engole qualquer erro no nome só morre com um cifrador que lança `Error` comum.** Um `catch` que devolve `null` também para `Error` passa com um cifrador que só lança `ErroCifra`. O cofre que lança `Error` no nome está em `test/pagamento-autorizada.test.ts` (RI5). Origem: B2a PR B, etapa 2, mutante M2, 28/12/2026.
+- **`Promise` guardada num array antes do `await` gera "Unhandled rejection" com os testes passando.** A saída mostra `Errors 2 errors`. Os casos têm de ser funções que criam a promessa só na hora de rodar. Origem: B2a PR C, etapa 1, 28/12/2026.
+- **`semearConta` (`test/ajudantes/modo-dono.ts`) não aceita nome, e `criarConta` põe "Pessoa de Teste".** Para afirmar o nome do autor num aviso, crie a conta com `criarConta` e um nome próprio. Origem: idem.
+- **Teste de fuso com data só lida do banco depende da hora em que roda.** Um `expira_em` de 01:30 UTC cai no dia anterior em São Paulo (UTC-3, sem horário de verão desde 2019). Pinar o instante deixa o teste determinístico. Origem: B2a PR C, etapa 2, 28/12/2026.
+- **`UPDATE` de `mp_chaves.expira_em` como dono dentro de `comoDonoAtor` passa sem gatilho nem permissão bloqueando.** Serve para envelhecer uma chave num teste. Origem: idem.
+- **A montagem real do envio funciona nos testes sem injetar a fila.** A fila padrão usa o pool do app, que enxerga o banco de teste, e o enviador falso recebe o aviso. Origem: idem.
+- **Para provar que a resposta sai antes do envio, use `Promise.race` com prazo curto.** Com 3 s, uma rota que esperasse o envio não responderia a tempo, e o teste falha. Origem: idem.
+- **Biome (`noControlCharactersInRegex`) recusa `\u0000` dentro de regex.** A checagem de caractere de controle foi feita com `includes`. Origem: idem.
 - **Suíte em partes ao mesmo tempo no mesmo Postgres dá duas falhas falsas:** `pool.test.ts` 17b tem o nome do banco `zapat_teste` fixo, e `pagamento-concorrencia.test.ts` PG18b conta travas de `pg_locks` do servidor inteiro. Rodar os dois sozinhos em `zapat_teste`. Origem: B2a PR B, 28/12/2026.
+- **`expira_em` da chave recusada fica a 180 dias do banco.** Com o banco em 28/12/2026, a chave ficou com `expira_em` em 26/06/2027. Para o aviso dizer "sem data", o relógio do envio tem de passar dessa data: ponha `expira_em` perto da hora do banco, como no caso D10. Origem: B2a PR C, correção 1 (D10), 28/12/2026.
+- **Trocar a conta antes do envio torna o "parou de cobrar" da conta anterior sem efeito.** Com a 222 sem acesso e a 333 ligada antes do envio, sai só o e-mail de trocada, e o de parou da 222 encerra como `sem_efeito`. Origem: B2a PR C, correção 1 (D7), 28/12/2026.
+- **`criado_em` de um aviso pendente pode ser recuado como dono** (`comoDonoAtor`, com `UPDATE`), para o texto mostrar uma data fixa no fuso da empresa. Origem: B2a PR C, correção 1 (D4), 28/12/2026.
 
 ## Código do Modo Dono e das respostas
 
