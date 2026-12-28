@@ -525,7 +525,10 @@ describe("T5 agenda: selo, detalhe e histórico", () => {
     });
     const id = await marcarPelaSecretaria(w.s, mundo.m, conversa, DIA(), "10:00");
     const s = await entrarComo(w, EMAIL_DONO_A);
-    const cancelar = await postarLogado(s, `/painel/agenda/${id}/cancelar`, { motivo: "teste" });
+    const cancelar = await postarLogado(s, `/painel/agenda/${id}/cancelar`, {
+      motivo: "teste",
+      visto: "confirmado",
+    });
     expect(cancelar.statusCode).toBe(303);
     const r = await obter(s, `/painel/agenda/${id}`);
     expect(r.body).toContain("Horário cancelado em");

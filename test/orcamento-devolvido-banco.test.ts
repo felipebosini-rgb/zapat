@@ -425,7 +425,7 @@ describe("OD-9. o app não mexe em orcamento_liberado_em por fora das duas trans
       aprovado(r.referencia, "77", 6400),
     );
     expect(pago.efeito).toBe("confirmado");
-    expect(await cancelar(m.empresa, a.ator, r.agendamentoId, null)).toBe("ok");
+    expect(await cancelar(m.empresa, a.ator, r.agendamentoId, null, { visto: "pago" })).toBe("ok");
     expect(await liberacaoDa(m.empresa, r.propostaId)).toBeNull();
     const erro = await erroDoBanco(
       atualizarComoApp(

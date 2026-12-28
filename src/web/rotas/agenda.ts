@@ -34,6 +34,19 @@ import {
 } from "../../dominio/agenda.ts";
 import { ATOR_LINK_PUBLICO, ATOR_PAGAMENTO, ATOR_SECRETARIA } from "../../dominio/atores.ts";
 import { formatarReais } from "../../dominio/dinheiro.ts";
+import type { EmpresaId } from "../../dominio/empresa-id.ts";
+import type { MotivoDevolucao } from "../../dominio/pagamento.ts";
+import {
+  avisoAoCancelar,
+  lerSituacaoVista,
+  type PagamentoLido,
+  pagamentoQueConfirmou,
+  type SeloDoPagamento,
+  type SituacaoDoSelo,
+  seloDoPagamento,
+  situacaoDaDevolucao,
+  situacaoDoHorario,
+} from "../../dominio/selo-pagamento.ts";
 import { temCaractereDeControle } from "../../dominio/texto.ts";
 import { lerUuid } from "../../dominio/uuid.ts";
 import { textoDoCorpo } from "../corpo.ts";
@@ -287,6 +300,153 @@ function seloDaOrigem(origem: Agendamento["origem"], doTeste = false): HtmlSegur
   return "";
 }
 
+const CLASSE_SELO_PAGAMENTO: Readonly<Record<SituacaoDoSelo, string>> = {
+  pago: "ax-selo ok",
+  devolvido: "ax-selo",
+  devolucao_feita: "ax-selo",
+  devolvido_em_parte: "ax-selo alerta",
+  contestado: "ax-selo alerta",
+  devolucao_pendente: "ax-selo alerta",
+  devolucao_falhou: "ax-selo erro",
+};
+
+/** Selo do pagamento do atendimento (Mercado Pago); vazio quando não há o que mostrar. */
+function seloPagamento(a: Agendamento): HtmlSeguro | "" {
+  const s = seloDoPagamento(a.status, a.pagamento);
+  return s === null
+    ? ""
+    : html`<span class="${CLASSE_SELO_PAGAMENTO[s.situacao]}">${s.texto}</span>`;
+}
+
+/** O selo do pagamento com um espaço antes, na célula da situação; vazio sem selo. */
+function seloPagamentoComEspaco(a: Agendamento): HtmlSeguro | "" {
+  const s = seloPagamento(a);
+  return s === "" ? "" : html` ${s}`;
+}
+
+const MOTIVOS_DEVOLUCAO: Readonly<Record<MotivoDevolucao, string>> = {
+  horario_ocupado: "o horário não estava mais livre quando o pagamento chegou",
+  pagamento_repetido: "o cliente pagou mais de uma vez",
+  reserva_cancelada: "a reserva já estava cancelada quando o pagamento chegou",
+  valor_diferente: "o valor pago foi diferente do cobrado",
+  orcamento_usado: "o desconto já tinha sido usado em outra reserva",
+};
+
+interface OpcoesDoPagamento {
+  readonly agora: Date;
+  readonly fuso: string;
+  /** O dono tem o atalho para a tela Pagamento; o administrador lê só a frase. */
+  readonly papel: "dono" | "administrador";
+  /** Há a tela Pagamento neste ambiente (o pagamento está configurado no servidor). */
+  readonly pagamentoNoAmbiente: boolean;
+}
+
+/** Pagamento: a linha de quanto foi pago (ou do prazo, se espera) e as de devolução. */
+function linhasDoPagamento(a: Agendamento, o: OpcoesDoPagamento): HtmlSeguro | "" {
+  if (a.pagamento === null) {
+    return "";
+  }
+  // O horário remarcado não mostra devolução: a da cadeia aparece no horário novo.
+  const devolucoes = a.status === "remarcado" ? [] : a.pagamento.pagamentos;
+  return html`${linhaDoPagamento(a, o)}${devolucoes.map((p) => linhaDaDevolucao(p, o))}`;
+}
+
+function linhaDoPagamento(a: Agendamento, o: OpcoesDoPagamento): HtmlSeguro | "" {
+  const fatos = a.pagamento;
+  if (fatos === null) {
+    return "";
+  }
+  if (a.status === "proposto") {
+    const prazo = formatarDiaHora(fatos.reservaAte, o.fuso);
+    return fatos.reservaAte.getTime() > o.agora.getTime()
+      ? html`<dt>Pagamento</dt><dd>Aguardando o cliente pagar até ${prazo}.</dd>`
+      : html`<dt>Pagamento</dt><dd>O prazo para pagar terminou em ${prazo}. O horário é liberado sozinho em alguns minutos.</dd>`;
+  }
+  if (a.status === "remarcado") {
+    return pagamentoQueConfirmou(fatos) === null
+      ? ""
+      : html`<dt>Pagamento</dt><dd>O pagamento acompanhou a remarcação.</dd>`;
+  }
+  const selo = seloDoPagamento(a.status, fatos);
+  if (selo === null || selo.confirmado === null) {
+    return "";
+  }
+  return html`<dt>Pagamento</dt><dd>${textoDoPagamento(a.status, selo, selo.confirmado, o.fuso)}</dd>`;
+}
+
+/** O texto da linha Pagamento com pagamento que confirmou (sem a linha de devolução). */
+function textoDoPagamento(
+  status: Agendamento["status"],
+  selo: SeloDoPagamento,
+  c: NonNullable<SeloDoPagamento["confirmado"]>,
+  fuso: string,
+): string {
+  const numero = ` Número do pagamento no Mercado Pago: ${c.mpPagamento}.`;
+  const cancelado = status === "cancelado";
+  switch (selo.situacao) {
+    case "pago": {
+      const quando = c.aprovadoEm === null ? "" : ` em ${formatarDiaHora(c.aprovadoEm, fuso)}`;
+      const depois = cancelado
+        ? " Cancelado depois de pago. A devolução é combinada com o cliente: o sistema ainda não devolve sozinho."
+        : "";
+      return `${formatarReais(c.valorCentavos)}${quando}.${numero}${depois}`;
+    }
+    case "devolvido":
+      return `Pago: ${formatarReais(c.valorCentavos)}. Devolvido: ${formatarReais(c.devolvidoCentavos)}.${numero}`;
+    case "devolvido_em_parte": {
+      const depois = cancelado
+        ? " Cancelado depois de pago. O que falta devolver é combinado com o cliente: o sistema ainda não devolve sozinho."
+        : "";
+      return `Pago: ${formatarReais(c.valorCentavos)}. Devolvido: ${formatarReais(c.devolvidoCentavos)}. Ficou com a empresa: ${formatarReais(c.restanteCentavos)}.${numero}${depois}`;
+    }
+    case "contestado":
+      return `${formatarReais(c.valorCentavos)}. O cliente contestou no cartão. Veja no Mercado Pago.${numero}`;
+    default:
+      return "";
+  }
+}
+
+/**
+ * A linha de devolução de um pagamento. A situação vem de `situacaoDaDevolucao`: o que o MP já
+ * informou (devolvido, contestado) vale mais que o estado gravado.
+ */
+function linhaDaDevolucao(p: PagamentoLido, o: OpcoesDoPagamento): HtmlSeguro | "" {
+  const d = p.devolucao;
+  const situacao = situacaoDaDevolucao(p);
+  if (d === null || situacao === null) {
+    return "";
+  }
+  const valor = formatarReais(d.valorCentavos);
+  const motivo = MOTIVOS_DEVOLUCAO[d.motivo];
+  // Quando a devolução já é parcial (menos que o valor), a linha diz quanto já voltou.
+  const jaDevolvido =
+    p.devolvidoCentavos > 0 ? ` ${formatarReais(p.devolvidoCentavos)} já foram devolvidos.` : "";
+  switch (situacao) {
+    case "pendente":
+      return html`<dt>Devolução</dt><dd>Em andamento: ${valor}. Motivo: ${motivo}.${jaDevolvido}</dd>`;
+    case "feita":
+      return html`<dt>Devolução</dt><dd>Devolvido ao cliente: ${valor}. Motivo: ${motivo}.</dd>`;
+    case "falhou":
+      return html`<dt>Devolução</dt><dd>Não foi possível devolver ${valor}. Motivo da devolução: ${motivo}.${jaDevolvido}${atalhoDaDevolucao(o)}</dd>`;
+    case "contestada":
+      return html`<dt>Devolução</dt><dd>${valor}. O cliente contestou este pagamento no cartão. O Mercado Pago está tratando do valor: não devolva por fora.</dd>`;
+    default: {
+      const _exaustivo: never = situacao;
+      return _exaustivo;
+    }
+  }
+}
+
+/** Quem pode resolver a devolução que falhou: o dono vai para Pagamento; o administrador lê a frase. */
+function atalhoDaDevolucao(o: OpcoesDoPagamento): HtmlSeguro | "" {
+  if (!o.pagamentoNoAmbiente) {
+    return "";
+  }
+  return o.papel === "dono"
+    ? html` <a href="/painel/pagamento">Abrir Pagamento</a>`
+    : html` O dono pode ver a conta em Pagamento.`;
+}
+
 /** "+5511999998888" vira "+55 11 99999-8888"; outro formato fica como está. */
 export function telefoneLegivel(e164: string): string {
   const m = /^\+55(\d{2})(\d{4,5})(\d{4})$/.exec(e164);
@@ -446,7 +606,7 @@ ${
 <tbody>
 ${itens.map((i) =>
   i.a
-    ? html`<tr><td class="pn-hora">${descreverPeriodo(i.a.inicio, i.a.fim, fuso, dia)}</td><td>${i.a.clienteNome} ${seloDaOrigem(i.a.origem, doTeste.has(i.a.id))} <span class="ax-nota">${i.a.servicoNome}</span></td><td>${selo(i.a.status)}</td><td><a href="/painel/agenda/${i.a.id}">Ver</a></td></tr>`
+    ? html`<tr><td class="pn-hora">${descreverPeriodo(i.a.inicio, i.a.fim, fuso, dia)}</td><td>${i.a.clienteNome} ${seloDaOrigem(i.a.origem, doTeste.has(i.a.id))} <span class="ax-nota">${i.a.servicoNome}</span></td><td>${selo(i.a.status)}${seloPagamentoComEspaco(i.a)}</td><td><a href="/painel/agenda/${i.a.id}">Ver</a></td></tr>`
     : i.b
       ? html`<tr><td class="pn-hora">${descreverPeriodo(i.b.inicio, i.b.fim, fuso, dia)}</td><td>Compromisso: ${i.b.titulo}</td><td><span class="ax-selo vazado">Compromisso</span></td><td><a href="${comQuery("/painel/bloqueios", { data: dia })}">Ver</a></td></tr>`
       : "",
@@ -778,14 +938,15 @@ ${botao("Salvar")}`,
     const ok = parametro(req, "ok");
     // Relógio do PostgreSQL (o mesmo que o POST usa), não o do processo.
     // Proposto (aguardando pagamento) futuro: só cancelar. Confirmado futuro: remarcar e cancelar.
-    const futuro = a.inicio.getTime() > (await agoraDoBanco(empresaId)).getTime();
+    const agora = await agoraDoBanco(empresaId);
+    const futuro = a.inicio.getTime() > agora.getTime();
     const podeRemarcar = a.status === "confirmado" && futuro;
     const podeCancelar = (a.status === "confirmado" || a.status === "proposto") && futuro;
     return entregar(req, reply, {
       titulo: "Horário marcado",
       conteudo: () => html`${ehChaveSucesso(ok) ? avisoOk(SUCESSOS[ok]) : ""}
 <div class="ax-cartao">
-<p class="pn-links">${selo(a.status)}</p>
+<p class="pn-links">${selo(a.status)}${seloPagamentoComEspaco(a)}</p>
 <dl class="pn-dados">
 <dt>Cliente</dt><dd>${a.clienteNome}</dd>
 ${a.clienteTelefone === null ? "" : html`<dt>WhatsApp</dt><dd class="pn-hora">${telefoneLegivel(a.clienteTelefone)}</dd>`}
@@ -796,6 +957,7 @@ ${a.origem === "secretaria" ? html`<dt>Origem</dt><dd>Marcado pela secretária${
 <dt>Dia</dt><dd>${diaPorExtenso(diaLocal(a.inicio, fuso))}</dd>
 <dt>Hora</dt><dd class="pn-hora">${formatarHora(a.inicio, fuso)} às ${formatarHora(a.fim, fuso)}</dd>
 <dt>Preço combinado</dt><dd class="pn-hora">${formatarReais(a.precoCentavos)}</dd>
+${linhasDoPagamento(a, { agora, fuso, papel: sessao.papel === "dono" ? "dono" : "administrador", pagamentoNoAmbiente: app.painel.pagamento !== null })}
 ${a.observacao ? html`<dt>Observação</dt><dd>${a.observacao}</dd>` : ""}
 ${a.status === "cancelado" ? html`<dt>Motivo do cancelamento</dt><dd>${a.motivoCancelamento ?? "Não informado"}</dd>` : ""}
 ${detalhe.remarcadoDeId ? html`<dt>Remarcado de</dt><dd><a href="/painel/agenda/${detalhe.remarcadoDeId}">ver o horário antigo</a></dd>` : ""}
@@ -829,22 +991,44 @@ ${detalhe.historico.map((h) => html`<li>${descreverEvento(h)} em ${formatarDiaHo
   ): Promise<FastifyReply> {
     const empresa = await lerEmpresa(empresaDaConfiguracao(req));
     const fuso = empresa?.fusoHorario ?? "America/Sao_Paulo";
+    // O aviso e o `visto` saem da mesma leitura do agendamento: o POST compara com o que a pessoa viu.
+    const aviso = avisoAoCancelar(a.status, a.pagamento);
+    const visto = situacaoDoHorario(a.status, pagamentoQueConfirmou(a.pagamento) !== null);
+    const mesmoPago =
+      a.status === "confirmado" && seloDoPagamento(a.status, a.pagamento)?.situacao === "pago";
     return entregar(req, reply, {
       ...(e.status ? { status: e.status } : {}),
       titulo: "Cancelar horário",
       conteudo: (csrf) => html`${e.erroGeral ? avisoErro(e.erroGeral) : ""}
 <div class="ax-cartao">
 <p class="ax-intro">Cancelar o horário de ${a.clienteNome}, ${a.servicoNome}, em ${formatarDiaHora(a.inicio, fuso)}, com ${a.profissionalNome}?</p>
+${aviso === null ? "" : html`<div class="ax-aviso" role="note">${aviso}</div>`}
 <p class="ax-nota">O horário fica guardado no histórico como cancelado.</p>
 ${formulario({
   acao: `/painel/agenda/${a.id}/cancelar`,
   csrf,
   filhos: html`${campoAreaTexto({ nome: "motivo", rotulo: "Motivo (se quiser)", valor: e.motivo ?? "", ...(e.erro ? { erro: e.erro } : {}), maximo: MOTIVO_CANCELAMENTO_MAX })}
-${botao("Sim, cancelar o horário")}`,
+<input type="hidden" name="visto" value="${visto}">
+${botao(mesmoPago ? "Sim, cancelar mesmo pago" : "Sim, cancelar o horário")}`,
 })}
 <p class="pn-links"><a href="/painel/agenda/${a.id}">Não, voltar</a></p>
 </div>`,
     });
+  }
+
+  /**
+   * Página de cancelar depois de uma recusa. O agendamento é lido de novo: ele pode ter mudado (um
+   * pagamento que chegou agora), e a página nova traz o aviso e o `visto` atuais.
+   */
+  async function paginaCancelarAtual(
+    req: FastifyRequest,
+    reply: FastifyReply,
+    empresaId: EmpresaId,
+    id: string,
+    e: { status?: number; erroGeral?: string; erro?: string; motivo?: string },
+  ): Promise<FastifyReply> {
+    const atual = await lerAgendamento(empresaId, id);
+    return atual === null ? semAgendamento(reply) : paginaCancelar(req, reply, atual, e);
   }
 
   app.get("/painel/agenda/:id/cancelar", guarda, async (req, reply) => {
@@ -870,22 +1054,47 @@ ${botao("Sim, cancelar o horário")}`,
       return semAgendamento(reply);
     }
     const motivo = textoDoCorpo(req.body, "motivo");
-    const r = await cancelar(empresaId, sessaoDaRequisicao(req).contaId, id, motivo);
+    // A situação que a página mostrou. Sem ela (ou fora dos três textos), nada é cancelado.
+    const visto = lerSituacaoVista(textoDoCorpo(req.body, "visto"));
+    if (visto === null) {
+      return paginaCancelarAtual(req, reply, empresaId, id, {
+        status: 400,
+        erroGeral: "Confira a situação do horário abaixo e confirme de novo.",
+        motivo,
+      });
+    }
+    const r = await cancelar(empresaId, sessaoDaRequisicao(req).contaId, id, motivo, { visto });
     switch (r) {
       case "ok":
         return reply.redirect(`/painel/agenda/${id}?ok=cancelado`, 303);
       case "nao_encontrado":
         return semAgendamento(reply);
       case "ja_alterado":
-        return paginaCancelar(req, reply, a, { status: 409, erroGeral: MSG_ALTERADO, motivo });
+        return paginaCancelarAtual(req, reply, empresaId, id, {
+          status: 409,
+          erroGeral: MSG_ALTERADO,
+          motivo,
+        });
       case "ja_comecou":
-        return paginaCancelar(req, reply, a, {
+        return paginaCancelarAtual(req, reply, empresaId, id, {
           status: 409,
           erroGeral: "Este horário já começou. Não dá mais para cancelar.",
           motivo,
         });
+      case "acabou_de_pagar":
+        return paginaCancelarAtual(req, reply, empresaId, id, {
+          status: 409,
+          erroGeral: "O cliente acabou de pagar. O horário não foi cancelado.",
+          motivo,
+        });
+      case "situacao_mudou":
+        return paginaCancelarAtual(req, reply, empresaId, id, {
+          status: 409,
+          erroGeral: "A situação deste horário mudou. Confira de novo.",
+          motivo,
+        });
       case "dados_invalidos":
-        return paginaCancelar(req, reply, a, {
+        return paginaCancelarAtual(req, reply, empresaId, id, {
           status: 400,
           erro: temCaractereDeControle(motivo, true)
             ? SO_TEXTO

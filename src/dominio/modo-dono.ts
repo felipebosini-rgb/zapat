@@ -192,6 +192,7 @@ export const RESULTADOS_DE_FALHA = [
   "ja_alterado",
   "ja_comecou",
   "aguardando_pagamento",
+  "situacao_mudou",
   "ja_liberada",
   "nao_encontrado",
   "profissional_inativo",
@@ -436,6 +437,7 @@ const TEXTO_DA_FALHA: Readonly<Record<ResultadoDeFalha, string>> = {
   ja_comecou: "o atendimento já começou",
   aguardando_pagamento:
     "a reserva ainda aguarda o pagamento; se não for paga, o horário se libera sozinho em alguns minutos",
+  situacao_mudou: "a situação desse horário mudou; veja a agenda de novo",
   ja_liberada: "a conversa já tinha sido liberada",
   nao_encontrado: "não encontrei isso na agenda",
   profissional_inativo: "o profissional está desativado",

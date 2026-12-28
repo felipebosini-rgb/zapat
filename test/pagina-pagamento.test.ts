@@ -179,10 +179,16 @@ async function donoLogado(s: ServidorDeTeste, m: Mundo, email = "dono@pagina.tes
 }
 
 /** Cancela a reserva pelo painel do dono (o caminho que a empresa usa). */
-async function cancelarPeloDono(s: ServidorDeTeste, m: Mundo, r: Pick<Reserva, "agendamentoId">) {
+async function cancelarPeloDono(
+  s: ServidorDeTeste,
+  m: Mundo,
+  r: Pick<Reserva, "agendamentoId">,
+  visto = "pago",
+) {
   const dono = await donoLogado(s, m);
   const resposta = await postarLogado(dono, `/painel/agenda/${r.agendamentoId}/cancelar`, {
     motivo: "",
+    visto,
   });
   expect(resposta.statusCode).toBe(303);
 }
@@ -482,7 +488,7 @@ describe("C1-17. a página em cada situação do §5.2", () => {
     const m = await mundoComCheckout();
     const r = await semearReserva(a, m, { inicio: sp(DIA, "10:00"), telefone: fone(1) });
     const s = await montar("real");
-    await cancelarPeloDono(s, m, r);
+    await cancelarPeloDono(s, m, r, "aguardando_pagamento");
     const resposta = await pagina(s, r.referencia);
     expect(resposta.body).toContain("Reserva cancelada.");
   });
@@ -720,7 +726,9 @@ describe("C1-17. a página em cada situação do §5.2", () => {
       m.empresa,
     );
     const idAtual = atual[0]?.id ?? "";
-    expect(await cancelarNaAgenda(m.empresa, a.ator, idAtual, "desistiu")).toBe("ok");
+    expect(await cancelarNaAgenda(m.empresa, a.ator, idAtual, "desistiu", { visto: "pago" })).toBe(
+      "ok",
+    );
     const resposta = await pagina(await montar("real"), r.referencia);
     expect(resposta.body).toContain("Atendimento cancelado. Fale com a empresa sobre o valor.");
     expect(resposta.body).not.toContain("Horário confirmado.");

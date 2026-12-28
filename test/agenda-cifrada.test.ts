@@ -507,7 +507,10 @@ describe("K17: as telas mostram o texto decifrado, nunca bytes nem hexadecimal",
     expect(remarcarTela.body).toMatch(/Joana d(&#39;|&#x27;|')Ávila 🌸/);
     semBytes(remarcarTela.body, "remarcar");
 
-    const cancelado = await postarLogado(s, `/painel/agenda/${id}/cancelar`, { motivo });
+    const cancelado = await postarLogado(s, `/painel/agenda/${id}/cancelar`, {
+      motivo,
+      visto: "confirmado",
+    });
     expect(cancelado.statusCode).toBe(303);
     const depois = await obter(s, `/painel/agenda/${id}`);
     expect(depois.body).toContain(motivo);

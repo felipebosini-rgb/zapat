@@ -63,6 +63,13 @@ import {
 } from "../dominio/orcamentos.ts";
 import { type TextoDaResposta, textoParaCliente } from "../dominio/respostas.ts";
 import { type Tom, VEZ_VALIDADE_MINUTOS } from "../dominio/secretaria.ts";
+import {
+  avisoAoCancelar,
+  lerSituacaoVista,
+  pagamentoQueConfirmou,
+  type SituacaoVista,
+  situacaoDoHorario,
+} from "../dominio/selo-pagamento.ts";
 import { lerUuid } from "../dominio/uuid.ts";
 import { ErroCifra } from "../seguranca/cifra.ts";
 import {
@@ -76,6 +83,7 @@ import {
 } from "./agenda.ts";
 import { comCanalDeAuditoria } from "./canal-auditoria.ts";
 import { type CifradorEmpresa, type Cofre, obterCofre } from "./chaves.ts";
+import { pagamentosDosAgendamentosNaTransacao } from "./cobrancas.ts";
 import { type ComEmpresa, comEmpresa as comEmpresaPadrao, type Transacao } from "./com-empresa.ts";
 import { lerEmpresa, lerHorarios } from "./configuracao.ts";
 import { diaDeHoje, horariosLivres, instanteLocal } from "./disponibilidade.ts";
@@ -749,6 +757,8 @@ type DadosDaAcao =
       readonly agendamentoId: string;
       readonly motivo: string | null;
       readonly rotulo: string;
+      /** A situação que a pessoa viu ao preparar; o cancelamento compara com a de agora. */
+      readonly visto: SituacaoVista;
     }
   | {
       readonly tipo: "aprovar_orcamento";
@@ -876,7 +886,11 @@ function lerDados(tipo: TipoAcao, json: string): DadosDaAcao | null {
     }
     case "cancelar": {
       const agendamentoId = uuid("agendamentoId");
-      return agendamentoId === null ? null : { tipo, agendamentoId, motivo, rotulo };
+      // Ação preparada antes desta versão não tem `visto`: vale "confirmado" (falha fechada).
+      const visto = o.visto === undefined ? "confirmado" : lerSituacaoVista(o.visto);
+      return agendamentoId === null || visto === null
+        ? null
+        : { tipo, agendamentoId, motivo, rotulo, visto };
     }
     case "aprovar_orcamento": {
       const orcamentoId = uuid("orcamentoId");
@@ -2175,7 +2189,17 @@ export function criarModoDonoAcoes({ comEmpresa, cofre }: OpcoesModoDonoAcoes): 
     if (!a.ok) {
       return a;
     }
+    // Lidos depois do status (ele vem de `atendimentoAbertoParaMudar`): o resumo e o `visto` saem
+    // do mesmo retrato dos pagamentos.
+    const fatos = await naEmpresa(
+      ctx,
+      async (tx) =>
+        (await pagamentosDosAgendamentosNaTransacao(tx, ctx.empresaId, [a.l.id])).get(a.l.id) ??
+        null,
+      false,
+    );
     const quando = `${rotuloDoDia(a.l.dia)}, ${rotuloDaHora(a.l.hora)}`;
+    const aviso = avisoAoCancelar("confirmado", fatos);
     return guardarAcao(
       ctx,
       "cancelar",
@@ -2184,10 +2208,11 @@ export function criarModoDonoAcoes({ comEmpresa, cofre }: OpcoesModoDonoAcoes): 
         agendamentoId: a.l.id,
         motivo,
         rotulo: `${a.cliente}, ${a.l.servico_nome}, ${quando}`,
+        visto: situacaoDoHorario("confirmado", pagamentoQueConfirmou(fatos) !== null),
       },
       `Cancelar o atendimento de ${a.cliente} (${a.l.servico_nome}), ${quando}.${
         motivo === null ? "" : ` Motivo: ${motivo}.`
-      }`,
+      }${aviso === null ? "" : ` ${aviso}`}`,
       fila,
     );
   }
@@ -2571,12 +2596,13 @@ export function criarModoDonoAcoes({ comEmpresa, cofre }: OpcoesModoDonoAcoes): 
         );
       }
       case "cancelar": {
-        const r = await cancelar(empresa, conta, d.agendamentoId, d.motivo);
+        const r = await cancelar(empresa, conta, d.agendamentoId, d.motivo, { visto: d.visto });
         if (r === "ok") {
           return { resultado: "ok", alvoId: d.agendamentoId, entregue: true };
         }
-        if (r === "ja_alterado" && (await aindaProposto(empresa, d.agendamentoId))) {
-          return falha("aguardando_pagamento");
+        // Pagou depois de a pessoa ver (ou a situação mudou de outra forma): não cancela às cegas.
+        if (r === "acabou_de_pagar" || r === "situacao_mudou") {
+          return falha("situacao_mudou");
         }
         return falha(r === "dados_invalidos" ? "dado_invalido" : r);
       }

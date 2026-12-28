@@ -448,6 +448,7 @@ describe("G2: marcar e ver o dia", () => {
     expect(confirmar.statusCode).toBe(200);
     expect(confirmar.body).toContain("Sim, cancelar o horário");
     const cancelado = await postarLogado(s, `/painel/agenda/${idNovo}/cancelar`, {
+      visto: "confirmado",
       motivo: "Cliente viajou",
     });
     expect(cancelado.statusCode).toBe(303);
@@ -719,6 +720,7 @@ describe("G3: isolamento, escape e auditoria", () => {
     expect(confirmar.body).not.toContain("<script");
     expect(confirmar.body).toContain("&lt;script&gt;alert(1)&lt;/script&gt;");
     const motivo = await postarLogado(s, `/painel/agenda/${id}/cancelar`, {
+      visto: "confirmado",
       motivo: "<u>motivo</u>",
     });
     expect(motivo.statusCode).toBe(303);
@@ -752,7 +754,7 @@ describe("G3: isolamento, escape e auditoria", () => {
       inicio: sp(dia, "11:00").toISOString(),
     });
     const [, novo] = await agendamentosNoBanco(empA);
-    await postarLogado(s, `/painel/agenda/${novo?.id}/cancelar`, {});
+    await postarLogado(s, `/painel/agenda/${novo?.id}/cancelar`, { visto: "confirmado" });
     const auditoria = await auditoriaAgenda(empA, "agendamentos");
     expect(auditoria.map((l) => l.acao)).toEqual(["inserir", "alterar", "inserir", "alterar"]);
     expect(auditoria.every((l) => l.ator_id === contaDono)).toBe(true);
@@ -768,7 +770,9 @@ describe("G3: isolamento, escape e auditoria", () => {
     const s = await entrarComo("adm@ax.test");
     expect((await postarLogado(s, "/admin/atuar", { empresa_id: empA })).statusCode).toBe(303);
     const id = await marcarPeloPainel(s, dia, "10:00");
-    expect((await postarLogado(s, `/painel/agenda/${id}/cancelar`, {})).statusCode).toBe(303);
+    expect(
+      (await postarLogado(s, `/painel/agenda/${id}/cancelar`, { visto: "confirmado" })).statusCode,
+    ).toBe(303);
     const auditoria = await auditoriaAgenda(empA, "agendamentos");
     expect(auditoria).toHaveLength(2);
     expect(auditoria.every((l) => l.ator_id === adm)).toBe(true);
@@ -788,9 +792,13 @@ describe("G4: cancelar e remarcar, casos de borda", () => {
     const s = await comoDonoA();
     const id = await marcarPeloPainel(s, dia, "10:00");
     expect(
-      (await postarLogado(s, `/painel/agenda/${id}/cancelar`, { motivo: "a" })).statusCode,
+      (await postarLogado(s, `/painel/agenda/${id}/cancelar`, { visto: "confirmado", motivo: "a" }))
+        .statusCode,
     ).toBe(303);
-    const de_novo = await postarLogado(s, `/painel/agenda/${id}/cancelar`, { motivo: "b" });
+    const de_novo = await postarLogado(s, `/painel/agenda/${id}/cancelar`, {
+      visto: "confirmado",
+      motivo: "b",
+    });
     expect(de_novo.statusCode).toBe(409);
     expect(de_novo.body).toContain("já foi alterado");
     const tela = await obter(s, `/painel/agenda/${id}/cancelar`);
@@ -802,7 +810,10 @@ describe("G4: cancelar e remarcar, casos de borda", () => {
     const dia = diaDeHoje(3);
     const s = await comoDonoA();
     const id = await marcarPeloPainel(s, dia, "10:00");
-    const r = await postarLogado(s, `/painel/agenda/${id}/cancelar`, { motivo: "x".repeat(501) });
+    const r = await postarLogado(s, `/painel/agenda/${id}/cancelar`, {
+      visto: "confirmado",
+      motivo: "x".repeat(501),
+    });
     expect(r.statusCode).toBe(400);
     expect((await agendamentosNoBanco(empA))[0]?.status).toBe("confirmado");
   });
@@ -814,7 +825,7 @@ describe("G4: cancelar e remarcar, casos de borda", () => {
     // A tela de remarcar foi aberta; antes de enviar, outra pessoa cancelou.
     const tela = await obter(s, `/painel/agenda/${id}/remarcar`);
     expect(tela.statusCode).toBe(200);
-    await postarLogado(s, `/painel/agenda/${id}/cancelar`, {});
+    await postarLogado(s, `/painel/agenda/${id}/cancelar`, { visto: "confirmado" });
     const r = await postarLogado(s, `/painel/agenda/${id}/remarcar`, {
       profissional: juA,
       data: dia,
@@ -904,7 +915,7 @@ describe("G4: cancelar e remarcar, casos de borda", () => {
     expect(detalhe.statusCode).toBe(200);
     expect(detalhe.body).not.toContain(`/painel/agenda/${id}/cancelar`);
     expect(detalhe.body).not.toContain(`/painel/agenda/${id}/remarcar`);
-    const r = await postarLogado(s, `/painel/agenda/${id}/cancelar`, {});
+    const r = await postarLogado(s, `/painel/agenda/${id}/cancelar`, { visto: "confirmado" });
     expect(r.statusCode).toBe(409);
     expect(r.body).toContain("já começou");
     expect((await agendamentosNoBanco(semana))[0]?.status).toBe("confirmado");
@@ -1011,7 +1022,10 @@ describe("G6: texto com caractere de controle e horário fora da grade", () => {
     const id = /\/painel\/agenda\/([0-9a-f-]{36})\?ok=marcado/.exec(
       String(ok.headers.location),
     )?.[1];
-    const motivo = await postarLogado(s, `/painel/agenda/${id}/cancelar`, { motivo: "x\u0000y" });
+    const motivo = await postarLogado(s, `/painel/agenda/${id}/cancelar`, {
+      visto: "confirmado",
+      motivo: "x\u0000y",
+    });
     expect(motivo.statusCode).toBe(400);
     expect(motivo.body).toContain("Use só letras, números e pontuação.");
     const [depois] = await agendamentosNoBanco(empA);

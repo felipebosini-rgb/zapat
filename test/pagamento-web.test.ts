@@ -415,6 +415,7 @@ describe("o painel do dono (§3)", () => {
     const dono = await donoLogado(m);
     const cancelou = await postarLogado(dono, `/painel/agenda/${r.agendamentoId}/cancelar`, {
       motivo: "",
+      visto: "aguardando_pagamento",
     });
     expect(cancelou.statusCode).toBe(303);
     expect(cancelou.headers.location).toBe(`/painel/agenda/${r.agendamentoId}?ok=cancelado`);
