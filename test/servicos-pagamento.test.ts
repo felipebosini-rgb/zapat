@@ -398,6 +398,26 @@ describe("D4. o campo ausente e o valor estranho", () => {
     });
     await t.s.fechar();
   });
+
+  it("D4c. Corte (cobra) com escolha fora da lista: 400 'Escolha uma das opções.' com 'reserva' marcada, nada gravado", async () => {
+    const m = await mundoPagamento(a);
+    const t = await montar();
+    const dono = await logado(t.s, "dono@a.test", "dono", m.empresa);
+
+    const r = await postarLogado(
+      dono,
+      `/painel/servicos/${m.servicoPago}`,
+      campos({ nome: "Corte nova", preco: "80,00", pagamento: "xyz" }),
+    );
+    expect(r.statusCode).toBe(400);
+    expect(r.body).toContain("Escolha uma das opções.");
+    expect(r.body).toMatch(/value="reserva" checked/);
+    expect(await servicoDoBanco(m.empresa, m.servicoPago)).toMatchObject({
+      nome: "Corte",
+      cobrar_online: true,
+    });
+    await t.s.fechar();
+  });
 });
 
 describe("D5. o que a tela mostra, conforme a conta", () => {
@@ -515,6 +535,42 @@ describe("D9. nome repetido mantém a escolha", () => {
       nome: "Barba",
       cobrar_online: false,
     });
+    await t.s.fechar();
+  });
+});
+
+describe("D22. erro de validação mantém a escolha (correção 2, caso a)", () => {
+  it("D22a. serviço novo com 'reserva' sobre visto 'local' e duração vazia: 400 com 'reserva' marcada e visto 'local'; corrigido, nasce cobrando", async () => {
+    const m = await mundoPagamento(a);
+    const t = await montar();
+    const dono = await logado(t.s, "dono@a.test", "dono", m.empresa);
+
+    const vazia = await postarLogado(
+      dono,
+      "/painel/servicos/novo",
+      campos({ nome: "Escova", preco: "80,00", duracao: "", pagamento: "reserva", visto: "local" }),
+    );
+    expect(vazia.statusCode).toBe(400);
+    expect(vazia.body).toMatch(/value="reserva" checked/);
+    expect(vazia.body).toContain('<input type="hidden" name="pagamento_visto" value="local">');
+    expect(lerPagina(vazia.body)).toEqual({ pagamento: "reserva", visto: "local" });
+    expect(await contarPorNome(m.empresa, "Escova")).toBe(0);
+
+    const certa = await postarLogado(
+      dono,
+      "/painel/servicos/novo",
+      campos({ nome: "Escova", preco: "80,00", ...lerPagina(vazia.body) }),
+    );
+    expect(certa.statusCode).toBe(303);
+    expect(certa.headers.location).toBe("/painel/servicos?ok=servico_criado");
+    expect(
+      await donoQuery<LinhaServico>(
+        a,
+        "SELECT nome, cobrar_online, preco_centavos, tipo_preco FROM public.servicos WHERE nome = 'Escova'",
+        [],
+        m.empresa,
+      ),
+    ).toEqual([{ nome: "Escova", cobrar_online: true, preco_centavos: 8000, tipo_preco: "fixo" }]);
     await t.s.fechar();
   });
 });
@@ -996,6 +1052,19 @@ describe("D19. serviço desativado e erro sem campo (correção 1, achados 2 e 3
     expect(aberta.body).not.toContain('role="alert"');
     await t.s.fechar();
   });
+
+  it("D19d. Corte desativado sem a tela Pagamento neste ambiente: a nota de desativado, não a de 'ser ligada'", async () => {
+    const m = await mundoPagamento(a);
+    await comoDono(m.empresa, "UPDATE public.servicos SET ativo = false WHERE id = $1", [
+      m.servicoPago,
+    ]);
+    const t = await montar({ semPagamento: true });
+    const dono = await logado(t.s, "dono@a.test", "dono", m.empresa);
+    const corte = await obter(dono, `/painel/servicos/${m.servicoPago}`);
+    expect(corte.body).toContain(NOTA_DESATIVADO);
+    expect(corte.body).not.toContain("até a conta ser ligada.");
+    await t.s.fechar();
+  });
 });
 
 describe("D20. a conta não se lê agora (correção 1, achado 5)", () => {
@@ -1042,6 +1111,35 @@ describe("D20. a conta não se lê agora (correção 1, achado 5)", () => {
     const logs = t.s.logs.texto();
     expect(logs).toContain("conta do Mercado Pago indisponível");
     expect(logs).not.toContain("segredo");
+    await t.s.fechar();
+  });
+
+  it("D20b. conta que não se lê e Corte com escolha fora da lista: 400 com o erro no grupo, sem campo, nada gravado", async () => {
+    const m = await mundoPagamento(a);
+    const t = await montar({
+      pagamento: (base) => ({
+        ...base,
+        situacao: async () => {
+          throw new Error("segredo do banco");
+        },
+      }),
+    });
+    const dono = await logado(t.s, "dono@a.test", "dono", m.empresa);
+
+    const r = await postarLogado(
+      dono,
+      `/painel/servicos/${m.servicoPago}`,
+      campos({ nome: "Corte nova", preco: "80,00", pagamento: "xyz" }),
+    );
+    expect(r.statusCode).toBe(400);
+    expect(r.body).toContain('<span class="pn-erro-campo" id="erro-pagamento" role="alert">');
+    expect(r.body).toContain("Escolha uma das opções.");
+    expect(r.body).not.toContain('name="pagamento"');
+    expect(r.body).toContain("Paga ao reservar");
+    expect(await servicoDoBanco(m.empresa, m.servicoPago)).toMatchObject({
+      nome: "Corte",
+      cobrar_online: true,
+    });
     await t.s.fechar();
   });
 });
