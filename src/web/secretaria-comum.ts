@@ -171,7 +171,7 @@ export function entregarPagina(
         titulo: p.titulo,
         sobretitulo: p.sobretitulo ?? "Secretária",
         area: sessao.papel === "admin_axiordos" ? "Administração" : "Painel",
-        nav: navegacaoDoPainel(sessao),
+        nav: navegacaoDoPainel(sessao, req.server.painel.pagamento !== null),
         sair: { csrf },
         conteudo: p.conteudo(csrf),
         ...(p.largura ? { largura: p.largura } : {}),

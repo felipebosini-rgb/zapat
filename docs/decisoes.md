@@ -679,7 +679,7 @@ Medição (suíte real, 25/12/2026, versão final do produto): `todos` 86 de 86 
 
 ### B2a, PR A: conta a confirmar (28/12/2026)
 
-O Felipe aprovou o plano em 28/12/2026, às 6:57 (Brasília), por cartão. A B2a tem sete PRs; esta é a A, banco e servidor, sem tela. A rota de hoje segue ligando direto (`concluirLigacao`) até a PR B, e nada muda para quem usa.
+O Felipe aprovou o plano em 28/12/2026, às 6:57 (Brasília), por cartão. A B2a tem sete PRs; esta é a A, banco e servidor, sem tela. Nesta PR nada muda para quem usa: a rota ligava direto (`concluirLigacao`) até a PR B, que tirou esse caminho.
 
 | Tema | Decisão | Motivo e custo |
 | --- | --- | --- |
@@ -692,12 +692,33 @@ O Felipe aprovou o plano em 28/12/2026, às 6:57 (Brasília), por cartão. A B2a
 | Evento da senha | `senha_de_novo_ok` e `senha_de_novo_falhou` levam o IP da tentativa reservada, não o da sessão | Com um cookie roubado, o IP da sessão é o do login do dono. A tela que pede a senha é da PR B |
 | Prazo acaba durante a confirmação | Nada muda: a confirmação volta toda atrás e responde `expirada`. A espera segue com chaves e sem desfecho até o laço vencê-la (em até 5 s) | Sem essa resposta, o dono veria erro interno. O gatilho dá nome próprio ao erro (`mp_autorizacoes_confirmar_no_prazo`) |
 | Mesma conta religada sem nome lido | Mantém o nome que já estava na conexão | É a mesma conta, e falha de leitura não apaga o nome. Custo: o nome pode ficar desatualizado se o dono mudou o cadastro no Mercado Pago |
-| `ligar` sem conferência | `MpConexoes.ligar` continua existindo sem conferir a espera. Só `online.ts` o chama, e a proteção é o teste de fronteira (`test/pagamento-confirmar-fronteira.test.ts`) | Descartado: gatilho exigindo autorização confirmada, que quebraria cerca de 60 testes. Custo: quem chamar `ligar` direto passa, e só o teste barra |
+| `ligar` sem conferência | `MpConexoes.ligar` continua existindo sem conferir a espera. Só os testes o chamam (a confirmação usa `ligarNaTransacao`), e a proteção é o teste de fronteira (`test/pagamento-confirmar-fronteira.test.ts`) | Descartado: gatilho exigindo autorização confirmada, que quebraria cerca de 60 testes. Custo: quem chamar `ligar` direto passa, e só o teste barra |
 | Confirmar com outro ambiente configurado | `expirada`, sem tocar na espera, nem quando ela já foi confirmada | A conta do ambiente errado viraria a ligada, e o link deixaria de cobrar. Descartado: gravar `descartada` (diria que a pessoa recusou, e a espera não serviria se a configuração voltasse). Custo: as chaves ficam cifradas até o laço vencê-las, em até 15 minutos |
 
 Quem decidiu: 1 a 7 e 10 no plano aprovado pelo Felipe em 28/12/2026 (a 4 é ruling do diretor, §17 do plano). 8 e 9 são decisões técnicas do briefing da PR A. A consulta ao Fable, em 28/12/2026, confirmou as diferenças do briefing em relação ao plano: o prazo que acaba na confirmação, o nome ao religar, o `pedido` no descarte e o campo opcional do laço. A regra do `@` no nome e a recusa por ambiente ao confirmar são decisões técnicas da correção 1, depois da revisão do Opus de 28/12/2026.
 
 **A medir na B2b:** se `GET /users/me` existe no Mercado Pago; se autorizar de novo a mesma conta, sem confirmar, derruba a chave da que está ligada.
+
+### B2a, PR B: tela Pagamento (28/12/2026)
+
+A PR B põe a tela da conta do Mercado Pago no painel do dono (`/painel/pagamento`). A volta do Mercado Pago só guarda a conta à espera, e a senha de novo, digitada na confirmação, é que liga. A tela aparece só para o dono, e só com o pagamento ligado no ambiente.
+
+| Tema | Decisão | Motivo e custo |
+| --- | --- | --- |
+| Senha na confirmação | A senha é pedida ao confirmar a conta, não no clique em Ligar | Fica colada ao passo que muda o destino do dinheiro. Descartado: pedir no início, porque outra pessoa completaria a troca na página aberta. Custo: quem esqueceu a senha perde a ida ao Mercado Pago |
+| Limite da senha | 10 tentativas por conta em 15 minutos, com chave própria. O limite de 30 por IP é dividido com o login | Errar aqui não bloqueia o login. Acerto também gasta uma das 10 |
+| Desligar sem senha | Desligar não pede senha, mas abre uma página de confirmação com a conta de serviços | Felipe, 28/12/2026 (DF1) |
+| Quem vê a tela | O item "Pagamento" só aparece para o dono, e só com o pagamento ligado no ambiente. Administrador atuando recebe 403 (R23) | Com o pagamento desligado no ambiente, as sete rotas dão 404 |
+| Mesma conta à espera | Texto próprio, que não promete que a conta atual segue recebendo | Isso falta medir na B2b |
+| Conta sem acesso | Mantém o botão "Desligar", e a tela não fala de devoluções dela | As devoluções dessa conta estão paradas |
+| Nome ilegível | Nome que não decifra vira "sem nome" (Felipe, 28/12/2026, por cartão). Exceção a "dado que não decifra dá erro", só para o nome; as chaves continuam falhando fechado | Custo: não há log; a tela só mostra o número da conta |
+| `concluirLigacao` sai | A ligação direta sai da fachada, e a confirmação é a única forma de ligar a conta. Quatro testes fora da lista do plano foram adaptados (Felipe, 28/12/2026, por cartão) | Sem ela, a conta só entra pela espera e pela senha |
+| Pedido velho | "Não é esta conta" com um pedido velho ou vazio não dá erro: volta para a tela (303), e a espera viva continua | A tela mostra a situação atual |
+| Aviso quando a espera mudou (correção 1) | Se a conta da tela não é a que a pessoa conferiu, a tela avisa "A conta que você estava conferindo não vale mais. Confira a conta abaixo.", também com senha errada ou vazia (400 e 401) e no bloqueio (429) | Motivo: a conta é o destino do dinheiro. Antes, com senha errada, a tela trocava de conta sem aviso e a senha certa seguinte ligava a conta nova (achado 1 da revisão 1 de 28/12/2026). Custo: nenhum além do texto |
+| Sessão relida depois da senha certa (correção 1) | Com a senha certa, a sessão é lida de novo antes de confirmar. Se já não vale, a resposta é 303 para `/entrar` e nada é confirmado | Motivo: uma sessão encerrada durante a conferência ainda ligava a conta, sem evento (achado 2 da revisão 1). Custo: sobra a janela da própria transação de confirmar, de milissegundos |
+| Pendência: desligar com página velha (correção 1) | Não tratada nesta PR: o desligar não confere a conta que a pessoa viu. Com página velha, desliga a conta nova que outro dono acabou de confirmar | Não desvia dinheiro, só para de cobrar. Fica para decisão futura: mexe em `online.ts` e `mp-conexoes.ts` (sugestão 4 da revisão 1) |
+
+Rulings do diretor, a informar ao Felipe: as linhas "Mesma conta à espera" e "Conta sem acesso". Também os avisos de "ligada" e de "desligada" só aparecem se forem verdade na hora da leitura.
 
 ## 27. Decisões da fatia 2.1c-2 (entrevista guiada e ligar a secretária, 22/12/2026)
 

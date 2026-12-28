@@ -96,16 +96,6 @@ export interface PagamentoOnline {
     empresaId: EmpresaId,
     d: { readonly contaId: ContaId; readonly sessaoHash: Uint8Array; readonly pedido: string },
   ): Promise<boolean>;
-  /** Liga direto, sem confirmação: o caminho de hoje, até a PR B da B2a. */
-  concluirLigacao(
-    empresaId: EmpresaId,
-    d: {
-      readonly contaId: ContaId;
-      readonly sessaoHash: Uint8Array;
-      readonly estado: string;
-      readonly codigo: string;
-    },
-  ): Promise<"ligada" | "expirada" | "falhou">;
   desligar(empresaId: EmpresaId, contaId: ContaId): Promise<boolean>;
 }
 
@@ -359,36 +349,6 @@ export function criarPagamentoOnline(o: OpcoesPagamentoOnline): PagamentoOnline 
 
     descartarLigacao(empresaId, d) {
       return conexoes.descartarAutorizada(empresaId, d);
-    },
-
-    async concluirLigacao(empresaId, d) {
-      // Consome a tentativa antes de qualquer troca: uso único, e o MP só é chamado se ela existe.
-      const autorizacao = await conexoes.consumirAutorizacao(empresaId, {
-        contaId: d.contaId,
-        sessaoHash: d.sessaoHash,
-        estado: d.estado,
-      });
-      if (autorizacao === null) {
-        return "expirada";
-      }
-      let credencial: CredencialMp;
-      try {
-        credencial = await provedor.trocarCodigo({
-          codigo: d.codigo,
-          verificador: autorizacao.verificador,
-          volta: voltaOAuth,
-        });
-      } catch (erro) {
-        log.warn({ empresaId, codigo: codigoDeErro(erro) }, "troca do código falhou");
-        return "falhou";
-      }
-      if (credencial.ambiente !== config.ambiente) {
-        log.warn({ empresaId, codigo: "ambiente_diferente" }, "conta de outro ambiente");
-        return "falhou";
-      }
-      await conexoes.ligar(empresaId, d.contaId, credencial);
-      laco.acordar();
-      return "ligada";
     },
 
     desligar(empresaId, contaId) {

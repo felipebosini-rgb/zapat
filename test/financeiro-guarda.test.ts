@@ -350,22 +350,35 @@ describe("G7 menu", () => {
     ...dados(perfil),
     tokenHash: Buffer.alloc(32),
   });
-  const textos = (perfil: Perfil) => navegacaoDoPainel(sessao(perfil)).map((l) => l.texto);
+  const textos = (perfil: Perfil, ligado: boolean) =>
+    navegacaoDoPainel(sessao(perfil), ligado).map((l) => l.texto);
 
-  it("dono: Início, Financeiro, depois o resto", () => {
-    const t = textos("dono");
+  it("dono sem pagamento ligado: Início, Financeiro, depois o resto, sem Pagamento", () => {
+    const t = textos("dono", false);
     expect(t.slice(0, 2)).toEqual(["Início", "Financeiro"]);
     expect(t).toHaveLength(10);
-    expect(navegacaoDoPainel(sessao("dono"))[1]?.href).toBe("/painel/financeiro");
+    expect(t).not.toContain("Pagamento");
+    expect(navegacaoDoPainel(sessao("dono"), false)[1]?.href).toBe("/painel/financeiro");
   });
 
-  it("administrador atuando: Empresas, Início, Financeiro, depois o resto", () => {
-    const t = textos("admin_atuando");
-    expect(t.slice(0, 3)).toEqual(["Empresas", "Início", "Financeiro"]);
+  it("dono com pagamento ligado: Pagamento logo depois de Financeiro", () => {
+    const t = textos("dono", true);
+    expect(t.slice(0, 3)).toEqual(["Início", "Financeiro", "Pagamento"]);
     expect(t).toHaveLength(11);
+    expect(navegacaoDoPainel(sessao("dono"), true)[2]?.href).toBe("/painel/pagamento");
   });
 
-  it("funcionário: nenhum link", () => {
-    expect(navegacaoDoPainel(sessao("funcionario"))).toEqual([]);
+  it("administrador atuando: Empresas, Início, Financeiro, depois o resto, com ou sem pagamento", () => {
+    const sem = textos("admin_atuando", false);
+    expect(sem.slice(0, 3)).toEqual(["Empresas", "Início", "Financeiro"]);
+    expect(sem).toHaveLength(11);
+    const com = textos("admin_atuando", true);
+    expect(com).toHaveLength(11);
+    expect(com).not.toContain("Pagamento");
+  });
+
+  it("funcionário: nenhum link, com ou sem pagamento ligado", () => {
+    expect(navegacaoDoPainel(sessao("funcionario"), false)).toEqual([]);
+    expect(navegacaoDoPainel(sessao("funcionario"), true)).toEqual([]);
   });
 });

@@ -76,7 +76,7 @@ export function registrarLinkPainel(app: FastifyInstance): void {
         titulo: p.titulo,
         sobretitulo: "Configuração",
         area: sessao.papel === "admin_axiordos" ? "Administração" : "Painel",
-        nav: navegacaoDoPainel(sessao),
+        nav: navegacaoDoPainel(sessao, req.server.painel.pagamento !== null),
         sair: { csrf },
         conteudo: p.conteudo(csrf),
       }),

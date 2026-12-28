@@ -140,7 +140,7 @@ export function registrarAparencia(app: FastifyInstance): void {
           sobretitulo: "Configuração",
           area: sessao.papel === "admin_axiordos" ? "Administração" : "Painel",
           negocio: negocioDaRequisicao(req),
-          nav: navegacaoDoPainel(sessao),
+          nav: navegacaoDoPainel(sessao, req.server.painel.pagamento !== null),
           sair: { csrf },
           conteudo: p.conteudo(csrf),
         }),

@@ -471,7 +471,22 @@ describe("O1 a O3. a ligação da conta pelo módulo online", () => {
     segredos.push(codigo, estado);
 
     expect(
-      await online.concluirLigacao(empresa, { contaId: conta, sessaoHash: sessao, estado, codigo }),
+      await online.autorizarLigacao(empresa, {
+        contaId: conta,
+        sessaoHash: sessao,
+        estado,
+        codigo,
+      }),
+    ).toBe("autorizada");
+    expect(await online.situacao(empresa)).toBeNull();
+    const espera = await online.pendencia(empresa, { contaId: conta, sessaoHash: sessao });
+    expect(espera).not.toBeNull();
+    expect(
+      await online.confirmarLigacao(empresa, {
+        contaId: conta,
+        sessaoHash: sessao,
+        pedido: espera?.pedido ?? "",
+      }),
     ).toBe("ligada");
     expect(await online.situacao(empresa)).toMatchObject({
       mpUsuario: "1234567890",
@@ -508,8 +523,14 @@ describe("O1 a O3. a ligação da conta pelo módulo online", () => {
     segredos.push(estado, codigo);
 
     expect(
-      await online.concluirLigacao(empresa, { contaId: conta, sessaoHash: sessao, estado, codigo }),
+      await online.autorizarLigacao(empresa, {
+        contaId: conta,
+        sessaoHash: sessao,
+        estado,
+        codigo,
+      }),
     ).toBe("falhou");
+    expect(await online.pendencia(empresa, { contaId: conta, sessaoHash: sessao })).toBeNull();
     expect(await online.situacao(empresa)).toBeNull();
   });
 
@@ -541,11 +562,20 @@ describe("O1 a O3. a ligação da conta pelo módulo online", () => {
     // Repetido: a primeira ligação usa a tentativa; a segunda, com o mesmo código, não troca.
     const primeiro = await iniciar(empresa);
     expect(
-      await online.concluirLigacao(empresa, { contaId: conta, sessaoHash: sessao, ...primeiro }),
+      await online.autorizarLigacao(empresa, { contaId: conta, sessaoHash: sessao, ...primeiro }),
+    ).toBe("autorizada");
+    const espera = await online.pendencia(empresa, { contaId: conta, sessaoHash: sessao });
+    expect(espera).not.toBeNull();
+    expect(
+      await online.confirmarLigacao(empresa, {
+        contaId: conta,
+        sessaoHash: sessao,
+        pedido: espera?.pedido ?? "",
+      }),
     ).toBe("ligada");
     const antesRepetido = trocas();
     expect(
-      await online.concluirLigacao(empresa, { contaId: conta, sessaoHash: sessao, ...primeiro }),
+      await online.autorizarLigacao(empresa, { contaId: conta, sessaoHash: sessao, ...primeiro }),
     ).toBe("expirada");
     expect(trocas()).toBe(antesRepetido);
 
@@ -554,7 +584,7 @@ describe("O1 a O3. a ligação da conta pelo módulo online", () => {
     await autorizacaoVencida(empresa, conta, sessao, estadoVencido);
     const antesVencido = trocas();
     expect(
-      await online.concluirLigacao(empresa, {
+      await online.autorizarLigacao(empresa, {
         contaId: conta,
         sessaoHash: sessao,
         estado: estadoVencido,
@@ -567,7 +597,7 @@ describe("O1 a O3. a ligação da conta pelo módulo online", () => {
     const daOutraSessao = await iniciar(empresa);
     const antesSessao = trocas();
     expect(
-      await online.concluirLigacao(empresa, {
+      await online.autorizarLigacao(empresa, {
         contaId: conta,
         sessaoHash: sessaoDeTeste(),
         ...daOutraSessao,
@@ -579,7 +609,7 @@ describe("O1 a O3. a ligação da conta pelo módulo online", () => {
     const daOutraConta = await iniciar(empresa);
     const antesConta = trocas();
     expect(
-      await online.concluirLigacao(empresa, {
+      await online.autorizarLigacao(empresa, {
         contaId: outraConta,
         sessaoHash: sessao,
         ...daOutraConta,
@@ -591,7 +621,7 @@ describe("O1 a O3. a ligação da conta pelo módulo online", () => {
     const daOutraEmpresa = await iniciar(empresa);
     const antesEmpresa = trocas();
     expect(
-      await online.concluirLigacao(outraEmpresa, {
+      await online.autorizarLigacao(outraEmpresa, {
         contaId: conta,
         sessaoHash: sessao,
         ...daOutraEmpresa,

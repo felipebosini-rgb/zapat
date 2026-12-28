@@ -220,18 +220,12 @@ describe("A19. nenhum segredo sai pelo log, pelo erro, pelo banco nem pela plata
     expect(await pecas.laco.rodadaLiberar()).toBe(0);
     expect(await linhaDe(pedidoEdu)).toEqual({ desfecho: "vencida", com_chave: false });
 
-    // 11. Ligar direto (concluirLigacao): a conta 666 vira a ligada, pelo caminho de hoje.
+    // 11. Autorizar e confirmar: a conta 666 vira a ligada, pelo caminho da PR B.
     mp.controle.definirConta("666", { nome: NOME });
     const fabio = await pessoaNova();
     const voltaFabio = await iniciar(fabio, "666");
-    expect(
-      await online.concluirLigacao(e, {
-        contaId: fabio.conta,
-        sessaoHash: fabio.sessao,
-        estado: voltaFabio.estado,
-        codigo: voltaFabio.codigo,
-      }),
-    ).toBe("ligada");
+    expect(await autorizar(fabio, voltaFabio)).toBe("autorizada");
+    expect(await confirmar(fabio, await pedidoDe(fabio))).toBe("ligada");
 
     // 12. Erro de banco provocado: a validade não cabe em integer. O erro é guardado para a varredura.
     const gil = await pessoaNova();

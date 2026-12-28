@@ -1055,10 +1055,10 @@ Migração `20270110000002_ligar_mercado_pago.sql` (só `mp_autorizacoes`). A re
 | Devolver | `src/db/devolucoes.ts`, `src/pagamento/devolucao.ts` |
 | Laço | `src/db/fila-pagamentos.ts`, `src/pagamento/laco.ts` |
 | Fachada que as rotas usam | `src/pagamento/online.ts` (`painel.pagamento`; `null` = desligado neste ambiente) |
-| Rotas | `src/web/rotas/{aviso-mercado-pago,pagamento,link-marcacao}.ts` |
+| Rotas | `src/web/rotas/{aviso-mercado-pago,pagamento,link-marcacao}.ts`, `src/web/senha-de-novo.ts` |
 
 - **`mp_autorizacoes`**: a tentativa de ligar a conta e, depois, a conta à espera de confirmação (migração `20270115000001_conta_a_confirmar.sql`, PR A da B2a). A tentativa vale 10 minutos, é de uso único e só serve à mesma pessoa, sessão e empresa; guarda o hash do estado e o verificador PKCE cifrado. Autorizada, guarda as chaves cifradas e o nome da conta (`conta_rotulo`) por 15 minutos. Sem auditoria, como `mp_chaves`: é credencial.
-- **Dois caminhos convivem até a PR B.** `concluirLigacao` liga direto (é a rota de hoje, sem espera). `autorizarLigacao` mais `confirmarLigacao` deixam a conta à espera e só então ligam. Só o segundo passa pela espera.
+- **Um caminho só.** `autorizarLigacao` guarda a conta à espera, e `confirmarLigacao` a liga, com a senha já conferida pela rota (`src/web/senha-de-novo.ts`). Não há ligação direta: a conta só entra pela espera. `MpConexoes.ligar` fica só para os testes.
 - **Passos de uma conta à espera.** O gatilho `app.mp_autorizacao_transicao` (`SECURITY INVOKER`, relógio do banco) confere cada passo; os quatro desfechos apagam chaves e nome na mesma gravação, porque o CHECK exige.
 
 | De | Para | Quem | O gatilho confere |
