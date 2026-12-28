@@ -788,6 +788,7 @@ describe("T. a tela, as situações e os erros", () => {
     const errada = await confirmar(dono, pedido, SENHA_ERRADA);
     expect(errada.statusCode).toBe(401);
     expect(errada.body).toContain("O pedido de ligação expirou. Comece de novo.");
+    expect(errada.body).not.toContain("não vale mais");
     const certa = await confirmar(dono, pedido, SENHA_BOA);
     expect(certa.headers.location).toBe("/painel/pagamento?aviso=expirada");
     await t.s.fechar();

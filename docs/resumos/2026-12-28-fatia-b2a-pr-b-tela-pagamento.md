@@ -11,7 +11,8 @@ Abre a thread da **PR C (e-mail aos donos)**. Nada foi instalado em produção e
 
 ## Provas
 - Suíte completa local antes da correção: 9.533 passaram e 2 falharam. As duas falhas vieram de rodar partes ao mesmo tempo no mesmo Postgres; sozinhos, os dois arquivos passaram (fato registrado em `docs/fatos-da-base.md`).
-- Depois da correção: 122 testes dos arquivos alterados, typecheck e lint limpos. A suíte completa da versão final é a da CI da PR.
+- Revisão 2: aprovada; pediu só mais uma afirmação de teste, já incluída.
+- Depois da correção: 122 testes dos arquivos alterados passaram, com typecheck e lint limpos. A suíte completa da versão final é a da CI da PR.
 - Revisão 1: aprovada com 3 correções (conta trocada na tela sem aviso depois de senha errada; sessão encerrada no meio ainda ligava a conta; 14 lacunas de teste). 1 rodada de correção.
 - Capturas em 360 e 1280 px, Firme e Delicado, em `capturas/pagamento-tela/`.
 - Não verificado: Mercado Pago real (fica para a B2b).
@@ -28,6 +29,7 @@ Abre a thread da **PR C (e-mail aos donos)**. Nada foi instalado em produção e
 
 ## Pendências
 - Desligar com a página velha desliga a conta nova que outro dono acabou de confirmar. Não desvia dinheiro, só para de cobrar. Mexe em `online.ts` e `mp-conexoes.ts`.
+- Reenviar um pedido já confirmado com senha errada ou vazia mostra "O pedido de ligação expirou" acima da conta já ligada. Nada muda no banco.
 - Visual: o aviso verde e o "Voltar" ficam colados no cartão; a frase da troca de conta é longa em 360 px.
 - Cosmético: `Maria <maria@exemplo.com.br>` vira `Maria (<***@exemplo.com.br>)`; o e-mail não vaza.
 
