@@ -11,6 +11,7 @@ import {
   entrarComSucesso,
   novoNavegador,
   postarLogado,
+  SENHA_BOA,
 } from "./ajudantes/acesso.ts";
 import { type Ambiente, abrirAmbiente, comoDonoAtor, limparTudo } from "./ajudantes/agenda.ts";
 import { cofreDeTeste } from "./ajudantes/mercado-pago-banco.ts";
@@ -98,6 +99,15 @@ async function pedirLigacao(dono: ServidorDeTeste): Promise<string> {
   return linkDaLigacao(r.body);
 }
 
+/** O `pedido` (id da espera) que a tela põe no formulário de confirmar. */
+function pedidoDaTela(corpo: string): string {
+  const m = /<input type="hidden" name="pedido" value="([^"]+)">/.exec(corpo);
+  if (m?.[1] === undefined) {
+    throw new Error("pedido da espera não encontrado");
+  }
+  return m[1];
+}
+
 /** Um valor de `code`/`state` de uma URL de volta de verdade (o MP falso põe os dois na URL). */
 function caminhoDaVolta(urlDeVolta: string): string {
   const u = new URL(urlDeVolta);
@@ -128,15 +138,25 @@ describe("P1. ligar, voltar e desligar pela web", () => {
     expect(urlDeVolta).toContain("/painel/pagamento/volta?");
 
     // A volta do MP: uma navegação GET; o cookie de sessão vai junto (SameSite=Lax) e a conta liga.
+    // A volta só guarda a conta à espera: a tela pede a senha, e só "Confirmar esta conta" liga.
     const volta = await obter(dono, caminhoDaVolta(urlDeVolta));
     expect(volta.statusCode).toBe(303);
-    expect(volta.headers.location).toBe("/painel/pagamento?ok=ligada");
+    expect(volta.headers.location).toBe("/painel/pagamento");
     expect(mp.controle.chamadas.trocarCodigo).toBe(1);
 
+    const espera = await obter(dono, "/painel/pagamento");
+    expect(espera.body).toContain("Confira a conta");
+    const confirmar = await postarLogado(dono, "/painel/pagamento/confirmar", {
+      pedido: pedidoDaTela(espera.body),
+      senha: SENHA_BOA,
+    });
+    expect(confirmar.statusCode).toBe(303);
+    expect(confirmar.headers.location).toBe("/painel/pagamento?ok=ligada");
+
     const depois = await obter(dono, "/painel/pagamento?ok=ligada");
-    expect(depois.body).toContain("Conta 1234567890 ligada");
+    expect(depois.body).toContain("de número 1234567890");
     expect(depois.body).toContain("Ambiente de teste do Mercado Pago.");
-    expect(depois.body).toContain("Trocar ou ligar de novo");
+    expect(depois.body).toContain("Trocar a conta");
     expect(depois.body).toContain("Conta ligada.");
 
     // Nada do código nem do estado vaza para a página, o Location ou o log do pedido.
@@ -146,6 +166,10 @@ describe("P1. ligar, voltar e desligar pela web", () => {
     expect(s.logs.texto()).not.toContain(codigo);
     expect(s.logs.texto()).not.toContain(estado);
 
+    // O desligar passa pela página de confirmação (GET) antes do POST.
+    const paginaDesligar = await obter(dono, "/painel/pagamento/desligar");
+    expect(paginaDesligar.statusCode).toBe(200);
+    expect(paginaDesligar.body).toContain("Você vai desligar a conta de número 1234567890.");
     const desligar = await postarLogado(dono, "/painel/pagamento/desligar", {});
     expect(desligar.statusCode).toBe(303);
     expect(desligar.headers.location).toBe("/painel/pagamento?ok=desligada");
@@ -323,7 +347,7 @@ describe("C6 (S-d). a volta que falha loga só o código do erro", () => {
     );
     const s = await criarServidorDeTeste({
       plataforma: criarPlataforma(a.pool),
-      pagamento: { ...base, concluirLigacao: async () => Promise.reject(erro) },
+      pagamento: { ...base, autorizarLigacao: async () => Promise.reject(erro) },
       limiteLink: criarLimiteIp({ maximo: 1_000_000 }),
       limiteMarcacaoLink: criarLimiteIp({ maximo: 1_000_000 }),
     });

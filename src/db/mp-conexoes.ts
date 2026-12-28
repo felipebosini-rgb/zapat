@@ -9,8 +9,9 @@ import {
   VALIDADE_AUTORIZACAO_MIN,
 } from "../dominio/pagamento.ts";
 import { lerUuid } from "../dominio/uuid.ts";
+import { ErroCifra } from "../seguranca/cifra.ts";
 import { gerarCodigoLink, gerarToken, pareceCodigoLink, sha256 } from "../seguranca/token.ts";
-import type { Cofre } from "./chaves.ts";
+import type { CifradorEmpresa, Cofre } from "./chaves.ts";
 import type { ComEmpresa, Transacao } from "./com-empresa.ts";
 import { ErroPagamentos } from "./pagamentos.ts";
 
@@ -183,7 +184,7 @@ export interface MpConexoes {
   vencerAutorizada(empresaId: EmpresaId, autorizacaoId: string): Promise<boolean>;
   /**
    * Liga a conta (ator: a pessoa). Troca a anterior para `encerrando`. Mesma conta: revive a linha.
-   * Liga sem conferência: só a confirmação, `concluirLigacao` (até a PR B) e os testes a chamam.
+   * Liga sem conferência: só os testes a chamam (a confirmação usa `ligarNaTransacao`).
    */
   ligar(
     empresaId: EmpresaId,
@@ -261,6 +262,29 @@ async function executar<T>(fn: () => Promise<T>): Promise<T> {
       throw erro;
     }
     throw new ErroPagamentos("erro_interno", { cause: erro });
+  }
+}
+
+/**
+ * Decifra o nome da conta. O nome é informativo: a tela mostra o número, e um nome ilegível vira `null`
+ * ("sem nome"). Só `ErroCifra` cai aqui; outro erro sobe. As chaves nunca passam por esta função: elas
+ * falham fechado.
+ */
+function decifrarRotulo(
+  cifrador: CifradorEmpresa,
+  campo: "mp_autorizacoes.conta_rotulo" | "mp_conexoes.rotulo",
+  valor: Buffer | null,
+): string | null {
+  if (valor === null) {
+    return null;
+  }
+  try {
+    return cifrador.decifrar(campo, valor);
+  } catch (erro) {
+    if (erro instanceof ErroCifra) {
+      return null;
+    }
+    throw erro;
   }
 }
 
@@ -702,10 +726,7 @@ export function criarMpConexoes({ comEmpresa, cofre }: OpcoesMpConexoes): MpCone
             pedido: l.id,
             mpUsuario: l.mp_usuario,
             ambiente: l.ambiente,
-            rotulo:
-              l.conta_rotulo === null
-                ? null
-                : cifrador.decifrar("mp_autorizacoes.conta_rotulo", l.conta_rotulo),
+            rotulo: decifrarRotulo(cifrador, "mp_autorizacoes.conta_rotulo", l.conta_rotulo),
             confirmarAte: l.confirmar_ate,
           };
         });
@@ -763,6 +784,12 @@ export function criarMpConexoes({ comEmpresa, cofre }: OpcoesMpConexoes): MpCone
                 await resolverAutorizacao(tx, empresaId, id, "descartada");
                 return { tipo: "expirada" };
               }
+              // Nome ilegível: a conta liga sem nome; a mesma conta mantém o que já tinha.
+              const rotulo = decifrarRotulo(
+                cifrador,
+                "mp_autorizacoes.conta_rotulo",
+                l.conta_rotulo,
+              );
               const ligada = await ligarNaTransacao(tx, empresaId, dados.contaId, {
                 mpUsuario: l.mp_usuario,
                 ambiente: l.ambiente,
@@ -776,12 +803,7 @@ export function criarMpConexoes({ comEmpresa, cofre }: OpcoesMpConexoes): MpCone
                 ),
                 expiraEmSegundos: l.validade_s,
                 rotuloCifrado:
-                  l.conta_rotulo === null
-                    ? null
-                    : cifrador.cifrar(
-                        "mp_conexoes.rotulo",
-                        cifrador.decifrar("mp_autorizacoes.conta_rotulo", l.conta_rotulo),
-                      ),
+                  rotulo === null ? null : cifrador.cifrar("mp_conexoes.rotulo", rotulo),
               });
               // Depois de ligar: o gatilho procura a conexão desta conta nesta mesma transação.
               await resolverAutorizacao(tx, empresaId, id, "confirmada");
@@ -899,7 +921,7 @@ export function criarMpConexoes({ comEmpresa, cofre }: OpcoesMpConexoes): MpCone
             estado: l.estado,
             problema: l.problema,
             ligadaEm: l.ligada_em,
-            rotulo: l.rotulo === null ? null : cifrador.decifrar("mp_conexoes.rotulo", l.rotulo),
+            rotulo: decifrarRotulo(cifrador, "mp_conexoes.rotulo", l.rotulo),
             expiraEm: l.expira_em,
           };
         });

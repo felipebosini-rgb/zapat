@@ -262,7 +262,7 @@ ${linksDeConfiguracao()}</div>`;
         titulo,
         sobretitulo: sessao.papel === "admin_axiordos" ? "Empresa em atuação" : "Painel",
         area: sessao.papel === "admin_axiordos" ? "Administração" : "Painel",
-        nav: navegacaoDoPainel(sessao),
+        nav: navegacaoDoPainel(sessao, req.server.painel.pagamento !== null),
         sair: { csrf },
         conteudo,
       }),

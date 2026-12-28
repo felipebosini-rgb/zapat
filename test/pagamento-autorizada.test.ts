@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { CampoCifrado, Cofre } from "../src/db/chaves.ts";
 import type { ComEmpresa } from "../src/db/com-empresa.ts";
@@ -10,6 +11,7 @@ import { gerarCodigoLink, sha256 } from "../src/seguranca/token.ts";
 import {
   type Ambiente,
   abrirAmbiente,
+  comoDonoAtor,
   fecharAmbiente,
   limparTudo,
   semearEmpresa,
@@ -1022,5 +1024,145 @@ describe("S. a situação com o nome e a validade", () => {
 
     expect(await confirmar(empresa, conta, sessao, aut.pedido)).toMatchObject({ tipo: "ligada" });
     expect((await mp.situacao(empresa))?.rotulo).toBe(rotulo);
+  });
+});
+
+/** Um valor que começa como cifra (byte 0x01) e não decifra: 40 bytes aleatórios depois do formato. */
+function valorIlegivel(): Buffer {
+  return Buffer.concat([Buffer.from([0x01]), randomBytes(40)]);
+}
+
+/** Como dono, com o gatilho de transição desligado na mesma transação: grava o valor ilegível. */
+async function corromperEspera(
+  empresa: EmpresaId,
+  pedido: string,
+  coluna: "conta_rotulo" | "acesso",
+): Promise<void> {
+  await comoDonoAtor(a.dono, empresa, a.ator, async (c) => {
+    await c.query("ALTER TABLE public.mp_autorizacoes DISABLE TRIGGER mp_autorizacoes_2_transicao");
+    await c.query(
+      `UPDATE public.mp_autorizacoes SET ${coluna} = $3 WHERE empresa_id = $1 AND id = $2`,
+      [empresa, pedido, valorIlegivel()],
+    );
+    await c.query("ALTER TABLE public.mp_autorizacoes ENABLE TRIGGER mp_autorizacoes_2_transicao");
+  });
+}
+
+/** Como dono, com o gatilho de transição desligado: o nome da conexão ligada fica ilegível. */
+async function corromperRotuloDaConexao(empresa: EmpresaId, conexaoId: string): Promise<void> {
+  await comoDonoAtor(a.dono, empresa, a.ator, async (c) => {
+    await c.query("ALTER TABLE public.mp_conexoes DISABLE TRIGGER mp_conexoes_1_transicao");
+    await c.query("UPDATE public.mp_conexoes SET rotulo = $3 WHERE empresa_id = $1 AND id = $2", [
+      empresa,
+      conexaoId,
+      valorIlegivel(),
+    ]);
+    await c.query("ALTER TABLE public.mp_conexoes ENABLE TRIGGER mp_conexoes_1_transicao");
+  });
+}
+
+/** Um cofre cujo cifrador lança `Error` comum (não `ErroCifra`) ao decifrar o nome da espera. */
+function cofreQueFalhaNoNome(): Cofre {
+  return {
+    daEmpresa: async (empresa) => {
+      const real = await cofre.daEmpresa(empresa);
+      return {
+        versaoAtual: real.versaoAtual,
+        cifrar: (campo, texto) => real.cifrar(campo, texto),
+        decifrar: (campo, valor) => {
+          if (campo === "mp_autorizacoes.conta_rotulo") {
+            throw new Error("falha qualquer");
+          }
+          return real.decifrar(campo, valor);
+        },
+        indiceTelefone: (e164) => real.indiceTelefone(e164),
+      };
+    },
+    esquecer: () => {},
+    limpar: () => {},
+  };
+}
+
+describe("RI. nome que não decifra vira sem nome; chave que não decifra falha", () => {
+  it("RI1. mp_conexoes.rotulo ilegível: a situação devolve a conta, com o número e rotulo nulo", async () => {
+    const empresa = await semearEmpresa(a);
+    const conta = await novaConta(a);
+    const { conexaoId } = await mp.ligar(empresa, conta, credencialDeTeste({ mpUsuario: "111" }));
+    await corromperRotuloDaConexao(empresa, conexaoId);
+
+    expect(await mp.situacao(empresa)).toMatchObject({ mpUsuario: "111", rotulo: null });
+  });
+
+  it("RI2. conta_rotulo ilegível na espera: pendenciaDaSessao devolve a espera com rotulo nulo", async () => {
+    const empresa = await semearEmpresa(a);
+    const conta = await novaConta(a);
+    const sessao = sessaoDeTeste();
+    const aut = await autorizar(empresa, { conta, sessao, mpUsuario: "222", rotulo: "Maria" });
+    await corromperEspera(empresa, aut.pedido, "conta_rotulo");
+
+    expect(await pendenciaDe(empresa, conta, sessao)).toMatchObject({
+      pedido: aut.pedido,
+      mpUsuario: "222",
+      rotulo: null,
+    });
+  });
+
+  it("RI3. confirmar com conta_rotulo ilegível: conta nova fica sem nome; mesma conta já com nome mantém o nome", async () => {
+    // Conta nova: ligada, sem nome.
+    const nova = await semearEmpresa(a);
+    const contaNova = await novaConta(a);
+    const sessaoNova = sessaoDeTeste();
+    const espera = await autorizar(nova, {
+      conta: contaNova,
+      sessao: sessaoNova,
+      mpUsuario: "222",
+      rotulo: "Maria",
+    });
+    await corromperEspera(nova, espera.pedido, "conta_rotulo");
+    expect(await confirmar(nova, contaNova, sessaoNova, espera.pedido)).toMatchObject({
+      tipo: "ligada",
+    });
+    expect(await mp.situacao(nova)).toMatchObject({ mpUsuario: "222", rotulo: null });
+
+    // Mesma conta já com nome: ligada, e o nome antigo segue.
+    const mesma = await semearEmpresa(a);
+    const conta = await novaConta(a);
+    const sessao = sessaoDeTeste();
+    const primeira = await autorizar(mesma, { conta, sessao, mpUsuario: "111", rotulo: "Ana" });
+    expect(await confirmar(mesma, conta, sessao, primeira.pedido)).toMatchObject({
+      tipo: "ligada",
+    });
+    const segunda = await autorizar(mesma, { conta, sessao, mpUsuario: "111", rotulo: "Outro" });
+    await corromperEspera(mesma, segunda.pedido, "conta_rotulo");
+    expect(await confirmar(mesma, conta, sessao, segunda.pedido)).toMatchObject({ tipo: "ligada" });
+    expect(await mp.situacao(mesma)).toMatchObject({ mpUsuario: "111", rotulo: "Ana" });
+  });
+
+  it("RI4. acesso ilegível na espera, nome bom: confirmar lança erro_interno; nada em mp_conexoes; a espera segue", async () => {
+    const empresa = await semearEmpresa(a);
+    const conta = await novaConta(a);
+    const sessao = sessaoDeTeste();
+    const aut = await autorizar(empresa, { conta, sessao, mpUsuario: "222", rotulo: "Maria" });
+    await corromperEspera(empresa, aut.pedido, "acesso");
+    const conexoesAntes = await fotoConexoes(empresa);
+
+    await expect(confirmar(empresa, conta, sessao, aut.pedido)).rejects.toMatchObject({
+      codigo: "erro_interno",
+    });
+    expect(await fotoConexoes(empresa)).toEqual(conexoesAntes);
+    expect(await contar(empresa, "FROM public.mp_conexoes")).toBe(0);
+    expect((await pendenciaDe(empresa, conta, sessao))?.pedido).toBe(aut.pedido);
+  });
+
+  it("RI5. cifrador que lança Error comum ao decifrar o nome: erro_interno, nunca sem nome", async () => {
+    const empresa = await semearEmpresa(a);
+    const conta = await novaConta(a);
+    const sessao = sessaoDeTeste();
+    await autorizar(empresa, { conta, sessao, mpUsuario: "222", rotulo: "Maria" });
+    const comFalha = criarMpConexoes({ comEmpresa: a.comEmpresa, cofre: cofreQueFalhaNoNome() });
+
+    await expect(
+      comFalha.pendenciaDaSessao(empresa, { contaId: conta, sessaoHash: sessao }),
+    ).rejects.toMatchObject({ codigo: "erro_interno" });
   });
 });

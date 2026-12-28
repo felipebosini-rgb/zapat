@@ -34,9 +34,7 @@ export interface OpcoesLaco {
   readonly conferencia: Pick<Conferencia, "conferir">;
   readonly devolucao: Pick<Devolucao, "devolver">;
   readonly acesso: Pick<AcessoMp, "renovarPelaTarefa">;
-  /** `vencerAutorizada` só falta em teste que não monta a espera da conta: a tarefa então não age. */
-  readonly conexoes: Pick<MpConexoes, "apagarChave"> &
-    Partial<Pick<MpConexoes, "vencerAutorizada">>;
+  readonly conexoes: Pick<MpConexoes, "apagarChave" | "vencerAutorizada">;
   readonly log: LogPagamento;
   readonly intervaloMs?: number;
   readonly simultaneas?: number;
@@ -148,7 +146,7 @@ export function criarLacoPagamentos({
         try {
           if (t.tarefa === "descartar_autorizacao") {
             // Apaga as chaves da espera vencida. Não entra na contagem de reservas liberadas.
-            await conexoes.vencerAutorizada?.(t.empresaId, t.id);
+            await conexoes.vencerAutorizada(t.empresaId, t.id);
             continue;
           }
           if ((await pagamentos.liberar(t.empresaId, t.id)) === "liberado") {

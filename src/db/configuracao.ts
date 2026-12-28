@@ -184,6 +184,19 @@ export async function lerServico(empresaId: EmpresaId, id: string): Promise<Serv
   });
 }
 
+/**
+ * Serviços ativos que cobram ao reservar (`cobrar_online`). Desativado não conta: ninguém o marca
+ * mais, então desligar a conta não deixa de cobrar nada que ainda seja oferecido.
+ */
+export async function contarServicosCobrandoOnline(empresaId: EmpresaId): Promise<number> {
+  return comEmpresa(empresaId, async (tx) => {
+    const { rows } = await tx.query<{ n: number }>(
+      "SELECT count(*)::integer AS n FROM public.servicos WHERE ativo AND cobrar_online",
+    );
+    return rows[0]?.n ?? 0;
+  });
+}
+
 export async function criarServico(
   empresaId: EmpresaId,
   atorId: ContaId,

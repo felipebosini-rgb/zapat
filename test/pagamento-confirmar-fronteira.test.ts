@@ -7,10 +7,10 @@ import { criarPagamentoOnline } from "../src/pagamento/online.ts";
 import { configDeTeste, logCapturado, mpFalsoDeProducao } from "./ajudantes/pagamento-online.ts";
 
 /**
- * Fronteira da conta a confirmar (B2a, PR A, etapa 5), estático e sem banco: a PR A não muda tela, e
- * só `src/pagamento/online.ts` e `src/pagamento/laco.ts` falam com as funções novas de
- * `src/db/mp-conexoes.ts`. A PR B troca o item 5 (a tela passa a confirmar e descartar) e o item 2
- * (`concluirLigacao` sai, e `conexoes.ligar(` some de `online.ts`).
+ * Fronteira da conta a confirmar (B2a, PR A, etapa 5, e PR B, etapa 2), estático e sem banco. Na PR A
+ * só `src/pagamento/online.ts` e `src/pagamento/laco.ts` falavam com as funções novas de
+ * `src/db/mp-conexoes.ts`. Na PR B a tela passa a confirmar e descartar, `concluirLigacao` sai (com ele
+ * `conexoes.ligar(`, que só os testes usam agora) e o laço recebe `vencerAutorizada` obrigatória.
  *
  * Lê o código de `src/` sem os comentários (de bloco e de linha), como o teste de avisos.
  */
@@ -49,7 +49,7 @@ function ondeAparece(padrao: RegExp): string[] {
 
 const MP_CONEXOES = "src/db/mp-conexoes.ts";
 
-describe("CF. fronteira da conta a confirmar (PR A, etapa 5)", () => {
+describe("CF. fronteira da conta a confirmar (PR A, etapa 5; PR B, etapa 2)", () => {
   it("CF1. nenhum arquivo de src/web/ importa valor de db/mp-conexoes.ts (import type é permitido)", () => {
     // Sentinela: a regra enxerga o `import type` que a tela já usa hoje.
     const comTipo = FONTES.filter(
@@ -77,13 +77,13 @@ describe("CF. fronteira da conta a confirmar (PR A, etapa 5)", () => {
     expect(valores.map((f) => f.caminho)).toEqual([]);
   });
 
-  it("CF2. `conexoes.ligar(` em src/ só aparece em src/pagamento/online.ts, uma vez (concluirLigacao, que sai na PR B)", () => {
+  it("CF2. `conexoes.ligar(` não aparece em nenhum arquivo de src/ (ligação sem conferência é só dos testes)", () => {
     const padrao = /\bconexoes\.ligar\(/g;
     const contagens = FONTES.map(({ caminho, fonte }) => ({
       caminho,
       n: [...fonte.matchAll(padrao)].length,
     })).filter((c) => c.n > 0);
-    expect(contagens).toEqual([{ caminho: "src/pagamento/online.ts", n: 1 }]);
+    expect(contagens).toEqual([]);
   });
 
   it("CF3. guardarAutorizada, confirmarAutorizada e descartarAutorizada só aparecem em online.ts (fora de mp-conexoes.ts); vencerAutorizada só em laco.ts", () => {
@@ -94,9 +94,9 @@ describe("CF. fronteira da conta a confirmar (PR A, etapa 5)", () => {
       ).map((f) => f.caminho);
       expect(achados, nome).toEqual(["src/pagamento/online.ts"]);
     }
-    // `conexoes.vencerAutorizada?.(` no laço: o `?.` conta como chamada.
+    // `conexoes.vencerAutorizada(` no laço: sem `?.`, porque a função é obrigatória.
     const vencer = FONTES.filter(
-      ({ caminho, fonte }) => caminho !== MP_CONEXOES && /\bvencerAutorizada\??\.?\(/.test(fonte),
+      ({ caminho, fonte }) => caminho !== MP_CONEXOES && /\bvencerAutorizada\(/.test(fonte),
     ).map((f) => f.caminho);
     expect(vencer).toEqual(["src/pagamento/laco.ts"]);
   });
@@ -110,15 +110,19 @@ describe("CF. fronteira da conta a confirmar (PR A, etapa 5)", () => {
     expect(comoCampo).toBe(total);
   });
 
-  it("CF5. src/web/ não chama autorizarLigacao, confirmarLigacao, descartarLigacao nem .pendencia(: a PR A não muda tela", () => {
-    const telas = FONTES.filter(({ caminho }) => caminho.startsWith("src/web/"));
-    const proibidos = telas.filter(({ fonte }) =>
-      /\b(autorizarLigacao|confirmarLigacao|descartarLigacao)\b|\.pendencia\(/.test(fonte),
-    );
-    expect(proibidos.map((f) => f.caminho)).toEqual([]);
+  it("CF5. fora de online.ts, só src/web/rotas/pagamento.ts chama autorizarLigacao, confirmarLigacao, descartarLigacao e .pendencia(, e chama as quatro", () => {
+    const chamada = /\.(autorizarLigacao|confirmarLigacao|descartarLigacao|pendencia)\(/;
+    const quem = FONTES.filter(
+      ({ caminho, fonte }) => caminho !== "src/pagamento/online.ts" && chamada.test(fonte),
+    ).map((f) => f.caminho);
+    expect(quem).toEqual(["src/web/rotas/pagamento.ts"]);
+    const rotas = FONTES.find((f) => f.caminho === "src/web/rotas/pagamento.ts");
+    for (const nome of ["autorizarLigacao", "confirmarLigacao", "descartarLigacao", "pendencia"]) {
+      expect(rotas?.fonte, nome).toMatch(new RegExp(`\\.${nome}\\(`));
+    }
   });
 
-  it("CF6. criarPagamentoOnline montado sobre dependências que lançam ao ser usadas: a fachada não expõe ligar, guardar, confirmar nem conexoes", () => {
+  it("CF6. criarPagamentoOnline montado sobre dependências que lançam ao ser usadas: a fachada não expõe ligar, guardar, confirmar, concluirLigacao nem conexoes", () => {
     // Nenhuma dependência pode ser usada na montagem: se alguma for, o teste falha aqui.
     const morta = (nome: string): never => {
       throw new Error(`dependência usada na montagem: ${nome}`);
@@ -141,8 +145,30 @@ describe("CF. fronteira da conta a confirmar (PR A, etapa 5)", () => {
     });
 
     const chaves = Object.keys(online);
-    for (const proibido of ["ligar", "guardarAutorizada", "confirmarAutorizada", "conexoes"]) {
+    for (const proibido of [
+      "ligar",
+      "guardarAutorizada",
+      "confirmarAutorizada",
+      "concluirLigacao",
+      "conexoes",
+    ]) {
       expect(chaves).not.toContain(proibido);
     }
+  });
+
+  it("CF7. concluirLigacao não aparece em código de src/ (o comentário que cita o nome não conta)", () => {
+    expect(ondeAparece(/\bconcluirLigacao\b/)).toEqual([]);
+  });
+
+  it("CF8. em src/, só src/web/rotas/pagamento.ts chama conferirSenhaDeNovo( (fora de senha-de-novo.ts), e a chamada vem antes de confirmarLigacao(", () => {
+    const chamadas = ondeAparece(/\bconferirSenhaDeNovo\(/).filter(
+      (caminho) => caminho !== "src/web/senha-de-novo.ts",
+    );
+    expect(chamadas).toEqual(["src/web/rotas/pagamento.ts"]);
+    const rotas = FONTES.find((f) => f.caminho === "src/web/rotas/pagamento.ts")?.fonte ?? "";
+    const antes = rotas.indexOf("conferirSenhaDeNovo(");
+    const depois = rotas.indexOf("confirmarLigacao(");
+    expect(antes).toBeGreaterThanOrEqual(0);
+    expect(depois).toBeGreaterThan(antes);
   });
 });

@@ -442,32 +442,6 @@ describe("A7. o laço vence a espera depois do prazo, e só ela", () => {
     expect(log.linhas).toHaveLength(1);
   });
 
-  it("A7d. laço sem vencerAutorizada: a tarefa não age, não loga e a espera segue com as chaves", async () => {
-    const mp = mpFalsoDeProducao();
-    const escolha = falsoComEscolha(mp);
-    const online = pagamentoOnlineDeTeste(a, escolha.provedor, logCapturado());
-    const log = logCapturado();
-    const pecas = pecasDePagamento(a, mp, log);
-    const base = await mundoPagamento(a, { conexao: false });
-    const pessoa = await pessoaNova();
-    await autorizarVolta(online, escolha, base.empresa, pessoa, "222");
-    const pedido = await pedidoDe(online, base.empresa, pessoa);
-    await recuarEspera(a, base.empresa, pedido, 960);
-
-    const laco = criarLacoPagamentos({
-      fila: pecas.fila,
-      pagamentos: pecas.pagamentos,
-      conferencia: pecas.conferencia,
-      devolucao: pecas.devolucao,
-      acesso: pecas.acesso,
-      log,
-      conexoes: { apagarChave: pecas.conexoes.apagarChave },
-    });
-
-    expect(await laco.rodadaLiberar()).toBe(0);
-    expect(log.linhas).toEqual([]);
-    expect((await linhaDaEspera(base.empresa, pedido)).acesso).not.toBeNull();
-  });
   it("A7e. o laço vence a espera pelo pedido e pela empresa, e a liberação de reserva nunca recebe o id dela", async () => {
     const mp = mpFalsoDeProducao();
     const escolha = falsoComEscolha(mp);
@@ -891,40 +865,5 @@ describe("F. confirmar, descartar, a configuração e a troca que falha", () => 
     );
     expect(await deProducao.confirmarLigacao(base.empresa, { ...quem, pedido })).toBe("ligada");
     expect(await contarNaEmpresa(base.empresa, "mp_conexoes")).toBe(1);
-  });
-
-  it("F5. concluirLigacao com a 222, com a 111 ligada: liga direto, a 111 vai a encerrando, sem consultar a conta e sem espera", async () => {
-    const mp = mpFalsoDeProducao();
-    const escolha = falsoComEscolha(mp);
-    const online = pagamentoOnlineDeTeste(a, escolha.provedor, logCapturado());
-    const base = await mundoPagamento(a, { conexao: false });
-    const { conexaoId } = await ligarComChave(a, mp, base.empresa, "111");
-    const pessoa = await pessoaNova();
-    const volta = await iniciarVolta(online, escolha, base.empresa, {
-      conta: pessoa.conta,
-      sessao: pessoa.sessao,
-      mpUsuario: "222",
-    });
-
-    expect(
-      await online.concluirLigacao(base.empresa, {
-        contaId: pessoa.conta,
-        sessaoHash: pessoa.sessao,
-        ...volta,
-      }),
-    ).toBe("ligada");
-    expect(await online.situacao(base.empresa)).toMatchObject({
-      mpUsuario: "222",
-      estado: "ligada",
-    });
-    const antiga = await donoQuery<{ estado: string }>(
-      a,
-      "SELECT estado FROM public.mp_conexoes WHERE id = $1",
-      [conexaoId],
-      base.empresa,
-    );
-    expect(naoNulo(antiga[0]).estado).toBe("encerrando");
-    expect(mp.controle.chamadas.consultarConta).toBe(0);
-    expect(await esperasComChave(base.empresa)).toBe(0);
   });
 });

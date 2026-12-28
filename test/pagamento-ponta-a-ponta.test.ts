@@ -489,7 +489,7 @@ describe("0b. o laço: a liberação e a rede têm filas separadas", () => {
       },
       devolucao: { devolver: async () => "nada" },
       acesso: { renovarPelaTarefa: async () => "nada" },
-      conexoes: { apagarChave: async () => "nada_a_fazer" },
+      conexoes: { apagarChave: async () => "nada_a_fazer", vencerAutorizada: async () => false },
       log: {
         info: () => sinais.push("info"),
         warn: () => sinais.push("warn"),
