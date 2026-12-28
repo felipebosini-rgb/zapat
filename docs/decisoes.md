@@ -744,6 +744,37 @@ Rulings, a informar ao Felipe (decisão, motivo e custo se eu estiver errado). F
 | (c) `contaParaAviso` lê sem ator, como `situacao` e `chave`. O plano citava o ator de pagamento | A leitura não grava nada, e sem ator o banco recusa qualquer escrita. Custo: se a leitura precisar de ator, a função muda |
 | (d) `ligada` também sai ao religar a mesma conta | Cada ligação tem o seu pedido, e a chave é do pedido. Custo: o dono recebe um e-mail a mais quando religa a mesma conta |
 
+### B2a, PR D: Serviços e Início (28/12/2026)
+
+A PR D põe na tela Serviços, por serviço, a escolha entre "Paga no local" e "Paga ao reservar", e um aviso no Início quando a conta do Mercado Pago para. A regra que liga a cobrança fica no servidor (`recusaAoPassarACobrar`, em `src/db/configuracao.ts`); a tela só mostra o que ela decide. Sem migração.
+
+| Tema | Decisão | Motivo e custo |
+| --- | --- | --- |
+| Conta exigida | A conta do ambiente precisa estar ligada só ao passar de "não cobra" para "cobra", com a linha do serviço travada. Quem já cobra salva com a conta parada | Motivo: sem isso, com a conta parada, o dono não corrigiria nem o nome do serviço. Descartados: exigir conta sempre; esconder a opção. Custo: um serviço que já cobra segue marcado como cobrando enquanto a conta está parada, e o aviso do Início diz isso |
+| Ordem das recusas | Ao passar a cobrar: sem conta ligada (`sem_conta`), depois preço que não é fixo (`preco_nao_fixo`), depois preço zero (`preco_zero`). Nada é gravado em nenhum caso | Motivo: uma só causa por recusa, para a mensagem bater com o que falta. Custo: quem está sem conta e com preço zero vê só "sem conta" |
+| Leitura da conta sem trava | A conta é lida sem trava. Se ela cair logo depois da leitura, o serviço fica igual ao que já cobrava quando ela caiu, e o link e a secretária recusam | Motivo: com a queda logo depois, o serviço não fica pior do que já estava. Custo: a decisão pode usar uma conta que acabou de cair, com o efeito descrito |
+| Conta que cai | Os serviços que já cobram mantêm a escolha. Link e secretária recusam a marcação enquanto a conta está parada. Religar a conta volta a valer sem mexer nos serviços. Descartado: desmarcar os serviços sozinho | Motivo: desmarcar em silêncio tiraria a escolha do dono, e a conta parada já impede a marcação. Custo: o dono precisa ver o aviso do Início para saber que os serviços não estão sendo marcados |
+| Administrador atuando | O administrador da Axiordos atuando pode marcar "Paga ao reservar" com a conta ligada | Felipe, 28/12/2026, DF2. Custo: o administrador recebe 403 na página Pagamento, por isso o texto dele não manda para lá |
+| Página velha | O formulário leva `pagamento_visto`, com a escolha que estava gravada quando a página abriu (só onde há a escolha). Escolha enviada igual à vista não é pedido: o banco mantém o gravado. Os outros campos do serviço seguem "o último que salva vale" | Motivo: uma página aberta antes de outro dono mudar a escolha não pode desfazer essa mudança ao salvar só o nome (revisão 1, cenários A e B). Custo: a página de erro mostra a situação relida do banco quando a escolha não mudou |
+| Sem conta ou sem preço fixo | O grupo vira texto "Paga no local", sem campo: o formulário não envia nada e o servidor mantém o valor. Nota e erro saem com `id` e, o erro, com `role="alert"`, já que não há campo que o leitor de tela anuncie | Motivo: sem conta ligada ou sem preço fixo não há o que escolher; sem campo, o formulário não envia nada e o banco mantém o gravado. Custo: para cobrar, o dono liga a conta e recarrega a página; quem não tem preço fixo muda a forma do preço em Orçamentos |
+| Ambiente sem pagamento | Grupo e coluna "Pagamento" não aparecem, salvo para serviço que já cobra. A nota do administrador termina em "até a conta ser ligada". O servidor segue recusando com `sem_conta` | Motivo: a página Pagamento não existe nesse ambiente (404), e a produção de hoje não muda. Custo: é a diferença 1 do briefing em relação ao plano (ruling a) |
+| Falha ao ler a conta | A tela Serviços abre (novo e edição; a lista não lê a conta), com a leitura em `try/catch`. Mostra o que está gravado, com a nota "Não conseguimos ver a conta do Mercado Pago agora. Para mudar esta escolha, tente de novo em instantes.", sem campo. Salvar outro campo mantém a cobrança como está. Log só com o tipo do erro | Motivo: a falha de leitura não derruba a tela nem mostra escolha no lugar de uma conta que não se vê. Custo: sem a conta visível, o dono não muda a cobrança até a leitura voltar (ruling d) |
+| Aviso no Início | Aparece para o dono e para o administrador atuando, e é o primeiro aviso da tela, antes do financeiro. Conta parada com serviço que cobra: contagem dos serviços e, para o dono com a tela Pagamento, o link "Abrir Pagamento" (o administrador lê "O dono precisa ligar a conta."; sem a tela Pagamento no ambiente, ele lê só a frase dos serviços, D17b). Renovação recusada: aviso com a data, mesmo sem serviço que cobra. Se a leitura da conta falha, não há aviso e só o tipo do erro vai ao log | Motivo: é o lugar em que o dono vê que o link e a secretária não estão marcando. Custo: com a leitura falhando, o Início fica em silêncio; a tela Serviços mostra a nota |
+| "antes de" e "hoje" | "antes de DD/MM/AAAA" e "hoje" no lugar de "até", no Início e em Pagamento. A data sai no fuso da empresa | Motivo: já decidido na PR C; a conta pode parar de madrugada, e "antes de hoje" não faz sentido. Custo: o texto muda na tela Pagamento |
+
+**Rulings, a informar ao Felipe** (decisão, motivo, custo se eu estiver errado):
+
+| Decisão | Motivo e custo se eu estiver errado |
+| --- | --- |
+| (a) Grupo e coluna escondidos no ambiente sem pagamento, diferente do plano. Confirmado por um Fable consultor em 28/12/2026 | Motivo na tabela ("Ambiente sem pagamento"). Custo: se o Felipe quiser a nota do plano, ela leva a uma página que dá 404 nesse ambiente |
+| (b) O administrador, no aviso de renovação, lê "O dono precisa ligar a conta de novo.", sem link. Confirmado por um Fable consultor em 28/12/2026 | Motivo: a página Pagamento responde 403 para ele. Custo: se o Felipe quiser outro texto, muda só a frase, em `src/web/renovacao.ts` |
+| (c) Página velha não muda a cobrança: salvar só o nome, com a escolha vista igual à gravada, mantém a cobrança | Motivo na tabela ("Página velha"). Custo: se o Felipe quiser que a página velha valha como pedido, sai o campo `pagamento_visto` e volta o risco do cenário A |
+| (d) Falha ao ler a conta não derruba a tela de Serviços | Motivo na tabela ("Falha ao ler a conta"). Custo: o dono espera a leitura voltar para mudar a cobrança |
+
+**Exceção e pendências:**
+- O desfazer por mensagem religa a cobrança sem olhar a conta. É a decisão da B1 (seção 26, "o desfazer religa"). Não marca nada de graça, porque link e secretária recusam com a conta parada. É a única exceção à regra "só passa a cobrar com conta ligada".
+- A mensagem "A cobrança online deste serviço foi desligada", em Serviços e em Orçamentos, ainda não usa o nome "Paga ao reservar". Fica para depois.
+
 ## 27. Decisões da fatia 2.1c-2 (entrevista guiada e ligar a secretária, 22/12/2026)
 
 O plano com as 7 recomendações foi aprovado pelo Felipe por cartão em 22/12/2026 ("Aprovar tudo e começar a A já"). Abaixo, o que vale para a PR A (ligar e desligar).

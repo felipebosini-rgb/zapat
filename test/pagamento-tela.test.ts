@@ -669,9 +669,9 @@ describe("T. a tela, as situações e os erros", () => {
     // 02:00 UTC do dia 10 é o dia 9 em São Paulo: a data sai no fuso da empresa.
     expect(data[0]?.d).toBe("09/02/2099");
     expect(futuro.body).toContain(
-      `O Mercado Pago não renovou a ligação. Ligue a conta de novo até ${data[0]?.d} para não parar de cobrar.`,
+      `O Mercado Pago não renovou a ligação. Ligue a conta de novo antes de ${data[0]?.d} para não parar de cobrar.`,
     );
-    expect(futuro.body).toContain("até 09/02/2099");
+    expect(futuro.body).toContain("antes de 09/02/2099");
     expect(futuro.body).toContain("Ligar a conta de novo");
 
     await comoDono(

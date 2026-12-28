@@ -152,6 +152,14 @@ Armadilhas já medidas neste repositório, com origem e data. Só entra o que fo
 - **`expira_em` da chave recusada fica a 180 dias do banco.** Com o banco em 28/12/2026, a chave ficou com `expira_em` em 26/06/2027. Para o aviso dizer "sem data", o relógio do envio tem de passar dessa data: ponha `expira_em` perto da hora do banco, como no caso D10. Origem: B2a PR C, correção 1 (D10), 28/12/2026.
 - **Trocar a conta antes do envio torna o "parou de cobrar" da conta anterior sem efeito.** Com a 222 sem acesso e a 333 ligada antes do envio, sai só o e-mail de trocada, e o de parou da 222 encerra como `sem_efeito`. Origem: B2a PR C, correção 1 (D7), 28/12/2026.
 - **`criado_em` de um aviso pendente pode ser recuado como dono** (`comoDonoAtor`, com `UPDATE`), para o texto mostrar uma data fixa no fuso da empresa. Origem: B2a PR C, correção 1 (D4), 28/12/2026.
+- **Um `alterarServico` sem `FOR NO KEY UPDATE` só é pego pelo teste de corrida.** Tirada a trava, só o teste que segura o serviço numa transação e espera a outra falha. Origem: B2a PR D, etapa 1, mutante M6, 28/12/2026.
+- **Serviço que já cobra não confere a conta.** Com o pedido de cobrança, `alterarServico` devolve `ok` nesse serviço sem olhar a conta do ambiente. Para testar a recusa por conta, use o serviço que não cobra. Origem: B2a PR D, etapa 1, 28/12/2026.
+- **`?? null` tirado de `ambienteDaTela` não muda resultado de teste.** `undefined` e `null` dão o mesmo "sem conta". Só o typecheck (TS2322) mata essa troca, e não há teste de comportamento que a prove. Origem: B2a PR D, etapa 2, mutante 8, 28/12/2026.
+- **Com a conta caída entre o `GET` e o `POST`, a página da recusa mostra a situação lida no `POST`.** Só o caso "página aberta com a conta ligada, conta cai, `POST`" mata a troca que reaproveita o estado da abertura. Origem: B2a PR D, etapa 2, mutante 22, 28/12/2026.
+- **`agendamentos_periodo_valido` exige início e fim em minuto inteiro.** Semear com `clock_timestamp() - interval '30 minutes'` sem `date_trunc('minute', ...)` dá erro de checagem. Ver `db/migracoes/20261219000002_agenda.sql`. Origem: B2a PR D, correção 1 (D10d), 28/12/2026.
+- **`botoesDeOpcao` (`src/web/formularios.ts`) não leva campo oculto.** O `pagamento_visto` foi um `<input>` irmão, depois do `fieldset`, no formulário. Origem: B2a PR D, correção 1, 28/12/2026.
+- **Um teste que procura só `href="/painel/pagamento"` passa pelo menu do dono.** O menu já tem esse link, então o aviso de renovação não fica testado. Procure o texto "Abrir Pagamento" ou o parágrafo do aviso. Origem: B2a PR D, revisão 1 (achado 4b), 28/12/2026.
+- **Mudança de cobrança feita pelo administrador atuando grava a conta dele como autor.** A auditoria mostra `alterar`, com o valor de `cobrar_online` antes e depois e o autor sendo a conta do administrador. Origem: B2a PR D, revisão 1 (sonda P4), 28/12/2026.
 
 ## Código do Modo Dono e das respostas
 

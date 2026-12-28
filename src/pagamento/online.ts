@@ -16,7 +16,7 @@ import { criarPagamentos } from "../db/pagamentos.ts";
 import type { ContaDoAviso } from "../dominio/avisos-pagamento.ts";
 import type { ContaId } from "../dominio/conta-id.ts";
 import type { EmpresaId } from "../dominio/empresa-id.ts";
-import { rotuloDaConta } from "../dominio/pagamento.ts";
+import { type AmbienteMp, rotuloDaConta } from "../dominio/pagamento.ts";
 import { assinaturaValida } from "../seguranca/assinatura-mp.ts";
 import { sha256 } from "../seguranca/token.ts";
 import { type AcessoMp, codigoDeErro, criarAcessoMp, type LogPagamento } from "./acesso.ts";
@@ -42,6 +42,8 @@ import {
  */
 
 export interface PagamentoOnline {
+  /** Ambiente da conta do MP (da configuração): as rotas de Serviços o usam para conferir se há conta ligada. */
+  readonly ambiente: AmbienteMp;
   readonly marcarPeloLink: LinkMarcacao["marcarPeloLink"];
   readonly abrirPagamento: AbrirPagamento;
   readonly laco: LacoPagamentos;
@@ -222,6 +224,7 @@ export function criarPagamentoOnline(o: OpcoesPagamentoOnline): PagamentoOnline 
 
   return {
     ...(simularPagamento === undefined ? {} : { simularPagamento }),
+    ambiente: config.ambiente,
     marcarPeloLink: criarLinkMarcacao({
       comEmpresa,
       cofre,

@@ -10,6 +10,7 @@ import { avisoErro, avisoOk, botao, campoTexto, formulario } from "../formulario
 import { exigirPapel, sessaoDaRequisicao } from "../guardas.ts";
 import { type HtmlSeguro, html } from "../html.ts";
 import { paginaNaoEncontrada } from "../layout.ts";
+import { textoDaRenovacaoRecusada } from "../renovacao.ts";
 import { entregarPagina } from "../secretaria-comum.ts";
 import { conferirSenhaDeNovo } from "../senha-de-novo.ts";
 import { empresaEfetiva, type SessaoAtual } from "../sessao.ts";
@@ -205,14 +206,10 @@ ${notaDeAmbiente(espera.ambiente)}
 </div>`;
 }
 
-/** Aviso de renovação recusada: com data só se ela ainda não passou. */
+/** Aviso de renovação recusada: o texto é o mesmo do Início (`renovacao.ts`). */
 function avisoDeRenovacao(s: SituacaoConexao, fuso: string): HtmlSeguro {
-  const expira = s.expiraEm;
-  if (expira === null || expira.getTime() <= Date.now()) {
-    return avisoErro("O Mercado Pago não renovou a ligação. Ligue a conta de novo.");
-  }
   return avisoErro(
-    `O Mercado Pago não renovou a ligação. Ligue a conta de novo até ${formatarDia(diaLocal(expira, fuso))} para não parar de cobrar.`,
+    textoDaRenovacaoRecusada({ expiraEm: s.expiraEm, fuso, agora: new Date(), quem: "dono" }),
   );
 }
 
