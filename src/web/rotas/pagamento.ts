@@ -53,7 +53,8 @@ const AVISO_PEDIDO_VENCIDO = "Este pedido não vale mais. Confira a conta e digi
 
 /** O aviso só muda o texto quando é um dos códigos da lista; qualquer outro valor é ignorado. */
 function avisoDaQuery(valor: unknown): HtmlSeguro | "" {
-  if (typeof valor !== "string") {
+  // `Object.hasOwn`: `?aviso=constructor` não pode pegar a propriedade herdada do objeto.
+  if (typeof valor !== "string" || !Object.hasOwn(AVISOS, valor)) {
     return "";
   }
   const texto = AVISOS[valor];
@@ -129,9 +130,15 @@ function textoDosServicosAoReservar(n: number): string {
   return n === 1 ? "1 serviço cobra ao reservar." : `${n} serviços cobram ao reservar.`;
 }
 
-function textoDosServicosAoDesligar(n: number): string {
+/** Com a conta ligada, o serviço deixa de ser marcado ao desligar. Com a conta parada, já não é marcado. */
+function textoDosServicosAoDesligar(n: number, estado: SituacaoConexao["estado"]): string {
   if (n === 0) {
     return "Nenhum serviço cobra ao reservar.";
+  }
+  if (estado !== "ligada") {
+    return n === 1
+      ? '1 serviço "Paga ao reservar" continua sem ser marcado pelo link e pela secretária até você ligar uma conta ou mudá-lo para "Paga no local".'
+      : `${n} serviços "Paga ao reservar" continuam sem ser marcados pelo link e pela secretária até você ligar uma conta ou mudá-los para "Paga no local".`;
   }
   return n === 1
     ? '1 serviço "Paga ao reservar" deixa de ser marcado pelo link e pela secretária até você ligar uma conta ou mudá-lo para "Paga no local".'
@@ -279,6 +286,8 @@ interface OpcoesTela {
   readonly topo?: (d: Dados) => HtmlSeguro | "";
   /** Erro do campo da senha. Sem espera viva, o topo passa a ser o de pedido vencido. */
   readonly erroSenha?: string;
+  /** O pedido que a pessoa conferia (do formulário). Se a espera viva é outra, a tela avisa. */
+  readonly pedido?: string;
 }
 
 /** Lê tudo de novo do banco e entrega a tela no status pedido. */
@@ -290,10 +299,15 @@ async function responderTela(
 ): Promise<FastifyReply> {
   const sessao = sessaoDaRequisicao(req);
   const d = await lerDados(pagamento, empresaDoDono(req), sessao);
-  const topo: HtmlSeguro | "" =
+  const topoDoStatus: HtmlSeguro | "" =
     o.erroSenha !== undefined && d.espera === null
       ? avisoErro(AVISO_EXPIRADA)
       : (o.topo?.(d) ?? "");
+  // A conta da tela mudou desde a leitura da pessoa: avisa, também com senha errada ou vazia.
+  const trocada = o.pedido !== undefined && d.espera !== null && d.espera.pedido !== o.pedido;
+  const topo: HtmlSeguro | "" = trocada
+    ? html`${topoDoStatus}${avisoErro(AVISO_ESPERA_VENCIDA)}`
+    : topoDoStatus;
   return entregarPagina(req, reply, {
     titulo: "Pagamento",
     sobretitulo: "Configuração",
@@ -305,7 +319,7 @@ async function responderTela(
 function paginaDesligar(s: SituacaoConexao, servicos: number, csrf: string): HtmlSeguro {
   return html`<div class="ax-cartao">
 <p class="ax-intro">Você vai desligar a conta ${contaNaFrase(s.rotulo, s.mpUsuario)}.</p>
-<p class="ax-intro">${textoDosServicosAoDesligar(servicos)}</p>
+<p class="ax-intro">${textoDosServicosAoDesligar(servicos, s.estado)}</p>
 ${formulario({ acao: "/painel/pagamento/desligar", csrf, filhos: botao("Desligar a conta") })}
 </div>
 <p class="pn-links"><a href="/painel/pagamento">Voltar</a></p>`;
@@ -407,17 +421,22 @@ ${requisitosDaLigacao()}
     if (pedido === null) {
       return responderTela(req, reply, pagamento, {
         status: 400,
-        topo: () => avisoErro(AVISO_PEDIDO_VENCIDO),
+        topo: (d) => avisoErro(d.espera === null ? AVISO_EXPIRADA : AVISO_PEDIDO_VENCIDO),
       });
     }
     const senha = textoDoCorpo(req.body, "senha");
     if (senha === "") {
-      return responderTela(req, reply, pagamento, { status: 400, erroSenha: "Informe a senha." });
+      return responderTela(req, reply, pagamento, {
+        status: 400,
+        erroSenha: "Informe a senha.",
+        pedido,
+      });
     }
     if (senha.length > TAMANHO_MAX_SENHA) {
       return responderTela(req, reply, pagamento, {
         status: 400,
         erroSenha: "A senha é muito longa.",
+        pedido,
       });
     }
     const resultado = await conferirSenhaDeNovo(req.server.painel.plataforma, {
@@ -429,10 +448,19 @@ ${requisitosDaLigacao()}
       return responderTela(req, reply, pagamento, {
         status: 429,
         topo: () => avisoErro(MENSAGEM_LOGIN_BLOQUEADO),
+        pedido,
       });
     }
     if (resultado === "errada") {
-      return responderTela(req, reply, pagamento, { status: 401, erroSenha: "Senha incorreta." });
+      return responderTela(req, reply, pagamento, {
+        status: 401,
+        erroSenha: "Senha incorreta.",
+        pedido,
+      });
+    }
+    if (resultado === "encerrada") {
+      // A sessão acabou durante a conferência: nada é confirmado, e a pessoa entra de novo.
+      return reply.redirect("/entrar", 303);
     }
     try {
       const desfecho = await pagamento.confirmarLigacao(empresaId, {

@@ -137,6 +137,7 @@ Armadilhas já medidas neste repositório, com origem e data. Só entra o que fo
 - **`reiniciarDados` limpa `plataforma.tentativas_login`.** O limite de 30 por IP não se acumula entre testes do mesmo arquivo. Origem: `test/ajudantes/banco.ts`, B2a PR B, etapa 1, 28/12/2026.
 - **Mutante do `coalesce` do nome só morre com a mesma conta religada com nome ilegível.** Trocar `coalesce($4::bytea, rotulo)` por `$4::bytea` passa nos casos de conta nova. Quem mata é o caso da mesma conta com o nome antigo (RI3, e S3 em `pagamento-autorizada`). Origem: B2a PR B, etapa 2, mutante M3, 28/12/2026.
 - **Mutante que engole qualquer erro no nome só morre com um cifrador que lança `Error` comum.** Um `catch` que devolve `null` também para `Error` passa com um cifrador que só lança `ErroCifra`. O cofre que lança `Error` no nome está em `test/pagamento-autorizada.test.ts` (RI5). Origem: B2a PR B, etapa 2, mutante M2, 28/12/2026.
+- **Suíte em partes ao mesmo tempo no mesmo Postgres dá duas falhas falsas:** `pool.test.ts` 17b tem o nome do banco `zapat_teste` fixo, e `pagamento-concorrencia.test.ts` PG18b conta travas de `pg_locks` do servidor inteiro. Rodar os dois sozinhos em `zapat_teste`. Origem: B2a PR B, 28/12/2026.
 
 ## Código do Modo Dono e das respostas
 

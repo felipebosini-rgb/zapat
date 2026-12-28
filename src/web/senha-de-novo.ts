@@ -11,12 +11,13 @@ import type { SessaoAtual } from "./sessao.ts";
  * Não grava nada em log: a senha, o e-mail e o nome da conta ficam fora daqui.
  */
 
-export type ResultadoSenhaDeNovo = "certa" | "errada" | "bloqueada";
+/** `encerrada`: a sessão deixou de valer durante a conferência; nada deve ser confirmado. */
+export type ResultadoSenhaDeNovo = "certa" | "errada" | "bloqueada" | "encerrada";
 
 export async function conferirSenhaDeNovo(
   plataforma: Pick<
     Plataforma,
-    "reservarTentativaLogin" | "credencialParaLogin" | "registrarSenhaDeNovo"
+    "reservarTentativaLogin" | "credencialParaLogin" | "registrarSenhaDeNovo" | "sessaoPorToken"
   >,
   p: { readonly sessao: SessaoAtual; readonly ip: string | undefined; readonly senha: string },
 ): Promise<ResultadoSenhaDeNovo> {
@@ -32,7 +33,12 @@ export async function conferirSenhaDeNovo(
     credencial?.ativo && credencial.contaId === p.sessao.contaId ? credencial.senhaHash : null;
   const preparada = senhaParaConferir(p.senha);
   const confere = preparada !== null && (await verificarSenha(hashAlvo, preparada));
-  // Sempre antes de devolver: se o registro falhar, a exceção sobe e nada é confirmado.
+  // Com sessão inválida o registro não grava e não dá erro; por isso a sessão é relida antes de
+  // devolver "certa" (a sessão pode ter sido encerrada durante a conferência).
   await plataforma.registrarSenhaDeNovo(p.sessao.tokenHash, tentativa, confere);
-  return confere ? "certa" : "errada";
+  if (!confere) {
+    return "errada";
+  }
+  const sessaoAgora = await plataforma.sessaoPorToken(p.sessao.tokenHash);
+  return sessaoAgora === null ? "encerrada" : "certa";
 }

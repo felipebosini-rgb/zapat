@@ -1,7 +1,8 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { criarPlataforma } from "../src/db/plataforma.ts";
+import { criarPlataforma, type Plataforma } from "../src/db/plataforma.ts";
 import type { EmpresaId } from "../src/dominio/empresa-id.ts";
+import { criarMercadoPagoFalso } from "../src/pagamento/falso.ts";
 import type { PagamentoOnline } from "../src/pagamento/online.ts";
 import { criarLimiteIp } from "../src/web/limite-ip.ts";
 import {
@@ -61,17 +62,34 @@ interface Tela {
   readonly escolha: Escolha;
 }
 
-/** Servidor com a tela de pagamento ligada (ou não). `pagamento` troca uma peça para o teste. */
+/**
+ * Servidor com a tela de pagamento ligada (ou não). `pagamento` troca uma peça para o teste;
+ * `plataforma` envolve a plataforma real; `ambiente` põe a configuração do MP em ambiente de teste.
+ */
 async function montar(
-  o: { semPagamento?: boolean; pagamento?: (base: PagamentoOnline) => PagamentoOnline } = {},
+  o: {
+    semPagamento?: boolean;
+    pagamento?: (base: PagamentoOnline) => PagamentoOnline;
+    plataforma?: (base: Plataforma) => Plataforma;
+    ambiente?: "teste";
+  } = {},
 ): Promise<Tela> {
-  const mp = mpFalsoDeProducao();
+  // O falso casa com o ambiente da configuração (como P1 em pagamento-ligar): conta de outro ambiente não aparece.
+  const mp = o.ambiente === "teste" ? criarMercadoPagoFalso() : mpFalsoDeProducao();
   const escolha = falsoComEscolha(mp);
-  const base = pagamentoOnlineDeTeste(a, escolha.provedor, logCapturado(), undefined, URL_BASE);
+  const base = pagamentoOnlineDeTeste(
+    a,
+    escolha.provedor,
+    logCapturado(),
+    undefined,
+    URL_BASE,
+    o.ambiente,
+  );
   const pagamento =
     o.semPagamento === true ? null : o.pagamento === undefined ? base : o.pagamento(base);
+  const plataformaReal = criarPlataforma(a.pool);
   const s = await criarServidorDeTeste({
-    plataforma: criarPlataforma(a.pool),
+    plataforma: o.plataforma === undefined ? plataformaReal : o.plataforma(plataformaReal),
     pagamento,
     limiteLink: criarLimiteIp({ maximo: 1_000_000 }),
     limiteMarcacaoLink: criarLimiteIp({ maximo: 1_000_000 }),
@@ -329,8 +347,12 @@ describe("B. a tela de confirmação, a senha e os papéis", () => {
       (await postarLogado(dono, "/painel/pagamento/confirmar", { pedido: "xyz", senha: SENHA_BOA }))
         .statusCode,
     ).toBe(400);
-    expect((await confirmar(dono, pedido, "")).statusCode).toBe(400);
-    expect((await confirmar(dono, pedido, "a".repeat(1025))).statusCode).toBe(400);
+    const vazia = await confirmar(dono, pedido, "");
+    expect(vazia.statusCode).toBe(400);
+    expect(vazia.body).toContain("Informe a senha.");
+    const longa = await confirmar(dono, pedido, "a".repeat(1025));
+    expect(longa.statusCode).toBe(400);
+    expect(longa.body).toContain("A senha é muito longa.");
 
     const depois = await donoQuery<{ n: number }>(
       a,
@@ -627,7 +649,7 @@ describe("T. a tela, as situações e os erros", () => {
     );
     await comoDono(
       m.empresa,
-      "UPDATE public.mp_chaves SET expira_em = now() + interval '5 days' WHERE conexao_id = $1",
+      "UPDATE public.mp_chaves SET expira_em = '2099-02-10T02:00:00Z' WHERE conexao_id = $1",
       [conexaoId],
     );
     const dono = await logado(t.s, "dono@a.test", "dono", m.empresa);
@@ -638,9 +660,12 @@ describe("T. a tela, as situações e os erros", () => {
       m.empresa,
     );
     const futuro = await obter(dono, "/painel/pagamento");
+    // 02:00 UTC do dia 10 é o dia 9 em São Paulo: a data sai no fuso da empresa.
+    expect(data[0]?.d).toBe("09/02/2099");
     expect(futuro.body).toContain(
       `O Mercado Pago não renovou a ligação. Ligue a conta de novo até ${data[0]?.d} para não parar de cobrar.`,
     );
+    expect(futuro.body).toContain("até 09/02/2099");
     expect(futuro.body).toContain("Ligar a conta de novo");
 
     await comoDono(
@@ -847,6 +872,295 @@ describe("T. a tela, as situações e os erros", () => {
     expect(tela.body).toContain("O Mercado Pago não renovou a ligação. Ligue a conta de novo.");
     expect(tela.body).not.toContain(" até ");
     expect(tela.body).toContain("Ligar a conta de novo");
+    await t.s.fechar();
+  });
+});
+
+describe("C. aviso de conta trocada, sessão e pedido (correção 1 da PR B)", () => {
+  it("C1. 222 e depois 333; senha errada com o pedido da 222: 401, aviso de espera, a 333 na tela; nada liga", async () => {
+    const m = await mundoPagamento(a, { conexao: false });
+    const t = await montar();
+    contasDeTeste(t);
+    t.mp.controle.definirConta("333", { nome: null, email: null });
+    const dono = await logado(t.s, "dono@a.test", "dono", m.empresa);
+    const pedido222 = await esperaDe(dono, t.escolha, "222");
+    await esperaDe(dono, t.escolha, "333");
+
+    const errada = await confirmar(dono, pedido222, SENHA_ERRADA);
+    expect(errada.statusCode).toBe(401);
+    expect(errada.body).toContain("Senha incorreta.");
+    expect(errada.body).toContain("não vale mais. Confira a conta abaixo.");
+    expect(errada.body).toContain("de número <strong>333</strong>");
+    expect(await conexoesDaEmpresa(m.empresa)).toEqual([]);
+    await t.s.fechar();
+  });
+
+  it("C1b. mesmo caso com senha vazia (400 'Informe a senha.') e com senha de 1025 letras (400 'muito longa')", async () => {
+    const m = await mundoPagamento(a, { conexao: false });
+    const t = await montar();
+    contasDeTeste(t);
+    t.mp.controle.definirConta("333", { nome: null, email: null });
+    const dono = await logado(t.s, "dono@a.test", "dono", m.empresa);
+    const pedido222 = await esperaDe(dono, t.escolha, "222");
+    await esperaDe(dono, t.escolha, "333");
+
+    const vazia = await confirmar(dono, pedido222, "");
+    expect(vazia.statusCode).toBe(400);
+    expect(vazia.body).toContain("Informe a senha.");
+    expect(vazia.body).toContain("não vale mais. Confira a conta abaixo.");
+
+    const longa = await confirmar(dono, pedido222, "a".repeat(1025));
+    expect(longa.statusCode).toBe(400);
+    expect(longa.body).toContain("A senha é muito longa.");
+    expect(longa.body).toContain("não vale mais. Confira a conta abaixo.");
+    expect(await conexoesDaEmpresa(m.empresa)).toEqual([]);
+    await t.s.fechar();
+  });
+
+  it("C1c. 10 senhas erradas com o pedido da 222, e a 11ª certa: 429 com o bloqueio e o aviso de espera", async () => {
+    const m = await mundoPagamento(a, { conexao: false });
+    const t = await montar();
+    contasDeTeste(t);
+    t.mp.controle.definirConta("333", { nome: null, email: null });
+    const dono = await logado(t.s, "dono@a.test", "dono", m.empresa);
+    const pedido222 = await esperaDe(dono, t.escolha, "222");
+    await esperaDe(dono, t.escolha, "333");
+
+    for (let i = 0; i < 10; i++) {
+      expect((await confirmar(dono, pedido222, `${SENHA_ERRADA}-${i}`)).statusCode).toBe(401);
+    }
+    const bloqueada = await confirmar(dono, pedido222, SENHA_BOA);
+    expect(bloqueada.statusCode).toBe(429);
+    expect(bloqueada.body).toContain("Muitas tentativas");
+    expect(bloqueada.body).toContain("não vale mais. Confira a conta abaixo.");
+    expect(await conexoesDaEmpresa(m.empresa)).toEqual([]);
+    await t.s.fechar();
+  });
+
+  it("C1d. um só pedido vivo, senha errada com ele: 401 sem o aviso de espera trocada", async () => {
+    const m = await mundoPagamento(a, { conexao: false });
+    const t = await montar();
+    contasDeTeste(t);
+    const dono = await logado(t.s, "dono@a.test", "dono", m.empresa);
+    const pedido = await esperaDe(dono, t.escolha, "222");
+
+    const errada = await confirmar(dono, pedido, SENHA_ERRADA);
+    expect(errada.statusCode).toBe(401);
+    expect(errada.body).toContain("Senha incorreta.");
+    expect(errada.body).not.toContain("não vale mais");
+    await t.s.fechar();
+  });
+
+  it("C2. a sessão acaba depois da conferência da senha certa: 303 para /entrar, nada liga, a espera segue", async () => {
+    const m = await mundoPagamento(a, { conexao: false });
+    // Só depois do login: a credencial é lida e a sessão da conta é encerrada antes de voltar.
+    let encerrar = false;
+    const t = await montar({
+      plataforma: (base) => ({
+        ...base,
+        async credencialParaLogin(email) {
+          const credencial = await base.credencialParaLogin(email);
+          if (encerrar && credencial !== null) {
+            await donoQuery(
+              a,
+              "UPDATE plataforma.sessoes SET revogada_em = now() WHERE conta_id = $1 AND revogada_em IS NULL",
+              [credencial.contaId],
+            );
+          }
+          return credencial;
+        },
+      }),
+    });
+    contasDeTeste(t);
+    const dono = await logado(t.s, "dono@a.test", "dono", m.empresa);
+    const pedido = await esperaDe(dono, t.escolha, "222");
+
+    encerrar = true;
+    const r = await confirmar(dono, pedido, SENHA_BOA);
+    expect(r.statusCode).toBe(303);
+    expect(r.headers.location).toBe("/entrar");
+    expect(await conexoesDaEmpresa(m.empresa)).toEqual([]);
+    const viva = await donoQuery<{ id: string }>(
+      a,
+      "SELECT id FROM public.mp_autorizacoes WHERE desfecho IS NULL",
+      [],
+      m.empresa,
+    );
+    expect(viva).toEqual([{ id: pedido }]);
+    await t.s.fechar();
+  });
+
+  it("C3. confirmar sem pedido e sem espera: 'O pedido de ligação expirou.'; sem pedido com espera viva: 'Este pedido não vale mais.'", async () => {
+    const m = await mundoPagamento(a, { conexao: false });
+    const t = await montar();
+    contasDeTeste(t);
+    const dono = await logado(t.s, "dono@a.test", "dono", m.empresa);
+
+    const semEspera = await postarLogado(dono, "/painel/pagamento/confirmar", { senha: SENHA_BOA });
+    expect(semEspera.statusCode).toBe(400);
+    expect(semEspera.body).toContain("O pedido de ligação expirou. Comece de novo.");
+    expect(semEspera.body).not.toContain("não vale mais");
+
+    await esperaDe(dono, t.escolha, "222");
+    const comEspera = await postarLogado(dono, "/painel/pagamento/confirmar", { senha: SENHA_BOA });
+    expect(comEspera.statusCode).toBe(400);
+    expect(comEspera.body).toContain(
+      "Este pedido não vale mais. Confira a conta e digite a senha de novo.",
+    );
+    expect(await conexoesDaEmpresa(m.empresa)).toEqual([]);
+    await t.s.fechar();
+  });
+
+  it("C4. ?aviso=constructor e ?aviso=toString: 200, sem a função do protótipo na tela e sem alerta", async () => {
+    const m = await mundoPagamento(a, { conexao: false });
+    const t = await montar();
+    const dono = await logado(t.s, "dono@a.test", "dono", m.empresa);
+    for (const valor of ["constructor", "toString"]) {
+      const r = await obter(dono, `/painel/pagamento?aviso=${valor}`);
+      expect(r.statusCode, valor).toBe(200);
+      expect(r.body, valor).not.toContain("native code");
+      expect(r.body, valor).not.toContain('role="alert"');
+    }
+    await t.s.fechar();
+  });
+
+  it("C5. conta parada: a página de desligar diz 'continua sem ser marcado' (1 e 2 serviços); o POST desliga", async () => {
+    const m = await mundoPagamento(a, { conexao: false });
+    const t = await montar();
+    const { conexaoId } = await ligarComChave(a, t.mp, m.empresa, "111");
+    await pecasDePagamento(a, t.mp, logCapturado()).conexoes.marcarSemAcesso(
+      m.empresa,
+      conexaoId,
+      await versaoDaChave(m.empresa),
+    );
+    const dono = await logado(t.s, "dono@a.test", "dono", m.empresa);
+
+    const um = await obter(dono, "/painel/pagamento/desligar");
+    expect(um.statusCode).toBe(200);
+    expect(um.body).toContain(
+      '1 serviço "Paga ao reservar" continua sem ser marcado pelo link e pela secretária até você ligar uma conta ou mudá-lo para "Paga no local".'.replaceAll(
+        '"',
+        "&quot;",
+      ),
+    );
+
+    const extra = await semearServico(a, m.empresa, { nome: "Extra", precoCentavos: 3000 });
+    await comoDono(m.empresa, "UPDATE public.servicos SET cobrar_online = true WHERE id = $1", [
+      extra,
+    ]);
+    const dois = await obter(dono, "/painel/pagamento/desligar");
+    expect(dois.body).toContain(
+      '2 serviços "Paga ao reservar" continuam sem ser marcados pelo link e pela secretária até você ligar uma conta ou mudá-los para "Paga no local".'.replaceAll(
+        '"',
+        "&quot;",
+      ),
+    );
+
+    const desligou = await postarLogado(dono, "/painel/pagamento/desligar", {});
+    expect(desligou.headers.location).toBe("/painel/pagamento?ok=desligada");
+    await t.s.fechar();
+  });
+
+  it("C6. espera viva: 'Confirme até as HH:MM.' com a hora lida do banco no fuso de São Paulo", async () => {
+    const m = await mundoPagamento(a, { conexao: false });
+    const t = await montar();
+    contasDeTeste(t);
+    const dono = await logado(t.s, "dono@a.test", "dono", m.empresa);
+    const pedido = await esperaDe(dono, t.escolha, "222");
+    const hora = await donoQuery<{ hora: string }>(
+      a,
+      "SELECT to_char(confirmar_ate AT TIME ZONE 'America/Sao_Paulo', 'HH24:MI') AS hora FROM public.mp_autorizacoes WHERE id = $1",
+      [pedido],
+      m.empresa,
+    );
+    expect(hora[0]?.hora).toMatch(/^\d{2}:\d{2}$/);
+    expect((await obter(dono, "/painel/pagamento")).body).toContain(
+      `Confirme até as ${hora[0]?.hora}.`,
+    );
+    await t.s.fechar();
+  });
+
+  it("C9. senha de exatamente 1024 letras, com espera viva: 401 (não 400) e uma tentativa gasta", async () => {
+    const m = await mundoPagamento(a, { conexao: false });
+    const t = await montar();
+    contasDeTeste(t);
+    const dono = await logado(t.s, "dono@a.test", "dono", m.empresa);
+    const pedido = await esperaDe(dono, t.escolha, "222");
+    const contar = async (): Promise<number> =>
+      (
+        await donoQuery<{ n: number }>(
+          a,
+          "SELECT count(*)::int AS n FROM plataforma.tentativas_login",
+        )
+      )[0]?.n ?? 0;
+
+    const antes = await contar();
+    const r = await confirmar(dono, pedido, "a".repeat(1024));
+    expect(r.statusCode).toBe(401);
+    expect(r.body).toContain("Senha incorreta.");
+    expect((await contar()) - antes).toBe(1);
+    await t.s.fechar();
+  });
+
+  it("C10. ?ok=ligada com a conta parada: sem 'Conta ligada.', com o aviso da conta parada", async () => {
+    const m = await mundoPagamento(a, { conexao: false });
+    const t = await montar();
+    const { conexaoId } = await ligarComChave(a, t.mp, m.empresa, "111");
+    await pecasDePagamento(a, t.mp, logCapturado()).conexoes.marcarSemAcesso(
+      m.empresa,
+      conexaoId,
+      await versaoDaChave(m.empresa),
+    );
+    const dono = await logado(t.s, "dono@a.test", "dono", m.empresa);
+    const r = await obter(dono, "/painel/pagamento?ok=ligada");
+    expect(r.statusCode).toBe(200);
+    expect(r.body).not.toContain("Conta ligada.");
+    expect(r.body).toContain("parou de cobrar. Ligue de novo.");
+    await t.s.fechar();
+  });
+
+  it("C11. conta ligada: os links 'Desligar' e 'Ver os serviços' estão na tela", async () => {
+    const m = await mundoPagamento(a, { conexao: false });
+    const t = await montar();
+    await ligarComChave(a, t.mp, m.empresa, "111");
+    const dono = await logado(t.s, "dono@a.test", "dono", m.empresa);
+    const r = await obter(dono, "/painel/pagamento");
+    expect(r.body).toContain('href="/painel/pagamento/desligar"');
+    expect(r.body).toContain('href="/painel/servicos">Ver os serviços');
+    await t.s.fechar();
+  });
+
+  it("C12. confirmar de outro IP: o evento senha_de_novo_ok leva o IP da confirmação (login feito do padrão)", async () => {
+    const m = await mundoPagamento(a, { conexao: false });
+    const t = await montar();
+    contasDeTeste(t);
+    const dono = await logado(t.s, "dono@a.test", "dono", m.empresa);
+    const pedido = await esperaDe(dono, t.escolha, "222");
+
+    const r = await postarLogado(
+      dono,
+      "/painel/pagamento/confirmar",
+      { pedido, senha: SENHA_BOA },
+      { remoteAddress: "203.0.113.9" },
+    );
+    expect(r.headers.location).toBe("/painel/pagamento?ok=ligada");
+    const eventos = await donoQuery<{ ip: string }>(
+      a,
+      "SELECT host(ip) AS ip FROM plataforma.eventos_acesso WHERE tipo = 'senha_de_novo_ok'",
+    );
+    expect(eventos).toEqual([{ ip: "203.0.113.9" }]);
+    await t.s.fechar();
+  });
+
+  it("C13. espera do ambiente de teste: 'Ambiente de teste do Mercado Pago.' com 'Confira a conta' na tela", async () => {
+    const m = await mundoPagamento(a, { conexao: false });
+    const t = await montar({ ambiente: "teste" });
+    contasDeTeste(t);
+    const dono = await logado(t.s, "dono@a.test", "dono", m.empresa);
+    await esperaDe(dono, t.escolha, "222");
+    const r = await obter(dono, "/painel/pagamento");
+    expect(r.body).toContain("Confira a conta");
+    expect(r.body).toContain("Ambiente de teste do Mercado Pago.");
     await t.s.fechar();
   });
 });

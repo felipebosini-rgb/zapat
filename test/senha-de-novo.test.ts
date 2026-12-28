@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { Credencial, Plataforma } from "../src/db/plataforma.ts";
+import type { Credencial, Plataforma, SessaoAtiva } from "../src/db/plataforma.ts";
 import { parseContaId } from "../src/dominio/conta-id.ts";
 import { hashSenha } from "../src/seguranca/senha-hash.ts";
 import { sha256 } from "../src/seguranca/token.ts";
@@ -34,13 +34,28 @@ interface OpcoesFalsa {
   readonly reserva?: string | null;
   readonly credencial?: Credencial | null;
   readonly registrarLanca?: Error;
+  /** `false` = a sessão já não vale na releitura (encerrada durante a conferência). Padrão: vale. */
+  readonly sessaoViva?: boolean;
+  readonly sessaoLanca?: Error;
 }
+
+const SESSAO_VIVA: SessaoAtiva = {
+  sessaoId: "0190a7d4-4444-7000-8000-000000000004",
+  contaId: parseContaId(CONTA),
+  email: "dono@a.test",
+  nome: "Dono",
+  papel: "dono",
+  empresaId: null,
+  empresaAtuacaoId: null,
+  criadaEm: new Date("2030-01-01T00:00:00Z"),
+  expiraEm: new Date("2030-01-01T00:00:00Z"),
+};
 
 function plataformaFalsa(o: OpcoesFalsa = {}) {
   const chamadas: Chamada[] = [];
   const plataforma: Pick<
     Plataforma,
-    "reservarTentativaLogin" | "credencialParaLogin" | "registrarSenhaDeNovo"
+    "reservarTentativaLogin" | "credencialParaLogin" | "registrarSenhaDeNovo" | "sessaoPorToken"
   > = {
     async reservarTentativaLogin(chave, ip) {
       chamadas.push({ nome: "reservar", args: [chave, ip] });
@@ -55,6 +70,13 @@ function plataformaFalsa(o: OpcoesFalsa = {}) {
       if (o.registrarLanca !== undefined) {
         throw o.registrarLanca;
       }
+    },
+    async sessaoPorToken(tokenHash) {
+      chamadas.push({ nome: "sessao", args: [tokenHash] });
+      if (o.sessaoLanca !== undefined) {
+        throw o.sessaoLanca;
+      }
+      return o.sessaoViva === false ? null : SESSAO_VIVA;
     },
   };
   return { plataforma, chamadas };
@@ -75,15 +97,45 @@ async function credencialCom(senha: string, o: Partial<Credencial> = {}): Promis
 const nomes = (chamadas: readonly Chamada[]) => chamadas.map((c) => c.nome);
 
 describe("conferirSenhaDeNovo", () => {
-  it("senha certa: certa; ordem reservar, credencial, registrar(true) com o tokenHash e a reserva", async () => {
+  it("senha certa: certa; ordem reservar, credencial, registrar(true) com o tokenHash e a reserva, sessao no fim", async () => {
     const f = plataformaFalsa({ credencial: await credencialCom(SENHA) });
     const r = await conferirSenhaDeNovo(f.plataforma, { sessao, ip: "203.0.113.7", senha: SENHA });
     expect(r).toBe("certa");
-    expect(nomes(f.chamadas)).toEqual(["reservar", "credencial", "registrar"]);
+    expect(nomes(f.chamadas)).toEqual(["reservar", "credencial", "registrar", "sessao"]);
     const registro = f.chamadas[2]?.args;
     expect(registro?.[0]).toBe(TOKEN_HASH);
     expect(registro?.[1]).toBe("0190a7d4-3333-7000-8000-000000000003");
     expect(registro?.[2]).toBe(true);
+    expect(f.chamadas[3]?.args[0]).toBe(TOKEN_HASH);
+  });
+
+  it("senha certa com a sessão encerrada na releitura: encerrada, e a sessão é relida com o tokenHash", async () => {
+    const f = plataformaFalsa({ credencial: await credencialCom(SENHA), sessaoViva: false });
+    const r = await conferirSenhaDeNovo(f.plataforma, { sessao, ip: "203.0.113.7", senha: SENHA });
+    expect(r).toBe("encerrada");
+    expect(nomes(f.chamadas)).toEqual(["reservar", "credencial", "registrar", "sessao"]);
+    expect(f.chamadas[3]?.args[0]).toBe(TOKEN_HASH);
+  });
+
+  it("senha errada não consulta a sessão: errada, sem chamada de sessao", async () => {
+    const f = plataformaFalsa({ credencial: await credencialCom(SENHA), sessaoViva: false });
+    const r = await conferirSenhaDeNovo(f.plataforma, {
+      sessao,
+      ip: "203.0.113.7",
+      senha: "Outra-Senha-Errada-1",
+    });
+    expect(r).toBe("errada");
+    expect(nomes(f.chamadas)).not.toContain("sessao");
+  });
+
+  it("se a releitura da sessão lança, a função lança: nada é devolvido como certa", async () => {
+    const f = plataformaFalsa({
+      credencial: await credencialCom(SENHA),
+      sessaoLanca: new Error("banco caiu na sessão"),
+    });
+    await expect(
+      conferirSenhaDeNovo(f.plataforma, { sessao, ip: "203.0.113.7", senha: SENHA }),
+    ).rejects.toThrow("banco caiu na sessão");
   });
 
   it("senha errada: errada e registrar(false)", async () => {

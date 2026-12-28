@@ -1036,7 +1036,7 @@ function valorIlegivel(): Buffer {
 async function corromperEspera(
   empresa: EmpresaId,
   pedido: string,
-  coluna: "conta_rotulo" | "acesso",
+  coluna: "conta_rotulo" | "acesso" | "renovacao",
 ): Promise<void> {
   await comoDonoAtor(a.dono, empresa, a.ator, async (c) => {
     await c.query("ALTER TABLE public.mp_autorizacoes DISABLE TRIGGER mp_autorizacoes_2_transicao");
@@ -1144,6 +1144,22 @@ describe("RI. nome que não decifra vira sem nome; chave que não decifra falha"
     const sessao = sessaoDeTeste();
     const aut = await autorizar(empresa, { conta, sessao, mpUsuario: "222", rotulo: "Maria" });
     await corromperEspera(empresa, aut.pedido, "acesso");
+    const conexoesAntes = await fotoConexoes(empresa);
+
+    await expect(confirmar(empresa, conta, sessao, aut.pedido)).rejects.toMatchObject({
+      codigo: "erro_interno",
+    });
+    expect(await fotoConexoes(empresa)).toEqual(conexoesAntes);
+    expect(await contar(empresa, "FROM public.mp_conexoes")).toBe(0);
+    expect((await pendenciaDe(empresa, conta, sessao))?.pedido).toBe(aut.pedido);
+  });
+
+  it("RI4b. renovação ilegível na espera (acesso legível): confirmar lança erro_interno; nada em mp_conexoes; a espera segue", async () => {
+    const empresa = await semearEmpresa(a);
+    const conta = await novaConta(a);
+    const sessao = sessaoDeTeste();
+    const aut = await autorizar(empresa, { conta, sessao, mpUsuario: "222", rotulo: "Maria" });
+    await corromperEspera(empresa, aut.pedido, "renovacao");
     const conexoesAntes = await fotoConexoes(empresa);
 
     await expect(confirmar(empresa, conta, sessao, aut.pedido)).rejects.toMatchObject({

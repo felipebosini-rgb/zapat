@@ -137,7 +137,7 @@ describe("P1. ligar, voltar e desligar pela web", () => {
     const urlDeVolta = linkDaLigacao(ligar.body);
     expect(urlDeVolta).toContain("/painel/pagamento/volta?");
 
-    // A volta do MP: uma navegação GET; o cookie de sessão vai junto (SameSite=Lax) e a conta liga.
+    // A volta do MP: uma navegação GET; o cookie de sessão vai junto (SameSite=Lax).
     // A volta só guarda a conta à espera: a tela pede a senha, e só "Confirmar esta conta" liga.
     const volta = await obter(dono, caminhoDaVolta(urlDeVolta));
     expect(volta.statusCode).toBe(303);
