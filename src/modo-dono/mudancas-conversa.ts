@@ -25,7 +25,7 @@ import type {
   ItemMudanca,
   ServicoDoProfissional,
 } from "../dominio/mudancas.ts";
-import { rotuloDoPreco, type TipoPreco } from "../dominio/orcamentos.ts";
+import { podeCobrarAoReservar, rotuloDoPreco, type TipoPreco } from "../dominio/orcamentos.ts";
 import type { Tom } from "../dominio/secretaria.ts";
 import { contemTermo, normalizarComSeparadores, normalizarTexto } from "../secretaria/texto.ts";
 import { conferirValorDoDono, podeSerPreco, valoresEscritosPeloDono } from "./valor-do-dono.ts";
@@ -551,12 +551,34 @@ export function montarPreco(
       resumo += ` O texto de informações ainda cita ${formatarReais(antigo)} e não muda com este sim; ajuste esse texto no painel.`;
     }
   }
+  // PR G (etapa 2): o serviço que cobra ao reservar e sai do preço fixo acima de zero deixa de cobrar.
+  // O resumo avisa (depois de tudo, logo antes do fecho), e o "sim" só desliga a cobrança com o aviso.
+  const perdem = mudam.filter(
+    (l) => l.servico.cobrarOnline === true && !podeCobrarAoReservar(l.tipoPreco, l.precoCentavos),
+  );
+  if (perdem.length > 0) {
+    const nomes = listaComE(perdem.map((l) => l.servico.nome));
+    resumo +=
+      perdem.length === 1
+        ? ` ${nomes} deixa de cobrar ao reservar e passa a ser pago no local, porque só serviço de preço fixo cobra ao reservar.`
+        : ` ${nomes} deixam de cobrar ao reservar e passam a ser pagos no local, porque só serviço de preço fixo cobra ao reservar.`;
+  }
+  const cobrancasAvisadas = perdem.map((l) => l.servico.id);
   const primeiraMudanca = mudam[0];
   const rotulo =
     mudam.length === 1 && primeiraMudanca !== undefined
       ? `${primeiraMudanca.servico.nome}: ${dizerPreco(primeiraMudanca.tipoPreco, primeiraMudanca.precoCentavos)}`
       : `${mudam.length} preços`;
-  return { tipo: "mudanca", entrada: { tipo: "mudar_preco", itens, resumo, rotulo } };
+  return {
+    tipo: "mudanca",
+    entrada: {
+      tipo: "mudar_preco",
+      itens,
+      resumo,
+      rotulo,
+      ...(cobrancasAvisadas.length > 0 ? { cobrancasAvisadas } : {}),
+    },
+  };
 }
 
 // ---------------------------------------------------------------------------------------------

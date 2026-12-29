@@ -25,6 +25,7 @@ import {
   type TipoMudanca,
   tipoAceitaItens,
 } from "../dominio/mudancas.ts";
+import { podeCobrarAoReservar, type TipoPreco } from "../dominio/orcamentos.ts";
 import type { TextoDaResposta } from "../dominio/respostas.ts";
 import { lerUuid } from "../dominio/uuid.ts";
 import type { ComEmpresa, Transacao } from "./com-empresa.ts";
@@ -64,6 +65,8 @@ export interface MudancasConfig {
       readonly tipo: TipoMudanca;
       readonly itens: readonly ItemMudanca[];
       readonly resumo: string;
+      /** Ausente, não confere (só o Modo Dono manda). Lista: os serviços que o resumo avisou. */
+      readonly cobrancasAvisadas?: readonly string[];
     },
   ): Promise<ResultadoAplicar>;
   desfazer(empresaId: EmpresaId, contaId: ContaId, mudancaId: string): Promise<ResultadoDesfazer>;
@@ -161,7 +164,7 @@ type LinhaServico = {
   nome: string;
   duracao_min: number;
   preco_centavos: number;
-  tipo_preco: string;
+  tipo_preco: TipoPreco;
   ativo: boolean;
   desconto_maximo_pct: number | null;
   perguntas_orcamento: string[];
@@ -550,7 +553,7 @@ function acrescentarDesligamentoDaCobranca(
     }
     const precoFinal = depois.precoCentavos ?? linha.preco_centavos;
     const formaFinal = depois.tipoPreco ?? linha.tipo_preco;
-    if (formaFinal === "fixo" && precoFinal > 0) {
+    if (podeCobrarAoReservar(formaFinal, precoFinal)) {
       return item;
     }
     return {
@@ -558,6 +561,24 @@ function acrescentarDesligamentoDaCobranca(
       antes: { ...antes, cobrarOnline: true },
       depois: { ...depois, cobrarOnline: false },
     } as ItemMudanca;
+  });
+}
+
+/**
+ * Os serviços em que o desligamento da cobrança entrou agora: o item efetivo traz `cobrarOnline` e a
+ * entrada não trazia. Os itens saem na mesma ordem, por isso o índice liga um ao outro.
+ */
+function desligadosAgora(
+  itens: readonly ItemMudanca[],
+  efetivos: readonly ItemMudanca[],
+): string[] {
+  return efetivos.flatMap((item, i) => {
+    const entrada = itens[i];
+    if (item.alvo !== "servico" || entrada?.alvo !== "servico") {
+      return [];
+    }
+    const jaTinha = "cobrarOnline" in (entrada.depois as CamposServico);
+    return !jaTinha && "cobrarOnline" in (item.depois as CamposServico) ? [item.id] : [];
   });
 }
 
@@ -575,6 +596,7 @@ async function conferirEGravar(
   atorId: ContaId,
   itens: readonly ItemMudanca[],
   aplicando: boolean,
+  cobrancasAvisadas?: readonly string[],
 ): Promise<Conferencia> {
   if (!(await empresaExiste(tx, empresaId))) {
     return { ok: false, motivo: "nao_encontrado", divergencias: [] };
@@ -889,6 +911,14 @@ async function conferirEGravar(
     // Cobrança na reserva (etapa 3): depois do D20, o item que tira o preço fixo acima de zero
     // com a cobrança ligada ganha o desligamento. Gravação e retorno usam os itens efetivos.
     const efetivos = acrescentarDesligamentoDaCobranca(itens, servicos);
+    // O resumo avisou o desligamento? Se a cobrança foi ligada depois do resumo, o "sim" não desliga
+    // em silêncio (R17): `ja_alterado`. Sem a lista (o desfazer), não confere.
+    if (cobrancasAvisadas !== undefined) {
+      const avisados = new Set(cobrancasAvisadas);
+      if (desligadosAgora(itens, efetivos).some((id) => !avisados.has(id))) {
+        return await recusar("ja_alterado");
+      }
+    }
 
     // Respostas guardadas (PR A): cada item grava pelo seu caminho (o SAVEPOINT é dele); a recusa
     // desta rotina termina tudo, como as outras.
@@ -1180,7 +1210,14 @@ export function criarMudancasConfig({ comEmpresa }: OpcoesMudancasConfig): Mudan
         return { ok: false, motivo: "dado_invalido" };
       }
       // Passo 2: a rotina de 3.3 (travas, conferência, gravação, efeitos de ligar).
-      const conferido = await conferirEGravar(tx, p.empresaId, p.contaId, itens, true);
+      const conferido = await conferirEGravar(
+        tx,
+        p.empresaId,
+        p.contaId,
+        itens,
+        true,
+        p.cobrancasAvisadas,
+      );
       if (!conferido.ok) {
         if (conferido.motivo === "preco_zerado" || conferido.motivo === "tem_agendamento") {
           // Só o desfazer recebe `preco_zerado` (D20) e `tem_agendamento` (o gatilho de desativar

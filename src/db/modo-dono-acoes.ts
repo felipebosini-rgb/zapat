@@ -469,6 +469,8 @@ export interface EntradaMudanca {
   readonly resumo: string;
   /** O resumo curto do resultado, para o texto de sucesso. */
   readonly rotulo: string;
+  /** Ids dos serviços que o resumo avisou que deixam de cobrar ao reservar. */
+  readonly cobrancasAvisadas?: readonly string[];
 }
 
 /**
@@ -500,6 +502,8 @@ export interface ServicoDaConfiguracao {
   readonly descontoMaximoPct: number | null;
   /** As perguntas que a secretária faz antes de um orçamento deste serviço (até 5). */
   readonly perguntasDoOrcamento: readonly string[];
+  /** Cobra ao reservar. Ausente quando não cobra; não vai ao modelo. */
+  readonly cobrarOnline?: true;
 }
 
 export interface ProfissionalDaConfiguracao {
@@ -792,6 +796,8 @@ type DadosDaAcao =
       readonly tipo: Exclude<TipoMudanca, "guardar_resposta">;
       readonly itens: readonly ItemMudanca[];
       readonly rotulo: string;
+      /** Ids dos serviços que o resumo avisou (ausente = nada avisado). */
+      readonly cobrancasAvisadas?: readonly string[];
     };
 
 /** O único item de uma resposta guardada (criar ou trocar), ou `null`. */
@@ -805,6 +811,15 @@ const ehTipoMudanca = (t: TipoAcao): t is TipoMudanca =>
   (TIPOS_MUDANCA as readonly string[]).includes(t);
 const ehInstante = (v: unknown): v is string =>
   typeof v === "string" && Number.isFinite(new Date(v).getTime());
+
+/** Uma lista de uuids (os serviços que o resumo avisou); qualquer outra forma é `null`. */
+function lerListaDeUuids(valor: unknown): string[] | null {
+  if (!Array.isArray(valor)) {
+    return null;
+  }
+  const ids = valor.map((v) => lerUuid(v));
+  return ids.every((id): id is string => id !== null) ? ids : null;
+}
 
 /** Lê o JSON decifrado e confere a forma de cada tipo; `null` = ilegível (a ação não executa). */
 function lerDados(tipo: TipoAcao, json: string): DadosDaAcao | null {
@@ -843,7 +858,15 @@ function lerDados(tipo: TipoAcao, json: string): DadosDaAcao | null {
   }
   if (ehTipoMudanca(tipo)) {
     const itens = lerItens(o.itens);
-    return itens !== null && tipoAceitaItens(tipo, itens) ? { tipo, itens, rotulo } : null;
+    // Chave ausente = nada avisado (a ação de antes desta versão). Presente, tem de ser lista de uuids.
+    const temAvisadas = "cobrancasAvisadas" in o;
+    const avisadas = temAvisadas ? lerListaDeUuids(o.cobrancasAvisadas) : [];
+    if (avisadas === null || itens === null || !tipoAceitaItens(tipo, itens)) {
+      return null;
+    }
+    return temAvisadas
+      ? { tipo, itens, rotulo, cobrancasAvisadas: avisadas }
+      : { tipo, itens, rotulo };
   }
   switch (tipo) {
     case "bloquear": {
@@ -2685,7 +2708,23 @@ export function criarModoDonoAcoes({ comEmpresa, cofre }: OpcoesModoDonoAcoes): 
     ) {
       return { ok: false, motivo: "dado_invalido" };
     }
-    return guardarAcao(ctx, e.tipo, { tipo: e.tipo, itens, rotulo }, resumo, fila);
+    // Os avisos do resumo vão nos dados só quando há algum; sem nenhum, o JSON fica como o de antes.
+    const avisadas =
+      e.cobrancasAvisadas !== undefined && e.cobrancasAvisadas.length > 0
+        ? e.cobrancasAvisadas
+        : null;
+    return guardarAcao(
+      ctx,
+      e.tipo,
+      {
+        tipo: e.tipo,
+        itens,
+        rotulo,
+        ...(avisadas !== null ? { cobrancasAvisadas: avisadas } : {}),
+      },
+      resumo,
+      fila,
+    );
   }
 
   /**
@@ -2790,9 +2829,10 @@ export function criarModoDonoAcoes({ comEmpresa, cofre }: OpcoesModoDonoAcoes): 
           ativo: boolean;
           desconto_maximo_pct: number | null;
           perguntas_orcamento: string[];
+          cobrar_online: boolean;
         }>(
           `SELECT id, nome, duracao_min, preco_centavos, tipo_preco, ativo, desconto_maximo_pct,
-                  perguntas_orcamento
+                  perguntas_orcamento, cobrar_online
              FROM public.servicos WHERE empresa_id = $1 ORDER BY lower(nome), id`,
           [ctx.empresaId],
         );
@@ -2840,6 +2880,7 @@ export function criarModoDonoAcoes({ comEmpresa, cofre }: OpcoesModoDonoAcoes): 
           ativo: s.ativo,
           descontoMaximoPct: s.desconto_maximo_pct,
           perguntasDoOrcamento: [...s.perguntas_orcamento],
+          ...(s.cobrar_online ? { cobrarOnline: true as const } : {}),
         })),
         profissionais: profissionais.map((p) => ({
           id: p.id,
@@ -3244,6 +3285,9 @@ export function criarModoDonoAcoes({ comEmpresa, cofre }: OpcoesModoDonoAcoes): 
             tipo,
             itens: dados.itens,
             resumo,
+            // Ação de antes desta versão não tem a chave: conta como nada avisado (falha fechada).
+            cobrancasAvisadas:
+              ("cobrancasAvisadas" in dados ? dados.cobrancasAvisadas : undefined) ?? [],
           });
           const f: Final = r.ok
             ? { estado: "confirmada", alvoId: r.mudancaId }
