@@ -169,7 +169,7 @@ const DEFINICOES_BRUTAS: readonly DefinicaoFerramenta[] = [
   {
     name: "ver_agenda",
     description:
-      "Lista os atendimentos e os bloqueios de um dia (no máximo 40), cada um com um código curto (A1, B2...) e o nome do cliente. Use para 'o que tenho amanhã?'. Sem profissional, mostra todos.",
+      "Lista os atendimentos e os bloqueios de um dia (no máximo 40), cada um com um código curto (A1, B2...) e o nome do cliente. Use para 'o que tenho amanhã?'. Sem profissional, mostra todos. Pagamento de cada atendimento: pago true = o cliente já pagou pelo Mercado Pago; aguardando_pagamento = reserva que ainda espera o pagamento; pagamento = outra situação (contestado, devolvido), que NÃO é pago: diga o texto dele. Sem nenhum desses campos, não há pagamento registrado no sistema.",
     input_schema: esquema(
       {
         dia: DIA,
@@ -206,7 +206,7 @@ const DEFINICOES_BRUTAS: readonly DefinicaoFerramenta[] = [
   {
     name: "resumo_do_dia",
     description:
-      "Resumo de um dia: quantos atendimentos e bloqueios, os próximos atendimentos e quantas pendências. Sem dia, hoje. Use para 'como está hoje?'.",
+      "Resumo de um dia: quantos atendimentos e bloqueios, os próximos atendimentos e quantas pendências. Sem dia, hoje. Use para 'como está hoje?'. Os próximos trazem os mesmos campos de pagamento de ver_agenda.",
     input_schema: esquema(
       { dia: { ...DIA, description: "Opcional: AAAA-MM-DD. Sem ele, hoje." } },
       [],
@@ -1126,8 +1126,8 @@ function comOpcional<K extends string, V>(chave: K, valor: V | undefined): { [P 
 }
 
 /**
- * Um item da agenda na saída da ferramenta. Só a reserva ainda sem pagamento ganha
- * `aguardando_pagamento: true`; os demais saem como antes.
+ * Um item da agenda na saída da ferramenta. Só `aguardandoPagamento` é traduzido para
+ * `aguardando_pagamento`; `pago` e `pagamento` já saem com o nome da saída.
  */
 function saidaDoItemDeAgenda(item: ItemDeAgenda): Record<string, unknown> {
   const { aguardandoPagamento, ...resto } = item;
@@ -1249,8 +1249,10 @@ async function executar(
     case "ver_pendencias":
       return daConsulta(await acoes.verPendencias(ctx));
 
-    case "resumo_do_dia":
-      return daConsulta(await acoes.resumoDoDia(ctx, texto("dia")));
+    case "resumo_do_dia": {
+      const r = await acoes.resumoDoDia(ctx, texto("dia"));
+      return daConsulta(r.ok ? { ...r, proximos: r.proximos.map(saidaDoItemDeAgenda) } : r);
+    }
 
     case "preparar_bloqueio": {
       const diaInteiro = e.dia_inteiro === true;

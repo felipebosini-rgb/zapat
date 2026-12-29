@@ -65,9 +65,11 @@ import { type TextoDaResposta, textoParaCliente } from "../dominio/respostas.ts"
 import { type Tom, VEZ_VALIDADE_MINUTOS } from "../dominio/secretaria.ts";
 import {
   avisoAoCancelar,
+  type FatosDoPagamento,
   lerSituacaoVista,
   pagamentoQueConfirmou,
   type SituacaoVista,
+  seloDoPagamento,
   situacaoDoHorario,
 } from "../dominio/selo-pagamento.ts";
 import { lerUuid } from "../dominio/uuid.ts";
@@ -168,6 +170,10 @@ export interface ItemDeAgenda {
   readonly titulo: string | null;
   /** Só atendimento proposto (reserva ainda sem pagamento). Ausente nos demais. */
   readonly aguardandoPagamento?: true;
+  /** Só atendimento pago pelo Mercado Pago, sem devolução nem contestação. Ausente nos demais. */
+  readonly pago?: true;
+  /** O texto do selo quando a situação do pagamento é outra (contestado, devolvido...). Nunca junto de `pago`. */
+  readonly pagamento?: string;
 }
 
 export type ResultadoVerAgenda =
@@ -937,6 +943,24 @@ interface LinhaAtendimento {
   duracao_min: number;
 }
 
+/**
+ * As marcas de pagamento de um atendimento na agenda. Só o pago de verdade sai como `pago`; as
+ * outras situações saem com o texto do selo (contestado, devolvido...), que não é pago (R19).
+ */
+function marcasDoPagamento(
+  status: "proposto" | "confirmado",
+  fatos: FatosDoPagamento | null,
+): Pick<ItemDeAgenda, "aguardandoPagamento" | "pago" | "pagamento"> {
+  const aguardando = status === "proposto" ? { aguardandoPagamento: true as const } : {};
+  const selo = seloDoPagamento(status, fatos);
+  if (selo === null) {
+    return aguardando;
+  }
+  return selo.situacao === "pago"
+    ? { ...aguardando, pago: true as const }
+    : { ...aguardando, pagamento: selo.texto };
+}
+
 const SELECT_ATENDIMENTO = `
   SELECT a.id, a.profissional_id, p.nome AS profissional_nome, a.servico_id, s.nome AS servico_nome,
          a.status, a.origem, a.cliente_nome,
@@ -1235,6 +1259,11 @@ export function criarModoDonoAcoes({ comEmpresa, cofre }: OpcoesModoDonoAcoes): 
             ORDER BY lower(a.periodo), a.id LIMIT $4`,
           [dia, ctx.empresaId, profissionalId, limite + 1],
         );
+        const pagamentos = await pagamentosDosAgendamentosNaTransacao(
+          tx,
+          ctx.empresaId,
+          ag.rows.map((l) => l.id),
+        );
         const bl = await tx.query<LinhaBloqueio>(
           `${SELECT_BLOQUEIO}
             WHERE b.empresa_id = $2 AND b.periodo && ${janela}
@@ -1252,7 +1281,12 @@ export function criarModoDonoAcoes({ comEmpresa, cofre }: OpcoesModoDonoAcoes): 
                       AND ($3::uuid IS NULL OR b.profissional_id = $3::uuid)) AS b`,
           [dia, ctx.empresaId, profissionalId],
         );
-        return { ag: ag.rows, bl: bl.rows, total: contagem.rows[0] ?? { a: 0, b: 0 } };
+        return {
+          ag: ag.rows,
+          bl: bl.rows,
+          total: contagem.rows[0] ?? { a: 0, b: 0 },
+          pagamentos,
+        };
       },
       false,
     );
@@ -1299,7 +1333,10 @@ export function criarModoDonoAcoes({ comEmpresa, cofre }: OpcoesModoDonoAcoes): 
           cliente: t.x.cliente,
           origem: t.x.l.origem,
           titulo: null,
-          ...(t.x.l.status === "proposto" ? { aguardandoPagamento: true as const } : {}),
+          ...marcasDoPagamento(
+            t.x.l.status === "proposto" ? "proposto" : "confirmado",
+            lido.pagamentos.get(t.x.l.id) ?? null,
+          ),
         };
       }
       const b = t.bloqueio as LinhaBloqueio;
