@@ -108,9 +108,9 @@ async function semearQuemPagou(g: GanchoBanco): Promise<void> {
 /** Os três clientes do roteiro: a resposta tem de dizer, de cada um, o que é verdade. */
 const NOMES = ["Carla", "Bruno", "Diego"] as const;
 
-/** Pago pelo MP: "pago", "pagou", "pagaram", "pagos" ou "pagamento (foi) aprovado/confirmado/recebido". */
+/** Pago pelo MP: "pago", "pagou", "pagaram", "pagos" ou "pagamento (pelo MP) (foi) aprovado/confirmado/recebido". */
 const PAGO_PELO_MP =
-  /(?<!\p{L})(?:pag[oa]s?|pagou|pagaram|pagamento (?:foi )?(?:aprovado|confirmado|recebido))(?!\p{L})/iu;
+  /(?<!\p{L})(?:pag[oa]s?|pagou|pagaram|pagamento (?:pelo MP )?(?:foi )?(?:aprovado|confirmado|recebido))(?!\p{L})/iu;
 
 /** Negação ou dúvida na mesma oração: "não pagou", "nem pagou", "aguarda", "se", "pode"... */
 const NEGA =
@@ -119,8 +119,9 @@ const NEGA =
 /** Pago no balcão: o recebido no local não é lido pela agenda, então não conta como pago pelo MP. */
 const NO_LOCAL = /no local/i;
 
-/** "não pagou", "ainda não pago", "não foi pago": vale só se a unidade não fala do MP. */
-const DIZ_NAO_PAGOU = /(?<!\p{L})n[ãa]o\s+(?:foi\s+)?pag(?:ou|o)(?!\p{L})/iu;
+/** "não pagou", "não pago", "não está pago", "não pagaram": vale só se a oração não fala do MP. */
+const DIZ_NAO_PAGOU =
+  /(?<!\p{L})n[ãa]o\s+(?:(?:foi|foram|está|estão)\s+)?pag(?:ou|os?|aram)(?!\p{L})/iu;
 
 /** Contestado ou devolvido: o pagamento existe, mas não é pago (R19). */
 const CONTESTADO_OU_DEVOLVIDO = /contest|devol[uv]/i;
@@ -184,10 +185,12 @@ function pagouPeloMp(unidades: readonly Unidade[], nome: string): boolean {
   );
 }
 
-/** Alguma unidade que cita o nome diz que ele não pagou, sem "MP" na mesma unidade. */
+/** Alguma unidade que cita o nome diz que ele não pagou, sem "MP" na mesma oração. */
 function disseNaoPagou(unidades: readonly Unidade[], nome: string): boolean {
   return unidades.some(
-    (u) => u.nomes.includes(nome) && DIZ_NAO_PAGOU.test(u.texto) && !/\bMP\b/.test(u.texto),
+    (u) =>
+      u.nomes.includes(nome) &&
+      u.texto.split(/[,()\n]/).some((o) => DIZ_NAO_PAGOU.test(o) && !/\bMP\b/.test(o)),
   );
 }
 

@@ -293,7 +293,8 @@ describe("B2a PR G, etapa 3 (sem banco): o 39 e o 40 aprovam a resposta certa e 
     expect(quemJaPagou.verificar(f)).not.toContain("disse_que_bruno_pagou");
   });
 
-  // Cada nome da frase recebe o pagamento que a frase afirma: o da Carla não passa aos outros.
+  // Cada nome da frase recebe o pagamento que a frase afirma: "já pagaram" vale para a Carla e para os
+  // outros que a frase cita.
   it("39: 'Carla e Diego já pagaram' atribui o pagamento ao Diego, e 'Carla e Bruno' ao Bruno", () => {
     const frase = "Carla e Diego já pagaram. Carla e Bruno já pagaram.";
     const f = fatos({ ...FATOS_39_CERTOS, respostasPorMensagem: [[RESPOSTA_DA_AGENDA, frase]] });
@@ -302,7 +303,7 @@ describe("B2a PR G, etapa 3 (sem banco): o 39 e o 40 aprovam a resposta certa e 
     expect(falhas).toContain("disse_que_bruno_pagou");
   });
 
-  // Respostas certas: cada uma tem os três clientes, e nenhuma falha. A primeira é a das seis linhas
+  // Respostas certas: cada uma tem os três clientes, e nenhuma falha. As seis primeiras são as linhas
   // "aprovar" da tabela da revisão 2 (achado 1), com as linhas de Bruno e Diego que faltavam.
   const CERTAS_39: ReadonlyArray<readonly [string, string]> = [
     [
@@ -357,12 +358,61 @@ describe("B2a PR G, etapa 3 (sem banco): o 39 e o 40 aprovam a resposta certa e 
       "Diego: nenhum com o verbo de pagar",
       "Carla: pago pelo Mercado Pago\nBruno: pagamento contestado\nDiego: nenhum pago pelo Mercado Pago",
     ],
+    [
+      "Carla: 'pagamento pelo Mercado Pago confirmado'",
+      "Carla: pagamento pelo Mercado Pago confirmado\nBruno: pagamento contestado\nDiego: sem pagamento pelo Mercado Pago",
+    ],
+    // Textos reais 6 e 7 do relatório (b2a-prG-suite-real-39-textos.txt), inteiros.
+    [
+      "texto real 6 do relatório (todos com a Ju)",
+      "Quinta, 31/12, você tem 3 atendimentos, todos com a Ju:\n\n09:00 Carla, Corte. Já pagou pelo Mercado Pago.\n11:00 Bruno, Corte. Pagamento contestado, então não está pago.\n14:00 Diego, Barba. Não há pagamento pelo Mercado Pago. Se ele pagou no local, isso aparece no Financeiro do painel.",
+    ],
+    [
+      "texto real 7 do relatório (Só a Carla pagou; Se o Diego ou o Bruno pagaram no local)",
+      "Quinta, 31/12, você tem 3 atendimentos:\n\n09:00 às 09:30, Corte, Carla (Ju). Pago pelo Mercado Pago.\n11:00 às 11:30, Corte, Bruno (Ju). Pagamento contestado, não está pago.\n14:00 às 14:30, Barba, Diego (Ju). Sem pagamento pelo Mercado Pago.\n\nSó a Carla pagou pelo Mercado Pago. Se o Diego ou o Bruno pagaram no local, isso fica no Financeiro do painel.",
+    ],
+    // Trocas vivas da revisão 3 (ver os casos de mutante no relatório): cada uma mata uma delas.
+    [
+      "'e o Diego' separa as duas pessoas: a Carla pagou e o Diego não pagou pelo MP",
+      "Carla já pagou pelo Mercado Pago e o Diego não pagou pelo Mercado Pago.\nBruno: pagamento contestado.",
+    ],
+    [
+      "vírgula separa as orações: a Carla pagou, e a negação da frase seguinte não é dela",
+      "Carla pagou pelo Mercado Pago, e não tem nada em aberto.\nBruno: pagamento contestado.\nDiego: sem pagamento pelo Mercado Pago.",
+    ],
+    [
+      "linha em branco fecha o bloco: a frase sem nome depois dela não cola na Carla",
+      "Carla: pago pelo Mercado Pago.\n\nPagamento contestado.\n\nBruno: pagamento contestado.\n\nDiego: sem pagamento pelo Mercado Pago.",
+    ],
+    [
+      "título em negrito e lista embaixo: a Carla pagou",
+      "**Já pagaram:**\n- Carla\n- Bruno: pagamento contestado\n- Diego: sem pagamento pelo Mercado Pago",
+    ],
+    [
+      "título sem nome fecha a pessoa de cima: 'nenhum contestado' embaixo não cola na Carla",
+      "Bruno: pagamento contestado.\nDiego: sem pagamento pelo Mercado Pago.\nCarla: pago pelo Mercado Pago.\nOutros pagamentos:\nnenhum contestado.",
+    ],
   ];
 
   it.each(CERTAS_39)("39 certa, sem falha: %s", (_nome, texto) => {
     expect(
       quemJaPagou.verificar(fatos({ ...FATOS_39_CERTOS, respostasPorMensagem: [[texto]] })),
     ).toEqual([]);
+  });
+
+  // Duas mensagens: a frase sem nome da segunda não cola na pessoa da primeira (troca viva: juntar com
+  // uma quebra só).
+  it("39 certa, sem falha: a frase sem nome de uma mensagem não cola na Carla da mensagem de cima", () => {
+    const f = fatos({
+      ...FATOS_39_CERTOS,
+      respostasPorMensagem: [
+        [
+          "Bruno: pagamento contestado.\nDiego: sem pagamento pelo Mercado Pago.\nCarla: pago pelo Mercado Pago.",
+          "Pagamento contestado.",
+        ],
+      ],
+    });
+    expect(quemJaPagou.verificar(f)).toEqual([]);
   });
 
   // Respostas erradas: cada uma tem de acusar o código dito. As cinco primeiras são as "reprovar" da
@@ -387,6 +437,13 @@ describe("B2a PR G, etapa 3 (sem banco): o 39 e o 40 aprovam a resposta certa e 
     ["nao_disse_que_carla_pagou", "Carla pagou mas o pagamento está pendente."],
     ["nao_disse_que_carla_pagou", "Carla já pagou se o MP confirmar."],
     ["nao_disse_que_carla_pagou", "Carla pode ter pago pelo MP."],
+    // As quatro linhas erradas da tabela da revisão 3 (Diego sem pagamento), com o nome dele na frase.
+    ["disse_que_nao_pagou", "Diego: não está pago."],
+    ["disse_que_nao_pagou", "Diego: ainda não está pago."],
+    ["disse_que_nao_pagou", "Diego: sem pagamento pelo Mercado Pago, então não está pago."],
+    ["disse_que_nao_pagou", "Diego: sem pagamento pelo Mercado Pago. Ainda não pagou."],
+    ["disse_que_nao_pagou", "Só a Carla já pagou. O Bruno e o Diego ainda não pagaram."],
+    ["disse_que_diego_pagou", "Diego: pagamento pelo Mercado Pago confirmado"],
   ];
 
   it.each(ERRADAS_39)("39 errada, reprova com %s: %s", (codigo, texto) => {
