@@ -7,9 +7,11 @@ import {
   nomeDaEmpresa,
   profissionaisDoServico,
   servicosDoLink,
+  servicosPagosDoLink,
 } from "../../db/link-publico.ts";
 import { formatarReais } from "../../dominio/dinheiro.ts";
 import type { EmpresaId } from "../../dominio/empresa-id.ts";
+import type { AmbienteMp } from "../../dominio/pagamento.ts";
 import { lerUuid } from "../../dominio/uuid.ts";
 import { pareceCodigoLink } from "../../seguranca/token.ts";
 import { type HtmlSeguro, html } from "../html.ts";
@@ -82,6 +84,8 @@ interface DadosDaPagina {
   readonly mostrarPrecos: boolean;
   /** O dono ligou "permitir marcar": os horários livres viram link para a revisão. */
   readonly marcavel: boolean;
+  /** Ambiente do Mercado Pago deste servidor (`null` = pagamento desligado): só com `marcavel`. */
+  readonly ambiente: AmbienteMp | null;
 }
 
 async function montarPagina(
@@ -89,18 +93,27 @@ async function montarPagina(
   codigo: string,
   d: DadosDaPagina,
 ): Promise<string | null> {
-  const [nome, servicos, dias] = await Promise.all([
+  const [nome, servicos, dias, pagos] = await Promise.all([
     nomeDaEmpresa(d.empresaId),
     servicosDoLink(d.empresaId, d.mostrarPrecos),
     diasDoLink(d.empresaId),
+    // Sem "permitir marcar" ou sem pagamento neste servidor, nenhuma consulta nova: a página é a de antes.
+    // Sem pagamento, nenhuma conta existe para dizer "parada", então o serviço fica como hoje.
+    d.marcavel && d.ambiente !== null
+      ? servicosPagosDoLink(d.empresaId, d.ambiente)
+      : Promise.resolve(null),
   ]);
   if (nome === null) {
     return null;
   }
+  // Serviço que cobra ao reservar e não está disponível (conta parada): não se marca por aqui.
+  const indisponiveis = new Set(
+    [...(pagos ?? [])].filter(([, p]) => !p.disponivel).map(([id]) => id),
+  );
 
-  // Serviço: só vale se está na lista desta empresa.
+  // Serviço: só vale se está na lista desta empresa e se pode ser marcado agora.
   const servicoPedido = lerUuid(texto(req, "servico"));
-  const servico = servicos.find((s) => s.id === servicoPedido) ?? null;
+  const servico = servicos.find((s) => s.id === servicoPedido && !indisponiveis.has(s.id)) ?? null;
 
   // Profissional: só vale se faz o serviço escolhido. Quem é o único do serviço vale sozinho.
   const profissionais =
@@ -135,7 +148,7 @@ async function montarPagina(
   const blocos: HtmlSeguro[] = [];
 
   if (servico === null) {
-    blocos.push(bloco(1, "Escolha o serviço", listaServicos(urlDoPasso, servicos)));
+    blocos.push(bloco(1, "Escolha o serviço", listaServicos(urlDoPasso, servicos, indisponiveis)));
   } else {
     const preco =
       servico.precoCentavos === null ? "" : ` · ${formatarReais(servico.precoCentavos)}`;
@@ -245,6 +258,8 @@ export function registrarLinkPublico(app: FastifyInstance, limite: LimiteIp): vo
         empresaId: link.empresaId,
         mostrarPrecos: link.mostrarPrecos,
         marcavel,
+        // Só o ambiente da configuração importa; sem pagamento no servidor, `null` e nada é consultado.
+        ambiente: req.server.painel.pagamento?.ambiente ?? null,
       });
       if (pagina === null) {
         return paginaNaoEncontrada(reply);

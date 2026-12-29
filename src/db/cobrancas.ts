@@ -1,3 +1,4 @@
+import { contaNaoDevolve } from "../dominio/devolucao-aberta.ts";
 import type { EmpresaId } from "../dominio/empresa-id.ts";
 import {
   type AmbienteMp,
@@ -5,10 +6,15 @@ import {
   type FatosDaReserva,
   type MotivoDevolucao,
   RESERVA_MIN,
-  resumirDevolucao,
   type SituacaoMp,
 } from "../dominio/pagamento.ts";
-import type { FatosDoPagamento, PagamentoLido } from "../dominio/selo-pagamento.ts";
+import {
+  type FatosDoPagamento,
+  type PagamentoLido,
+  resumirSituacoes,
+  type SituacaoDaDevolucao,
+  situacaoDaDevolucao,
+} from "../dominio/selo-pagamento.ts";
 import { gerarCodigoLink } from "../seguranca/token.ts";
 import type { Transacao } from "./com-empresa.ts";
 
@@ -86,6 +92,8 @@ interface LinhaPagamentoDoAgendamento {
   devolucao_estado: EstadoDevolucao | null;
   devolucao_motivo: MotivoDevolucao | null;
   devolucao_valor_centavos: number | null;
+  conta_estado: string | null;
+  conta_problema: string | null;
 }
 
 /**
@@ -115,9 +123,11 @@ export async function pagamentosDosAgendamentosNaTransacao(
             p.id AS pagamento_id, p.mp_pagamento, p.situacao, p.destino,
             p.valor_centavos, p.devolvido_centavos, p.aprovado_em,
             d.estado AS devolucao_estado, d.motivo AS devolucao_motivo,
-            d.valor_centavos AS devolucao_valor_centavos
+            d.valor_centavos AS devolucao_valor_centavos,
+            m.estado AS conta_estado, m.problema AS conta_problema
        FROM cadeia c
        JOIN public.cobrancas co ON co.empresa_id = $1 AND co.agendamento_id = c.id
+       LEFT JOIN public.mp_conexoes m ON m.empresa_id = co.empresa_id AND m.id = co.conexao_id
        LEFT JOIN public.pagamentos p ON p.empresa_id = co.empresa_id AND p.cobranca_id = co.id
        LEFT JOIN public.devolucoes d ON d.empresa_id = p.empresa_id AND d.pagamento_id = p.id
       ORDER BY c.pedido_id, p.criado_em, p.id`,
@@ -131,6 +141,10 @@ export async function pagamentosDosAgendamentosNaTransacao(
       porPedido.set(l.pedido_id, fatos);
     }
     if (l.pagamento_id !== null && l.mp_pagamento !== null && l.situacao !== null) {
+      // Conta sem linha (não deveria acontecer: `conexao_id` é obrigatório) conta como parada.
+      const conta =
+        l.conta_estado === null ? null : { estado: l.conta_estado, problema: l.conta_problema };
+      const parada = l.devolucao_estado !== null && contaNaoDevolve(conta);
       fatos.pagamentos.push({
         mpPagamento: l.mp_pagamento,
         situacao: l.situacao,
@@ -146,6 +160,7 @@ export async function pagamentosDosAgendamentosNaTransacao(
                 motivo: l.devolucao_motivo,
                 valorCentavos: l.devolucao_valor_centavos ?? 0,
               },
+        ...(parada ? { contaParada: true as const } : {}),
       });
     }
   }
@@ -274,7 +289,19 @@ export interface ReservaLida {
   /** Dia local "AAAA-MM-DD" e hora "HH:MM" do atual da cadeia. */
   readonly dia: string;
   readonly hora: string;
+  /**
+   * A devolução escolhida (a de `resumirSituacoes`). Contestada sai como `falhou`: a secretária, que
+   * lê isto, continua dizendo para falar com o responsável. Quem mostra ao cliente lê
+   * `devolucaoContestada`.
+   */
   readonly devolucao: { readonly motivo: MotivoDevolucao; readonly estado: EstadoDevolucao } | null;
+  /** A devolução escolhida está contestada no cartão (charged_back ou in_mediation). */
+  readonly devolucaoContestada: boolean;
+}
+
+/** O estado gravado que a secretária lê de uma devolução contestada: `falhou` (ver `ReservaLida`). */
+function estadoDaDevolucao(situacao: SituacaoDaDevolucao): EstadoDevolucao {
+  return situacao === "contestada" ? "falhou" : situacao;
 }
 
 /** Filtro da leitura: exatamente um dos três. */
@@ -312,7 +339,7 @@ interface LinhaReserva {
  * As reservas (cobranças) que casam com o filtro, sem trava, na mesma consulta. Com `clienteId`, só
  * as `proposto` e as cobranças criadas nas últimas 24 h. O "atual" é o último da cadeia de
  * remarcações (a cadeia anda para a frente, por `remarcado_de_id`). A devolução escolhida é a de
- * `resumirDevolucao`, e, no estado escolhido, a mais recente.
+ * `resumirSituacoes`, e, na situação escolhida, a mais recente.
  */
 export async function lerReservasNaTransacao(
   tx: Transacao,
@@ -380,8 +407,12 @@ export async function lerReservasNaTransacao(
     cobranca_id: string;
     estado: EstadoDevolucao;
     motivo: MotivoDevolucao;
+    situacao: SituacaoMp;
+    valor_pagamento: number;
+    devolvido_centavos: number;
   }>(
-    `SELECT p.cobranca_id, d.estado, d.motivo
+    `SELECT p.cobranca_id, d.estado, d.motivo,
+            p.situacao, p.valor_centavos AS valor_pagamento, p.devolvido_centavos
        FROM public.devolucoes d
        JOIN public.pagamentos p ON p.empresa_id = d.empresa_id AND p.id = d.pagamento_id
       WHERE p.empresa_id = $1 AND p.cobranca_id = ANY($2::uuid[])
@@ -389,11 +420,25 @@ export async function lerReservasNaTransacao(
     [empresaId, rows.map((l) => l.cobranca_id)],
   );
   return rows.map((l): ReservaLida => {
-    const dasCobranca = devolucoes.filter((d) => d.cobranca_id === l.cobranca_id);
-    const estado = resumirDevolucao(dasCobranca.map((d) => d.estado));
-    const escolhida = estado === null ? undefined : dasCobranca.find((d) => d.estado === estado);
+    // Cada devolução com a situação que o MP já informou; a ordem (mais recente primeiro) é a da consulta.
+    const porLinha = devolucoes
+      .filter((d) => d.cobranca_id === l.cobranca_id)
+      .flatMap((d) => {
+        const situacao = situacaoDaDevolucao({
+          situacao: d.situacao,
+          valorCentavos: d.valor_pagamento,
+          devolvidoCentavos: d.devolvido_centavos,
+          devolucao: { estado: d.estado },
+        });
+        return situacao === null ? [] : [{ linha: d, situacao }];
+      });
+    const situacao = resumirSituacoes(porLinha.map((x) => x.situacao));
+    const escolhida =
+      situacao === null ? undefined : porLinha.find((x) => x.situacao === situacao)?.linha;
     const devolucao =
-      estado === null || escolhida === undefined ? null : { motivo: escolhida.motivo, estado };
+      situacao === null || escolhida === undefined
+        ? null
+        : { motivo: escolhida.motivo, estado: estadoDaDevolucao(situacao) };
     return {
       fatos: {
         statusOriginal: l.status_original,
@@ -418,6 +463,7 @@ export async function lerReservasNaTransacao(
       dia: l.dia,
       hora: l.hora,
       devolucao,
+      devolucaoContestada: situacao === "contestada",
     };
   });
 }

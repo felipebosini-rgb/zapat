@@ -7,7 +7,7 @@ import { type HtmlSeguro, html } from "../html.ts";
 import { paginaErro, renderizarPaginaPublica } from "../layout.ts";
 import type { LimiteIp } from "../limite-ip.ts";
 import { diaPorExtenso } from "../link-pagina.ts";
-import { TEXTO_DA_DEVOLUCAO } from "../textos-devolucao.ts";
+import { textoDaDevolucao } from "../textos-devolucao.ts";
 
 /**
  * A página de pagamento da reserva (fatia C1, etapa 3): `GET /pagamento/:referencia` e, só com o
@@ -53,12 +53,12 @@ function erroInterno(req: FastifyRequest, reply: FastifyReply, erro: unknown): F
     .send(paginaErro(500, "Algo deu errado", "Tente de novo em instantes."));
 }
 
-/** O aviso da devolução: `feita` em confirmação, `pendente` e `falhou` em alerta (como na gestão). */
+/** O aviso da devolução: `feita` em confirmação; pendente, falhou e contestada em alerta (como na gestão). */
 function avisoDaDevolucao(p: PaginaDoPagamento): HtmlSeguro {
   if (p.devolucao === null) {
     return html``;
   }
-  const texto = TEXTO_DA_DEVOLUCAO[p.devolucao.motivo][p.devolucao.estado];
+  const texto = textoDaDevolucao(p.devolucao.motivo, p.devolucao.estado);
   return p.devolucao.estado === "feita"
     ? html`<div class="ax-aviso ok" role="status">${texto}</div>`
     : html`<div class="ax-aviso erro" role="alert">${texto}</div>`;

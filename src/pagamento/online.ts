@@ -3,6 +3,11 @@ import type { Cofre } from "../db/chaves.ts";
 import type { ComEmpresa } from "../db/com-empresa.ts";
 import { criarConferencias } from "../db/conferencias.ts";
 import { criarDevolucoes } from "../db/devolucoes.ts";
+import {
+  criarDevolucoesAbertas,
+  type DevolucaoAberta,
+  type ResultadoReabrir,
+} from "../db/devolucoes-abertas.ts";
 import type { Executor } from "../db/erros-plataforma.ts";
 import { criarFilaPagamentos } from "../db/fila-pagamentos.ts";
 import { criarLinkMarcacao, type LinkMarcacao } from "../db/link-marcacao.ts";
@@ -102,6 +107,16 @@ export interface PagamentoOnline {
     d: { readonly contaId: ContaId; readonly sessaoHash: Uint8Array; readonly pedido: string },
   ): Promise<boolean>;
   desligar(empresaId: EmpresaId, contaId: ContaId): Promise<boolean>;
+  /** As devoluções que ainda não saíram (até 100 da mais antiga; `haMais` se houver mais). */
+  devolucoesAbertas(
+    empresaId: EmpresaId,
+  ): Promise<{ readonly itens: readonly DevolucaoAberta[]; readonly haMais: boolean }>;
+  /** Pede nova rodada de uma devolução `falhou`; acorda o laço só se a rodada abriu. */
+  tentarDevolucaoDeNovo(
+    empresaId: EmpresaId,
+    contaId: ContaId,
+    devolucaoId: string,
+  ): Promise<ResultadoReabrir | null>;
 }
 
 export interface OpcoesPagamentoOnline {
@@ -127,6 +142,7 @@ export function criarPagamentoOnline(o: OpcoesPagamentoOnline): PagamentoOnline 
   const pagamentos = criarPagamentos({ comEmpresa });
   const conferencias = criarConferencias({ comEmpresa });
   const devolucoes = criarDevolucoes({ comEmpresa });
+  const devolucoesAbertas = criarDevolucoesAbertas({ comEmpresa, cofre });
   const fila = criarFilaPagamentos({ executor });
   const acesso: AcessoMp = criarAcessoMp({ conexoes, provedor, ambiente: config.ambiente });
   const conferencia = criarConferencia({ conferencias, pagamentos, acesso, provedor, log });
@@ -359,6 +375,18 @@ export function criarPagamentoOnline(o: OpcoesPagamentoOnline): PagamentoOnline 
 
     desligar(empresaId, contaId) {
       return conexoes.desligar(empresaId, contaId);
+    },
+
+    devolucoesAbertas(empresaId) {
+      return devolucoesAbertas.listar(empresaId);
+    },
+
+    async tentarDevolucaoDeNovo(empresaId, contaId, devolucaoId) {
+      const resultado = await devolucoesAbertas.reabrir(empresaId, contaId, devolucaoId);
+      if (resultado === "reaberta") {
+        laco.acordar();
+      }
+      return resultado;
     },
 
     contaParaAviso(empresaId, conexaoId) {

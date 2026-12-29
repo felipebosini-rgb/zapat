@@ -9,10 +9,16 @@ import { ATOR_LINK_PUBLICO } from "../dominio/atores.ts";
 import type { EmpresaId } from "../dominio/empresa-id.ts";
 import {
   type AmbienteMp,
+  type EstadoDevolucao,
   LIMITE_PROPOSTOS_POR_CLIENTE,
   type MotivoDevolucao,
-  resumirDevolucao,
+  type SituacaoMp,
 } from "../dominio/pagamento.ts";
+import {
+  resumirSituacoes,
+  type SituacaoDaDevolucao,
+  situacaoDaDevolucao,
+} from "../dominio/selo-pagamento.ts";
 import { normalizarTelefone } from "../dominio/telefone.ts";
 import { lerUuid } from "../dominio/uuid.ts";
 import { hashToken, pareceCodigoLink } from "../seguranca/token.ts";
@@ -168,15 +174,21 @@ export interface GestaoDoAgendamento {
   /** Pago: o agendamento está `confirmado` e a cobrança da cadeia (remarcações incluídas) está paga. */
   readonly pago: boolean;
   /**
-   * Devolução de qualquer pagamento da cobrança da cadeia, em qualquer estado. Havendo várias,
-   * `falhou` ganha de `pendente`, que ganha de `feita`. `null` = nenhuma.
+   * Devolução de qualquer pagamento da cobrança da cadeia, em qualquer estado: a situação de cada
+   * uma (`situacaoDaDevolucao`) resumida por `resumirSituacoes` (contestada ganha de falhou, que
+   * ganha de pendente, que ganha de feita). `null` = nenhuma.
    */
-  readonly devolucao: "pendente" | "feita" | "falhou" | null;
+  readonly devolucao: SituacaoDaDevolucao | null;
   /**
-   * Motivo da devolução escolhida acima (a mesma linha). Empate entre devoluções do mesmo estado: a
-   * mais recente. `null` = nenhuma devolução.
+   * Motivo da devolução escolhida acima (a primeira linha, mais recente, com essa situação). `null`
+   * = nenhuma devolução.
    */
   readonly devolucaoMotivo: MotivoDevolucao | null;
+  /**
+   * O agendamento está `cancelado`, tem cobrança na cadeia e nenhum pagamento confirmou: o cliente
+   * desistiu (ou a reserva foi cancelada) antes de pagar. Sem cobrança, `false`.
+   */
+  readonly reservaDesfeita: boolean;
 }
 
 export interface ConsultaHorarioLink {
@@ -358,7 +370,13 @@ async function pagamentoDaGestao(
 ): Promise<
   Pick<
     GestaoDoAgendamento,
-    "reservaAte" | "checkoutUrl" | "referencia" | "pago" | "devolucao" | "devolucaoMotivo"
+    | "reservaAte"
+    | "checkoutUrl"
+    | "referencia"
+    | "pago"
+    | "devolucao"
+    | "devolucaoMotivo"
+    | "reservaDesfeita"
   >
 > {
   const cadeia = await cobrancaDoAgendamentoNaTransacao(tx, empresaId, agendamentoId);
@@ -370,6 +388,7 @@ async function pagamentoDaGestao(
       pago: false,
       devolucao: null,
       devolucaoMotivo: null,
+      reservaDesfeita: false,
     };
   }
   const { rows: cobrancas } = await tx.query<{
@@ -386,16 +405,34 @@ async function pagamentoDaGestao(
     [empresaId, cadeia.cobrancaId],
   );
   const cobranca = cobrancas[0];
-  // Mais recente primeiro: no empate de estado, a primeira linha é a que vale.
-  const { rows: devolucoes } = await tx.query<{ estado: string; motivo: MotivoDevolucao }>(
-    `SELECT d.estado, d.motivo
+  // Mais recente primeiro: na situação escolhida, a primeira linha é a que vale.
+  const { rows: devolucoes } = await tx.query<{
+    estado: EstadoDevolucao;
+    motivo: MotivoDevolucao;
+    situacao: SituacaoMp;
+    valor_pagamento: number;
+    devolvido_centavos: number;
+  }>(
+    `SELECT d.estado, d.motivo,
+            p.situacao, p.valor_centavos AS valor_pagamento, p.devolvido_centavos
        FROM public.devolucoes d
        JOIN public.pagamentos p ON p.empresa_id = d.empresa_id AND p.id = d.pagamento_id
       WHERE p.empresa_id = $1 AND p.cobranca_id = $2
       ORDER BY d.criado_em DESC, d.id DESC`,
     [empresaId, cadeia.cobrancaId],
   );
-  const devolucao = resumirDevolucao(devolucoes.map((d) => d.estado));
+  const porLinha = devolucoes.flatMap((d) => {
+    const situacao = situacaoDaDevolucao({
+      situacao: d.situacao,
+      valorCentavos: d.valor_pagamento,
+      devolvidoCentavos: d.devolvido_centavos,
+      devolucao: { estado: d.estado },
+    });
+    return situacao === null ? [] : [{ linha: d, situacao }];
+  });
+  const devolucao = resumirSituacoes(porLinha.map((x) => x.situacao));
+  const escolhida =
+    devolucao === null ? undefined : porLinha.find((x) => x.situacao === devolucao)?.linha;
   const proposto = status === "proposto" && cobranca !== undefined;
   return {
     reservaAte: proposto ? cobranca.reserva_ate : null,
@@ -403,8 +440,8 @@ async function pagamentoDaGestao(
     referencia: proposto ? cobranca.referencia : null,
     pago: status === "confirmado" && cadeia.paga,
     devolucao,
-    devolucaoMotivo:
-      devolucao === null ? null : (devolucoes.find((d) => d.estado === devolucao)?.motivo ?? null),
+    devolucaoMotivo: escolhida?.motivo ?? null,
+    reservaDesfeita: status === "cancelado" && !cadeia.paga,
   };
 }
 

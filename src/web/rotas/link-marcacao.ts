@@ -13,8 +13,10 @@ import {
   nomeDaEmpresa,
   type ProfissionalPublico,
   profissionaisDoServico,
+  type ServicoPagoDoLink,
   type ServicoPublico,
   servicosDoLink,
+  servicosPagosDoLink,
 } from "../../db/link-publico.ts";
 import {
   CLIENTE_NOME_MAX,
@@ -24,7 +26,8 @@ import {
 import type { Tema } from "../../dominio/aparencia.ts";
 import { formatarReais } from "../../dominio/dinheiro.ts";
 import type { EmpresaId } from "../../dominio/empresa-id.ts";
-import type { MotivoDevolucao } from "../../dominio/pagamento.ts";
+import { type MotivoDevolucao, RESERVA_MIN } from "../../dominio/pagamento.ts";
+import type { SituacaoDaDevolucao } from "../../dominio/selo-pagamento.ts";
 import { normalizarTelefone } from "../../dominio/telefone.ts";
 import { lerUuid } from "../../dominio/uuid.ts";
 import { gerarCodigoLink, pareceCodigoLink } from "../../seguranca/token.ts";
@@ -46,7 +49,7 @@ import {
   semanaDeDias,
   textoDaQuery,
 } from "../link-pagina.ts";
-import { TEXTO_DA_DEVOLUCAO } from "../textos-devolucao.ts";
+import { textoDaDevolucao } from "../textos-devolucao.ts";
 
 /**
  * Marcar, ver, cancelar e remarcar PELO LINK PÚBLICO (fatia 1.3d, PR B). Sem login e sem cookie.
@@ -211,8 +214,13 @@ async function acharHorarioLivre(
   return achado === undefined ? null : { rotulo: achado.rotulo, inicio: achado.inicio };
 }
 
-function resumoDoServico(s: ServicoPublico): HtmlSeguro {
-  const preco = s.precoCentavos === null ? "" : ` · ${formatarReais(s.precoCentavos)}`;
+/**
+ * Resumo do serviço escolhido. Com o preço escondido pela empresa, o valor ainda aparece quando o
+ * serviço cobra ao reservar (DF3): um valor só, o de `precoCentavos` ou o do pagamento.
+ */
+function resumoDoServico(s: ServicoPublico, valorCobrado: number | null): HtmlSeguro {
+  const centavos = s.precoCentavos ?? valorCobrado;
+  const preco = centavos === null ? "" : ` · ${formatarReais(centavos)}`;
   return html`${s.nome} <span class="pn-hora">${duracaoPorExtenso(s.duracaoMin)}${preco}</span>`;
 }
 
@@ -313,15 +321,15 @@ export function registrarLinkMarcacao(
   // Marcar
   // -------------------------------------------------------------------------------------------
 
-  /** O aviso da devolução na gestão: `pendente` e `falhou` em alerta, `feita` em confirmação. */
+  /** O aviso da devolução na gestão: `feita` em confirmação; pendente, falhou e contestada em alerta. */
   function avisoDaDevolucao(
-    estado: "pendente" | "feita" | "falhou" | null,
+    estado: SituacaoDaDevolucao | null,
     motivo: MotivoDevolucao | null,
   ): HtmlSeguro | "" {
     if (estado === null || motivo === null) {
       return "";
     }
-    const texto = TEXTO_DA_DEVOLUCAO[motivo][estado];
+    const texto = textoDaDevolucao(motivo, estado);
     return estado === "feita"
       ? html`<div class="ax-aviso ok" role="status">${texto}</div>`
       : html`<div class="ax-aviso erro" role="alert">${texto}</div>`;
@@ -348,10 +356,30 @@ export function registrarLinkMarcacao(
     );
   }
 
+  /**
+   * O serviço escolhido, se cobra ao reservar, com a conta do ambiente deste servidor (`null` = não cobra,
+   * ou não há serviço). Com a conta parada, `disponivel` vem falso. Sem pagamento neste servidor, `null`
+   * sem consultar: não há conta para dizer "parada", e o serviço fica como hoje.
+   */
+  async function pagamentoDoServico(
+    req: FastifyRequest,
+    link: Link,
+    servico: ServicoPublico | null,
+  ): Promise<ServicoPagoDoLink | null> {
+    const ambiente = req.server.painel.pagamento?.ambiente ?? null;
+    if (servico === null || ambiente === null) {
+      return null;
+    }
+    const pagos = await servicosPagosDoLink(link.empresaId, ambiente);
+    return pagos.get(servico.id) ?? null;
+  }
+
   function formularioDeMarcar(o: {
     readonly negocio: string;
     readonly link: Link;
     readonly servico: ServicoPublico;
+    /** Só se o serviço cobra ao reservar: o valor aparece antes de o cliente confirmar (DF3). */
+    readonly pago: ServicoPagoDoLink | null;
     readonly profissional: ProfissionalPublico;
     readonly dia: string;
     readonly rotulo: string;
@@ -369,11 +397,11 @@ export function registrarLinkMarcacao(
 <div>
 <h2 class="ax-bloco-titulo">Seu horário</h2>
 <dl class="pn-dados">
-<dt>Serviço</dt><dd>${resumoDoServico(o.servico)}</dd>
+<dt>Serviço</dt><dd>${resumoDoServico(o.servico, o.pago?.valorCentavos ?? null)}</dd>
 <dt>Profissional</dt><dd>${o.profissional.nome}</dd>
 <dt>Dia</dt><dd>${diaPorExtenso(o.dia)}</dd>
 <dt>Hora</dt><dd class="pn-hora">${o.rotulo}</dd>
-</dl>
+</dl>${o.pago === null ? "" : html`<p class="ax-nota">Este serviço é pago ao reservar. Depois de confirmar, você tem ${RESERVA_MIN} minutos para pagar ${formatarReais(o.pago.valorCentavos)} pelo Mercado Pago. Sem o pagamento, o horário é liberado.</p>`}
 <p class="pn-links"><a href="${o.voltar}">Escolher outro horário</a></p>
 </div>
 </section>
@@ -408,8 +436,10 @@ ${entrada({ nome: "whatsapp", rotulo: "Seu WhatsApp, com DDD", tipo: "tel", valo
           profissional: textoDaQuery(req.query, "profissional"),
           dia: textoDaQuery(req.query, "dia"),
         });
+        const pago = await pagamentoDoServico(req, link, e.servico);
+        // Serviço que cobra com a conta parada não se marca: o mesmo "não está disponível" (DF4).
         const horario =
-          e.servico === null
+          e.servico === null || pago?.disponivel === false
             ? null
             : await acharHorarioLivre(
                 link,
@@ -443,6 +473,7 @@ ${entrada({ nome: "whatsapp", rotulo: "Seu WhatsApp, com DDD", tipo: "tel", valo
               negocio,
               link,
               servico: e.servico,
+              pago,
               profissional: e.profissional,
               dia: e.dia,
               rotulo: horario.rotulo,
@@ -486,8 +517,10 @@ ${entrada({ nome: "whatsapp", rotulo: "Seu WhatsApp, com DDD", tipo: "tel", valo
         if (nome === null || !telefoneValido) {
           // Dado inválido: reexibe o formulário (400), mas só para um horário que ainda está livre.
           // Para qualquer outro, a recusa neutra: o 400 nunca revela mais do que a grade pública.
+          const pago = await pagamentoDoServico(req, link, e.servico);
           const horario = await acharHorarioLivre(link, e, e.servico.id, inicio);
-          if (horario === null || e.dia === null) {
+          // Serviço indisponível cai na recusa neutra só aqui: o resto da marcação é decidido por `marcarPeloLink`.
+          if (horario === null || e.dia === null || pago?.disponivel === false) {
             return recusaNeutra(reply, negocio, tema, link, e);
           }
           return pagina(
@@ -501,6 +534,7 @@ ${entrada({ nome: "whatsapp", rotulo: "Seu WhatsApp, com DDD", tipo: "tel", valo
                 negocio,
                 link,
                 servico: e.servico,
+                pago,
                 profissional: e.profissional,
                 dia: e.dia,
                 rotulo: horario.rotulo,
@@ -629,7 +663,15 @@ ${g.pago ? html`<p class="ax-nota">Pagamento confirmado.</p>` : ""}
             conteudo = html`${avisoDevolucao}<div class="ax-cartao"><p class="ax-intro">Este horário já passou.</p></div>`;
             break;
           case "cancelado":
-            conteudo = html`${avisoDevolucao}<div class="ax-cartao"><p class="ax-intro">Este agendamento foi cancelado.</p></div>`;
+            // Desistência (reserva sem pagamento confirmado): a promessa de devolução só sai quando
+            // ainda não há devolução; com uma, o aviso dela já diz do valor.
+            conteudo = html`${avisoDevolucao}<div class="ax-cartao"><p class="ax-intro">${
+              !g.reservaDesfeita
+                ? "Este agendamento foi cancelado."
+                : g.devolucao === null
+                  ? "Reserva cancelada. Se você chegou a pagar, o valor será devolvido."
+                  : "Reserva cancelada."
+            }</p></div>`;
             break;
           case "remarcado":
             conteudo = html`${avisoDevolucao}<div class="ax-cartao"><p class="ax-intro">Este agendamento foi remarcado.</p><p class="ax-nota">Use o link novo que apareceu na remarcação, ou fale com o estabelecimento.</p></div>`;
@@ -653,6 +695,7 @@ ${resumoDaGestao(g)}
 <p class="ax-intro">Seu horário está reservado até ${ate}. Ele só fica confirmado depois do pagamento.</p>
 ${pagar}
 ${abrirPagina}
+<p class="pn-links"><a class="ax-botao linha" href="${gestao}/cancelar">Desistir da reserva</a></p>
 </div>`;
             break;
           }
@@ -683,8 +726,10 @@ ${abrirPagina}
         return naoEncontrada(reply);
       }
       const gestao = urlDaGestao(link.codigo, token);
-      // Atendimento pago não se cancela por aqui (quem decide a devolução é a empresa).
-      if (g.estado !== "ativo" || g.pago) {
+      // Atendimento pago não se cancela por aqui (quem decide a devolução é a empresa). A reserva
+      // que aguarda pagamento abre a desistência (§11.2): o horário é liberado e o valor volta se já foi pago.
+      const desistencia = g.estado === "aguardando_pagamento";
+      if (!desistencia && (g.estado !== "ativo" || g.pago)) {
         return reply.redirect(gestao, 303);
       }
       return comNegocio(reply, link, (negocio, tema) =>
@@ -694,8 +739,15 @@ ${abrirPagina}
           paginaDoNegocio(
             negocio,
             tema,
-            "Cancelar agendamento",
-            html`<div class="ax-cartao">
+            desistencia ? "Desistir da reserva" : "Cancelar agendamento",
+            desistencia
+              ? html`<div class="ax-cartao">
+<p class="ax-intro">Desistir desta reserva? O horário é liberado na hora. Se você já pagou, o valor volta.</p>
+${resumoDaGestao(g)}
+<form method="post" action="${gestao}/cancelar"><button type="submit" class="ax-botao">Desistir da reserva</button></form>
+<p class="pn-links"><a href="${gestao}">Voltar sem desistir</a></p>
+</div>`
+              : html`<div class="ax-cartao">
 <p class="ax-intro">Cancelar este agendamento?</p>
 ${resumoDaGestao(g)}
 <form method="post" action="${gestao}/cancelar"><button type="submit" class="ax-botao">Cancelar agendamento</button></form>

@@ -295,18 +295,20 @@ describe("a tela do cliente, por estado (§1)", () => {
     ).rejects.toMatchObject({ code: "23514" });
   });
 
-  it("cancelar pago ou aguardando e remarcar aguardando ou expirado redirecionam para a gestão", async () => {
+  it("cancelar pago e remarcar aguardando ou expirado redirecionam para a gestão; cancelar aguardando abre a desistência", async () => {
     const m = await mundoComLink();
     const pago = await semearReserva(a, m, { inicio: sp(DIA, "10:00"), telefone: fone(1) });
     await confirmarComPagamento(a, m, pago);
     const aguarda = await semearReserva(a, m, { inicio: sp(DIA, "11:00"), telefone: fone(2) });
     const expirada = await reservaExpirada(m, "Lia", "16:00");
 
-    for (const r of [pago, aguarda]) {
-      const g = await obter(s, `${gestaoDe(m, r)}/cancelar`);
-      expect(g.statusCode).toBe(303);
-      expect(g.headers.location).toBe(gestaoDe(m, r));
-    }
+    const cancelarPago = await obter(s, `${gestaoDe(m, pago)}/cancelar`);
+    expect(cancelarPago.statusCode).toBe(303);
+    expect(cancelarPago.headers.location).toBe(gestaoDe(m, pago));
+    // Reserva que aguarda pagamento: a desistência abre (§11.2), não redireciona.
+    const desiste = await obter(s, `${gestaoDe(m, aguarda)}/cancelar`);
+    expect(desiste.statusCode).toBe(200);
+    expect(desiste.body).toContain("Desistir da reserva");
     for (const r of [aguarda, expirada]) {
       const g = await obter(s, `${gestaoDe(m, r)}/remarcar`);
       expect(g.statusCode).toBe(303);

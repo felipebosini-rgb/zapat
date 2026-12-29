@@ -5,12 +5,7 @@
  */
 import type { StatusAgendamento } from "./agenda.ts";
 import { formatarReais } from "./dinheiro.ts";
-import {
-  type EstadoDevolucao,
-  type MotivoDevolucao,
-  resumirDevolucao,
-  type SituacaoMp,
-} from "./pagamento.ts";
+import type { EstadoDevolucao, MotivoDevolucao, SituacaoMp } from "./pagamento.ts";
 
 /** O que o banco sabe dos pagamentos de um atendimento (o da cadeia de remarcações). Nulo = nunca teve cobrança. */
 export interface FatosDoPagamento {
@@ -30,6 +25,8 @@ export interface PagamentoLido {
     readonly motivo: MotivoDevolucao;
     readonly valorCentavos: number;
   } | null;
+  /** A conta do MP que recebeu este pagamento está sem acesso ou desligada (só com devolução). */
+  readonly contaParada?: true;
 }
 
 export type SituacaoDoSelo =
@@ -65,12 +62,22 @@ export function pagamentoQueConfirmou(fatos: FatosDoPagamento | null): Pagamento
 /** O que o MP informa sobre uma devolução, quando já diz mais que o estado gravado; contestada não é falha. */
 export type SituacaoDaDevolucao = "pendente" | "feita" | "falhou" | "contestada";
 
+/** Os fatos de um pagamento que `situacaoDaDevolucao` lê (`PagamentoLido` já os cumpre). */
+export interface FatosDaDevolucao {
+  readonly situacao: SituacaoMp;
+  readonly valorCentavos: number;
+  readonly devolvidoCentavos: number;
+  readonly devolucao: {
+    readonly estado: EstadoDevolucao;
+  } | null;
+}
+
 /**
  * A situação de uma devolução, na primeira regra que casar. Quando o MP já informou que o dinheiro
  * voltou (ou foi contestado), vale isso, e não o `falhou` gravado: sem isso a tela convidaria a
  * devolver de novo. Nulo: o pagamento não tem devolução.
  */
-export function situacaoDaDevolucao(p: PagamentoLido): SituacaoDaDevolucao | null {
+export function situacaoDaDevolucao(p: FatosDaDevolucao): SituacaoDaDevolucao | null {
   if (p.devolucao === null) {
     return null;
   }
@@ -81,10 +88,31 @@ export function situacaoDaDevolucao(p: PagamentoLido): SituacaoDaDevolucao | nul
   ) {
     return "feita";
   }
+  // A contestação é do pagamento: o laço a grava nele antes de a tentativa falhar, e ela só sai
+  // quando o MP a encerra. Sem isso a agenda e o cliente leriam "falhou", e a tela Pagamento diz
+  // para não devolver por fora.
   if (p.situacao === "charged_back" || p.situacao === "in_mediation") {
     return "contestada";
   }
   return p.devolucao.estado;
+}
+
+/** Ordem em que as devoluções de um atendimento se resumem: a primeira que existir na lista vale. */
+const ORDEM_DAS_DEVOLUCOES: readonly SituacaoDaDevolucao[] = [
+  "contestada",
+  "falhou",
+  "pendente",
+  "feita",
+];
+
+/**
+ * O estado que o atendimento mostra quando tem várias devoluções: contestada ganha de falhou, que
+ * ganha de pendente, que ganha de feita. Lista vazia: `null`.
+ */
+export function resumirSituacoes(
+  situacoes: readonly SituacaoDaDevolucao[],
+): SituacaoDaDevolucao | null {
+  return ORDEM_DAS_DEVOLUCOES.find((s) => situacoes.includes(s)) ?? null;
 }
 
 /**
@@ -125,12 +153,20 @@ export function seloDoPagamento(
     const s = situacaoDaDevolucao(p);
     return s === null ? [] : [s];
   });
-  if (situacoes.includes("contestada")) {
-    return { situacao: "contestado", texto: "Pagamento contestado", confirmado: null };
-  }
-  switch (resumirDevolucao(situacoes)) {
-    case "pendente":
-      return { situacao: "devolucao_pendente", texto: "Devolução em andamento", confirmado: null };
+  switch (resumirSituacoes(situacoes)) {
+    case "contestada":
+      return { situacao: "contestado", texto: "Pagamento contestado", confirmado: null };
+    case "pendente": {
+      // Conta parada: a devolução não sai sozinha. A situação é a mesma; só o texto muda.
+      const parada = fatos.pagamentos.some(
+        (p) => p.contaParada === true && situacaoDaDevolucao(p) === "pendente",
+      );
+      return {
+        situacao: "devolucao_pendente",
+        texto: parada ? "Devolução parada" : "Devolução em andamento",
+        confirmado: null,
+      };
+    }
     case "feita":
       return { situacao: "devolucao_feita", texto: "Valor devolvido", confirmado: null };
     case "falhou":

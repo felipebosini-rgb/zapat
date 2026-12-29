@@ -28,9 +28,15 @@
 .pn-filtro{display:flex;flex-wrap:wrap;gap:12px;align-items:flex-end}
 .pn-filtro .ax-campo{flex:1 1 160px}
 .pn-historico{margin:0;padding-left:18px;font-size:14px;display:grid;gap:4px}
-.pn-dados{display:grid;grid-template-columns:max-content 1fr;gap:6px 18px;margin:0;font-size:15px}
+.pn-dados{display:grid;grid-template-columns:fit-content(45%) minmax(0,1fr);gap:6px 18px;margin:0;font-size:15px}
 .pn-dados dt{color:var(--ax-mut2)}
-.pn-dados dd{margin:0}
+.pn-devolucoes{list-style:none;margin:0;padding:0}
+.pn-devolucoes>li{display:grid;gap:6px}
+.pn-devolucoes>li+li{margin-top:16px;padding-top:16px;border-top:1px solid var(--ax-linha)}
+.pn-devolucoes p{margin:0;overflow-wrap:anywhere}
+.pn-devolucoes .pn-acoes{margin-top:0}
+.pn-cartao-devolucoes{margin-top:16px}
+.pn-dados dd{margin:0;overflow-wrap:anywhere}
 .pn-endereco{font:500 14px var(--ax-f-mono);overflow-x:auto;text-overflow:ellipsis}
 /* ---------- página pública de horários (link do cliente) ---------- */
 .pn-pub-capa,.pn-pub,.pn-pub-rodape{max-width:760px;margin-left:auto;margin-right:auto}
@@ -62,6 +68,7 @@
 .ax-pagina a.pn-pub-h{text-decoration:none;color:var(--marca-texto)}
 .ax-pagina a.pn-pub-h.livre:hover{background:var(--marca-suave);color:var(--marca-texto)}
 .ax-pagina a.pn-pub-h.livre:focus-visible{outline:2px solid var(--marca-texto);outline-offset:1px}
+.pn-pub .ax-bloco .pn-dados+.ax-nota{margin:14px 0}
 .pn-pub .ax-cartao{display:grid;gap:14px}
 .pn-pub .ax-cartao>p,.pn-pub .ax-cartao>dl{margin:0}
 .pn-pub .pn-dados dd{min-width:0;overflow-wrap:anywhere}

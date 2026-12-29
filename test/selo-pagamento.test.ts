@@ -5,6 +5,7 @@ import {
   lerSituacaoVista,
   type PagamentoLido,
   pagamentoQueConfirmou,
+  resumirSituacoes,
   seloDoPagamento,
   situacaoDaDevolucao,
   situacaoDoHorario,
@@ -460,5 +461,161 @@ describe("E36-6 (achado 5). expirada com devolução pendente: devolução em an
       texto: "Devolução em andamento",
       confirmado: null,
     });
+  });
+});
+
+describe("B1 (PR F). uma regra de devolução: situacaoDaDevolucao e resumirSituacoes", () => {
+  const TODAS = ["pendente", "feita", "falhou", "contestada"] as const;
+  const ORDEM = ["contestada", "falhou", "pendente", "feita"] as const;
+
+  it("resumirSituacoes: lista vazia é nulo, e cada situação sozinha vale ela mesma", () => {
+    expect(resumirSituacoes([])).toBeNull();
+    for (const s of TODAS) {
+      expect(resumirSituacoes([s])).toBe(s);
+    }
+  });
+
+  it("resumirSituacoes: todo par, nas duas ordens, dá a mais forte (contestada > falhou > pendente > feita)", () => {
+    const forca = (s: (typeof TODAS)[number]) => ORDEM.indexOf(s);
+    for (const a of TODAS) {
+      for (const b of TODAS) {
+        const esperado = forca(a) < forca(b) ? a : b;
+        expect(resumirSituacoes([a, b]), `${a}, ${b}`).toBe(esperado);
+        expect(resumirSituacoes([b, a]), `${b}, ${a}`).toBe(esperado);
+      }
+    }
+  });
+
+  it("resumirSituacoes: contestada ganha de falhou, que ganha de pendente, que ganha de feita", () => {
+    expect(resumirSituacoes(["feita", "pendente", "falhou", "contestada"])).toBe("contestada");
+    expect(resumirSituacoes(["feita", "pendente", "falhou"])).toBe("falhou");
+    expect(resumirSituacoes(["feita", "pendente"])).toBe("pendente");
+    expect(resumirSituacoes(["feita", "feita"])).toBe("feita");
+  });
+
+  it("situacaoDaDevolucao: sem devolução é nulo; MP com estorno ou devolvido todo vira feita; contestação vence o estado gravado", () => {
+    const base = { valorCentavos: 8000, devolvidoCentavos: 0 };
+    expect(situacaoDaDevolucao({ ...base, situacao: "approved", devolucao: null })).toBeNull();
+    expect(
+      situacaoDaDevolucao({
+        ...base,
+        situacao: "refunded",
+        devolucao: { estado: "falhou" },
+      }),
+    ).toBe("feita");
+    expect(
+      situacaoDaDevolucao({
+        situacao: "approved",
+        valorCentavos: 8000,
+        devolvidoCentavos: 8000,
+        devolucao: { estado: "falhou" },
+      }),
+    ).toBe("feita");
+    expect(
+      situacaoDaDevolucao({ ...base, situacao: "charged_back", devolucao: { estado: "pendente" } }),
+    ).toBe("contestada");
+    expect(
+      situacaoDaDevolucao({ ...base, situacao: "in_mediation", devolucao: { estado: "falhou" } }),
+    ).toBe("contestada");
+    expect(
+      situacaoDaDevolucao({ ...base, situacao: "approved", devolucao: { estado: "falhou" } }),
+    ).toBe("falhou");
+  });
+});
+
+describe("PR F, correção 2 (regra pura): contestação no pagamento e conta parada", () => {
+  const devolver = (
+    estado: "pendente" | "falhou" | "feita",
+    extra: Partial<PagamentoLido> = {},
+  ): PagamentoLido =>
+    pagamento({
+      destino: "devolver",
+      devolucao: { estado, motivo: "reserva_cancelada", valorCentavos: 8000 },
+      ...extra,
+    });
+
+  it("a contestação é a situação do pagamento: charged_back e in_mediation são contestada, qualquer que seja a devolução", () => {
+    const base = { valorCentavos: 8000, devolvidoCentavos: 0 };
+    expect(
+      situacaoDaDevolucao({
+        ...base,
+        situacao: "charged_back",
+        devolucao: { estado: "falhou" },
+      }),
+    ).toBe("contestada");
+    expect(
+      situacaoDaDevolucao({
+        ...base,
+        situacao: "in_mediation",
+        devolucao: { estado: "pendente" },
+      }),
+    ).toBe("contestada");
+  });
+
+  it("contestação encerrada (pagamento approved de novo): a devolução falhou lê falhou, e a pendente lê pendente", () => {
+    const base = { situacao: "approved" as const, valorCentavos: 8000, devolvidoCentavos: 0 };
+    expect(situacaoDaDevolucao({ ...base, devolucao: { estado: "falhou" } })).toBe("falhou");
+    expect(situacaoDaDevolucao({ ...base, devolucao: { estado: "pendente" } })).toBe("pendente");
+  });
+
+  it("devolução já feita continua feita, mesmo com o pagamento contestado (a regra de feita vem antes)", () => {
+    expect(
+      situacaoDaDevolucao({
+        situacao: "charged_back",
+        valorCentavos: 8000,
+        devolvidoCentavos: 8000,
+        devolucao: { estado: "falhou" },
+      }),
+    ).toBe("feita");
+  });
+
+  it("selo do cancelado com a devolução falhou ou pendente e o pagamento contestado: 'Pagamento contestado', sem 'falhou'", () => {
+    const selo = seloDoPagamento(
+      "cancelado",
+      fatos(devolver("falhou", { situacao: "charged_back" })),
+    );
+    expect(selo).toEqual({
+      situacao: "contestado",
+      texto: "Pagamento contestado",
+      confirmado: null,
+    });
+    expect(
+      seloDoPagamento("cancelado", fatos(devolver("pendente", { situacao: "charged_back" })))
+        ?.situacao,
+    ).toBe("contestado");
+  });
+
+  it("pendente sem conta parada: 'Devolução em andamento'; com conta parada: 'Devolução parada', mesma situação", () => {
+    expect(seloDoPagamento("cancelado", fatos(devolver("pendente")))).toEqual({
+      situacao: "devolucao_pendente",
+      texto: "Devolução em andamento",
+      confirmado: null,
+    });
+    expect(
+      seloDoPagamento("cancelado", fatos(devolver("pendente", { contaParada: true }))),
+    ).toEqual({
+      situacao: "devolucao_pendente",
+      texto: "Devolução parada",
+      confirmado: null,
+    });
+  });
+
+  it("basta uma devolução pendente parada entre várias pendentes para dizer 'Devolução parada'", () => {
+    const selo = seloDoPagamento(
+      "cancelado",
+      fatos(devolver("pendente"), devolver("pendente", { contaParada: true })),
+    );
+    expect(selo?.texto).toBe("Devolução parada");
+  });
+
+  it("conta parada numa devolução já feita não muda o selo (só a pendente conta)", () => {
+    const selo = seloDoPagamento("cancelado", fatos(devolver("feita", { contaParada: true })));
+    expect(selo?.situacao).toBe("devolucao_feita");
+    expect(selo?.texto).toBe("Valor devolvido");
+  });
+
+  it("conta parada com devolução falhou: o selo é 'Devolução falhou', não 'parada'", () => {
+    const selo = seloDoPagamento("cancelado", fatos(devolver("falhou", { contaParada: true })));
+    expect(selo?.texto).toBe("Devolução falhou");
   });
 });
