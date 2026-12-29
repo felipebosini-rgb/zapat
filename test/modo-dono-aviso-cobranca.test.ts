@@ -1,6 +1,10 @@
 import { randomUUID } from "node:crypto";
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { comCanalDeAuditoria } from "../src/db/canal-auditoria.ts";
+import { alterarServico } from "../src/db/configuracao.ts";
 import type { EntradaMudanca, ServicoDaConfiguracao } from "../src/db/modo-dono-acoes.ts";
 import type { VezDono } from "../src/db/modo-dono-conversas.ts";
 import { criarMudancasConfig } from "../src/db/mudancas-config.ts";
@@ -15,20 +19,27 @@ import { type LinhaDePreco, montarPreco } from "../src/modo-dono/mudancas-conver
 import {
   type Ambiente,
   abrirAmbiente,
+  abrirTransacaoApp,
   cifradoDeTeste,
   comoDonoAtor,
   decifradoDeTeste,
+  esperarBloqueioPor,
   fecharAmbiente,
   limparTudo,
+  pidDe,
   semearServico,
 } from "./ajudantes/agenda.ts";
+import { ferramentas } from "./ajudantes/modelo-falso.ts";
 import {
   abrirConversaDono,
   type CenaDono,
   cenaDono,
   lerComoConta,
+  type MundoLacoDono,
+  montarLacoDono,
   vezDono,
 } from "./ajudantes/modo-dono.ts";
+import { ligarConexao } from "./ajudantes/pagamento.ts";
 
 /**
  * PR G, etapa 2 (briefing b2a-prG-etapa2-aviso-cobranca.md): o resumo do "sim" avisa que mudar a forma
@@ -630,6 +641,20 @@ describe("com banco: o aviso, o sim e a conferência", () => {
     expect(await estadoDoCorte()).toEqual({ preco: 8000, tipo: "fixo", cobra: true });
   });
 
+  it("G7b: cobrancasAvisadas com o id do Corte e um não-uuid é dado_invalido; nada muda", async () => {
+    const cod = await codigoDe("Corte");
+    await rodar("preparar_preco", { itens: [{ servico: cod, tipo: "a_partir_de" }] }, [
+      "corte vira a partir de",
+    ]);
+    const acaoId = await idDaAcaoAberta();
+    await reescreverDados(acaoId, {
+      ...(await dadosDaAcao(acaoId)),
+      cobrancasAvisadas: [c.servico, "não-uuid"],
+    });
+    expect(await sim()).toMatchObject({ ok: true, estado: "falhou", resultado: "dado_invalido" });
+    expect(await estadoDoCorte()).toEqual({ preco: 8000, tipo: "fixo", cobra: true });
+  });
+
   it("G7c: dois serviços cobram e a lista só tem um: ja_alterado, e nenhum dos dois muda", async () => {
     const barbaId = await semearBarba(true, 5000);
     const codCorte = await codigoDe("Corte");
@@ -697,26 +722,169 @@ describe("com banco: o aviso, o sim e a conferência", () => {
     expect(texto).not.toContain("cobrar_online");
   });
 
-  it("G12: o segundo pedido, de forma do Corte, é preparado depois do primeiro sim: o resumo tem o aviso; o segundo sim desliga", async () => {
-    const barbaId = await semearBarba(false, 5000);
-    const codBarba = await codigoDe("Barba");
-    const primeiro = await rodar(
-      "preparar_preco",
-      { itens: [{ servico: codBarba, valor_escrito_pelo_dono: "60", tipo: "manter" }] },
-      ["barba 60"],
-    );
-    expect(primeiro.json.preparado).toBe(true);
-    expect(await sim()).toMatchObject({ ok: true, estado: "confirmada" });
-    expect(await estadoDoServico(barbaId)).toEqual({ preco: 6000, tipo: "fixo", cobra: false });
+  it("G12: a fila do laço: dois pedidos no mesmo turno (horário de sábado e forma do Corte); a cobrança ligada entre a mensagem e o 1º sim faz o 2º resumo, montado depois, trazer o aviso; o 2º sim grava e desliga", async () => {
+    const pedidos = async (m: MundoLacoDono) =>
+      ferramentas([
+        {
+          nome: "preparar_horario",
+          entrada: {
+            dias: ["sabado"],
+            intervalos: [{ inicio: "09:00", fim: "14:00" }],
+            toda_semana: true,
+          },
+        },
+        {
+          nome: "preparar_preco",
+          entrada: {
+            itens: [{ servico: await m.cod("servico", m.c.servico), tipo: "a_partir_de" }],
+          },
+        },
+      ]);
+    const w = await montarLacoDono(a, (m) => [() => pedidos(m)], { esperaDoResumoDaFilaMs: 0 });
+    const lerCorte = async () => {
+      const linhas = await comoDonoAtor(a.dono, w.c.empresa, w.c.conta, async (q) => {
+        const { rows } = await q.query<{
+          preco_centavos: number;
+          tipo_preco: string;
+          cobrar_online: boolean;
+        }>("SELECT preco_centavos, tipo_preco, cobrar_online FROM public.servicos WHERE id = $1", [
+          w.c.servico,
+        ]);
+        return rows;
+      });
+      const l = linhas[0];
+      return {
+        preco: Number(l?.preco_centavos),
+        tipo: String(l?.tipo_preco),
+        cobra: l?.cobrar_online === true,
+      };
+    };
 
-    const codCorte = await codigoDe("Corte");
-    const segundo = await rodar(
-      "preparar_preco",
-      { itens: [{ servico: codCorte, tipo: "a_partir_de" }] },
-      ["corte vira a partir de"],
+    const pedido = await w.enviar("corte a partir de 50 e todo sábado fecho às 14h");
+    expect(pedido.situacao).toBe("respondida");
+    // O horário é o 1º pedido e o Corte o 2º: o resumo do 2º só é montado depois do 1º "sim". A cobrança
+    // liga depois do resumo do 1º pedido e antes do 1º "sim", então o 2º resumo já sai com o aviso.
+    await comoDonoAtor(a.dono, w.c.empresa, w.c.conta, (q) =>
+      q.query("UPDATE public.servicos SET cobrar_online = true WHERE id = $1", [w.c.servico]),
     );
-    expect(String(segundo.json.resumo)).toContain(AVISO_UM);
-    expect(await sim()).toMatchObject({ ok: true, estado: "confirmada" });
+    const precoDoCorte = (await lerCorte()).preco;
+    expect((await lerCorte()).cobra).toBe(true);
+
+    const primeiro = await w.enviar("sim");
+    const respostasDoPrimeiro = primeiro.situacao === "respondida" ? primeiro.respostas : [];
+    expect(respostasDoPrimeiro.some((t) => t.includes(AVISO_UM))).toBe(true);
+
+    await w.enviar("sim");
+    expect(await lerCorte()).toEqual({ preco: precoDoCorte, tipo: "a_partir_de", cobra: false });
+  });
+
+  // Corrida entre o painel e o "sim": a trava da linha do serviço decide quem vai primeiro (R17).
+  it("G13a: o painel liga a cobrança do Corte numa transação aberta; o sim espera; ja_alterado, e nada muda", async () => {
+    await ajustar("UPDATE public.servicos SET cobrar_online = false WHERE id = $1", [c.servico]);
+    const cod = await codigoDe("Corte");
+    const r = await rodar("preparar_preco", { itens: [{ servico: cod, tipo: "a_partir_de" }] }, [
+      "corte vira a partir de",
+    ]);
+    expect(String(r.json.resumo)).not.toContain("cobrar ao reservar");
+    const painel = await abrirTransacaoApp(c.empresa, c.conta);
+    try {
+      await painel.query("UPDATE public.servicos SET cobrar_online = true WHERE id = $1", [
+        c.servico,
+      ]);
+      const exec = sim();
+      exec.catch(() => undefined);
+      await esperarBloqueioPor(a.dono, await pidDe(painel));
+      await painel.query("COMMIT");
+      expect(await exec).toMatchObject({
+        ok: true,
+        estado: "falhou",
+        resultado: "ja_alterado",
+        texto: textoDaFalha("ja_alterado", "mudar_preco"),
+      });
+    } finally {
+      await painel.query("ROLLBACK").catch(() => undefined);
+      await painel.end();
+    }
+    expect(await estadoDoCorte()).toEqual({ preco: 8000, tipo: "fixo", cobra: true });
+    expect(
+      await consulta("SELECT id FROM public.mudancas_config WHERE empresa_id = $1", [c.empresa]),
+    ).toEqual([]);
+    expect(
+      await consulta("SELECT id FROM public.avisos_email WHERE empresa_id = $1", [c.empresa]),
+    ).toEqual([]);
+  });
+
+  // A ligação da cobrança espera a troca de preço do painel e lê o tipo já trocado.
+  it("G13b: o painel põe o Corte a partir de numa transação aberta; ligar a cobrança espera; preco_nao_fixo, sem cobrar", async () => {
+    await ajustar("UPDATE public.servicos SET cobrar_online = false WHERE id = $1", [c.servico]);
+    await ligarConexao(a, c.empresa, { ambiente: "producao" });
+    const painel = await abrirTransacaoApp(c.empresa, c.conta);
+    try {
+      await painel.query("UPDATE public.servicos SET tipo_preco = 'a_partir_de' WHERE id = $1", [
+        c.servico,
+      ]);
+      const ligar = alterarServico(
+        c.empresa,
+        c.conta,
+        c.servico,
+        { nome: "Corte", descricao: null, duracaoMin: 30, precoCentavos: 8000 },
+        { cobrar: true, ambiente: "producao" },
+      );
+      ligar.catch(() => undefined);
+      await esperarBloqueioPor(a.dono, await pidDe(painel));
+      await painel.query("COMMIT");
+      expect(await ligar).toBe("preco_nao_fixo");
+    } finally {
+      await painel.query("ROLLBACK").catch(() => undefined);
+      await painel.end();
+    }
     expect(await estadoDoCorte()).toEqual({ preco: 8000, tipo: "a_partir_de", cobra: false });
+  });
+});
+
+describe("G14. quem chama aplicar (sem banco)", () => {
+  const SRC = fileURLToPath(new URL("../src", import.meta.url));
+
+  function arquivosTs(dir: string): string[] {
+    return readdirSync(dir, { withFileTypes: true }).flatMap((e) => {
+      const caminho = join(dir, e.name);
+      if (e.isDirectory()) {
+        return arquivosTs(caminho);
+      }
+      return e.name.endsWith(".ts") ? [caminho] : [];
+    });
+  }
+
+  it("G14. novo chamador de aplicar: se levar preço de serviço, passe cobrancasAvisadas, senão a cobrança desliga sem aviso", () => {
+    const mensagem =
+      "novo chamador de aplicar: se levar preço de serviço, passe cobrancasAvisadas, senão a cobrança desliga sem aviso";
+    // Fora da definição em mudancas-config.ts, só código (não comentário) pode citar `aplicar`.
+    const chamadas: { arquivo: string; trecho: string }[] = [];
+    for (const caminho of arquivosTs(SRC)) {
+      if (caminho.endsWith(join("db", "mudancas-config.ts"))) {
+        continue;
+      }
+      const linhas = readFileSync(caminho, "utf8").split("\n");
+      for (const [i, linha] of linhas.entries()) {
+        const t = linha.trim();
+        const comentario = t.startsWith("//") || t.startsWith("*") || t.startsWith("/*");
+        if (!comentario && /\baplicar\b/.test(linha)) {
+          const resto = linhas.slice(i).join("\n");
+          chamadas.push({
+            arquivo: caminho.slice(SRC.length + 1),
+            trecho: resto.slice(0, resto.indexOf("});")),
+          });
+        }
+      }
+    }
+    expect(
+      chamadas.map((x) => x.arquivo),
+      mensagem,
+    ).toEqual(["db/modo-dono-acoes.ts", "db/modo-dono-acoes.ts"]);
+    expect(chamadas.map((x) => x.trecho.includes("mudancas.aplicar("))).toEqual([true, true]);
+    expect(
+      chamadas.map((x) => x.trecho.includes("cobrancasAvisadas")),
+      mensagem,
+    ).toEqual([false, true]);
   });
 });

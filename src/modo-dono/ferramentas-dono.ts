@@ -169,7 +169,7 @@ const DEFINICOES_BRUTAS: readonly DefinicaoFerramenta[] = [
   {
     name: "ver_agenda",
     description:
-      "Lista os atendimentos e os bloqueios de um dia (no máximo 40), cada um com um código curto (A1, B2...) e o nome do cliente. Use para 'o que tenho amanhã?'. Sem profissional, mostra todos. Pagamento de cada atendimento: pago true = o cliente já pagou pelo Mercado Pago; aguardando_pagamento = reserva que ainda espera o pagamento; pagamento = outra situação (contestado, devolvido), que NÃO é pago: diga o texto dele. Sem nenhum desses campos, não há pagamento registrado no sistema.",
+      "Lista os atendimentos e os bloqueios de um dia (no máximo 40), cada um com um código curto (A1, B2...) e o nome do cliente. Use para 'o que tenho amanhã?'. Sem profissional, mostra todos. Pagamento de cada atendimento: pago true = o cliente já pagou pelo Mercado Pago; aguardando_pagamento = reserva que ainda espera o pagamento; pagamento = outra situação (contestado, devolvido, devolvido em parte), que NÃO é pago: diga o texto dele. Sem nenhum desses campos, não houve pagamento pelo Mercado Pago. O que foi recebido no local fica em Financeiro, no painel: não diga que o cliente não pagou.",
     input_schema: esquema(
       {
         dia: DIA,

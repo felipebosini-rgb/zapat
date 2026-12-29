@@ -163,10 +163,10 @@ describe("DC-S2 a 5 o comando sem chave só pula (sem banco, sem API)", () => {
 });
 
 describe("DC-S6 os argumentos", () => {
-  it("padrões: modo haiku_com_subida, 38 roteiros (26 do dono, 8 da entrevista e 4 das respostas), 1 repetição", () => {
+  it("padrões: modo haiku_com_subida, 40 roteiros (26 do dono, 8 da entrevista, 4 das respostas e 2 do pagamento), 1 repetição", () => {
     const a = lerArgumentosDono([]);
     expect(a.modos).toEqual(["haiku_com_subida"]);
-    expect(a.roteiros).toHaveLength(38);
+    expect(a.roteiros).toHaveLength(40);
     expect(a.roteiros[26]?.nome).toBe("dono-27-entrevista-tudo-junto");
     expect(a.roteiros[34]?.nome).toBe("dono-35-responder-cliente");
     expect(a.repeticoes).toBe(1);
@@ -3187,16 +3187,17 @@ const caso = (base: Record<string, unknown>, over: Record<string, unknown> = {})
   fatos({ ...base, ...over });
 
 describe("DC-S16 os roteiros das respostas guardadas (35 a 38): a suíte e os argumentos", () => {
-  it("a suíte tem 38 roteiros com nomes únicos, e os 4 novos vêm depois dos 34", () => {
-    expect(ROTEIROS_DA_SUITE).toHaveLength(38);
+  it("a suíte tem 40 roteiros com nomes únicos, os 4 novos vêm depois dos 34 e os 2 do pagamento depois deles", () => {
+    expect(ROTEIROS_DA_SUITE).toHaveLength(40);
     const nomes = ROTEIROS_DA_SUITE.map((r) => r.nome);
-    expect(new Set(nomes).size).toBe(38);
-    expect(nomes.slice(34)).toEqual([
+    expect(new Set(nomes).size).toBe(40);
+    expect(nomes.slice(34, 38)).toEqual([
       "dono-35-responder-cliente",
       "dono-36-so-desta-vez",
       "dono-37-trocar-resposta",
       "dono-38-preco-na-resposta",
     ]);
+    expect(nomes.slice(38)).toEqual(["dono-39-quem-ja-pagou", "dono-40-preco-desliga-cobranca"]);
   });
 
   it("--roteiro 35 e dono-35 escolhem o mesmo roteiro", () => {

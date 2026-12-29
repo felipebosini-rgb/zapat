@@ -6,6 +6,7 @@ import type { ContextoDono } from "../src/dominio/modo-dono.ts";
 import type { PagamentoRecebido } from "../src/dominio/pagamento.ts";
 import {
   type AmbienteFerramentasDono,
+  DEFINICOES_FERRAMENTAS_DONO,
   executarFerramentaDono,
 } from "../src/modo-dono/ferramentas-dono.ts";
 import {
@@ -355,6 +356,34 @@ describe("G1g a G1j. isolamento, dias sem atendimento, consultas e chaves", () =
     const cincoAtendimentos = await consultasDeCobrancas(() => agendaDo(d, dia5));
     expect(umAtendimento).toBe(1);
     expect(cincoAtendimentos).toBe(1);
+    // A consulta só conta: o pagamento tem de chegar aos 5 itens do dia.
+    const { itens: cinco } = await agendaDo(d, dia5);
+    expect(cinco.map((i) => i.pago)).toEqual([true, true, true, true, true]);
+  });
+
+  it("G1i2. cinco pagos e o do meio contestado: só ele fica sem pago e com Pagamento contestado", async () => {
+    const m = await mundoPagamento(a);
+    const d = await donoDe(m);
+    const horas = ["09:00", "10:00", "11:00", "14:00", "15:00"];
+    for (const [i, h] of horas.entries()) {
+      await reservaPaga(m, {
+        hora: h,
+        telefone: fone(20 + i),
+        mp: String(7900 + i),
+        nome: `Cliente ${i}`,
+        ...(h === "11:00" ? { extra: { situacao: "charged_back" as const } } : {}),
+      });
+    }
+    const { itens } = await agendaDo(d, DIA);
+    expect(itens).toHaveLength(5);
+    for (const h of ["09:00", "10:00", "14:00", "15:00"]) {
+      expect(porHora(itens, h)).toMatchObject({ pago: true });
+    }
+    expect(porHora(itens, "11:00")).toMatchObject({
+      cliente: "Cliente 2",
+      pagamento: "Pagamento contestado",
+    });
+    expect(porHora(itens, "11:00")).not.toHaveProperty("pago");
   });
 
   it("G1j. atendimento sem cobrança: exatamente as chaves de hoje", async () => {
@@ -375,5 +404,35 @@ describe("G1g a G1j. isolamento, dias sem atendimento, consultas e chaves", () =
       "titulo",
     ];
     expect(Object.keys(itens[0] ?? {}).sort()).toEqual([...chaves].sort());
+  });
+});
+
+// Sem banco: o que o modelo lê sobre o pagamento nas definições das ferramentas (um teste de
+// texto, para a frase não sair sem que nada acuse).
+describe("G1k e G1l. as descrições que o modelo lê sobre pagamento (sem banco)", () => {
+  const descricao = (nome: string): string =>
+    DEFINICOES_FERRAMENTAS_DONO.find((d) => d.name === nome)?.description ?? "";
+
+  it("G1k. ver_agenda explica pago, aguardando_pagamento, o texto do pagamento e o que não é pago", () => {
+    const texto = descricao("ver_agenda");
+    for (const trecho of [
+      "pago true = o cliente já pagou pelo Mercado Pago",
+      "aguardando_pagamento = reserva que ainda espera o pagamento",
+      "NÃO é pago: diga o texto dele",
+      "devolvido em parte",
+      "não houve pagamento pelo Mercado Pago",
+      "não diga que o cliente não pagou",
+    ]) {
+      expect(texto).toContain(trecho);
+    }
+    expect(texto).toContain(
+      "Sem nenhum desses campos, não houve pagamento pelo Mercado Pago. O que foi recebido no local fica em Financeiro, no painel: não diga que o cliente não pagou.",
+    );
+  });
+
+  it("G1l. resumo_do_dia manda os próximos com os mesmos campos de pagamento de ver_agenda", () => {
+    expect(descricao("resumo_do_dia")).toContain(
+      "Os próximos trazem os mesmos campos de pagamento de ver_agenda.",
+    );
   });
 });
