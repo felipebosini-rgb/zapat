@@ -301,6 +301,11 @@ export function rotuloDoPreco(tipo: TipoPreco, precoCentavos: number): string | 
   return null;
 }
 
+/** Só serviço de preço fixo acima de zero cobra ao reservar (o CHECK do banco diz o mesmo). */
+export function podeCobrarAoReservar(tipo: TipoPreco, precoCentavos: number): boolean {
+  return tipo === "fixo" && precoCentavos > 0;
+}
+
 // ---------------------------------------------------------------------------------------------
 // "A partir de": como a secretária pode dizer o valor mínimo de um serviço (PR B, guarda da R4)
 // ---------------------------------------------------------------------------------------------

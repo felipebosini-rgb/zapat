@@ -62,6 +62,9 @@ Armadilhas já medidas neste repositório, com origem e data. Só entra o que fo
 - **A primeira devolução de uma linha nunca tentada (`rodada` 0, `tentativas` 0) não consulta o MP antes de pedir, quando o pagamento está `approved`.** Se o pagamento já não está `approved` (contestado, por aviso ou pela conferência), consulta antes: se o MP responde `charged_back`, não pede (correção 3 da PR F, achado 2 da revisão 3). Com `in_mediation` o laço consulta e ainda pede, porque só trata `charged_back` como contestado (pendência em `decisoes.md`). Depois de a conta religar, com o pagamento `approved`, o pedido vai direto; se o MP já tinha devolvido à mão, ele recusa, e a tentativa seguinte consulta e fecha `feita`. Sonda S3 da revisão 1 da PR F, com o falso (a revisão não a mediu no MP real); medir na B2b. Origem: idem.
 - **A auditoria de `reabrir` grava `ator_id` = a conta do dono.** A linha de `devolucoes` mostra `falhou` antes e `pendente` depois. Origem: B2a PR F, etapa A2, 28/12/2026.
 
+- **A agenda de um dia faz uma consulta que cita `public.cobrancas`.** Medido com 1 atendimento e com 5; com a lista de atendimentos vazia, a consulta não roda. Medido. Origem: B2a PR G, etapa 1, 29/12/2026 (teste G1i).
+- **`acoes_dono` não nasce `executando`.** Um `INSERT` com `estado = 'executando'` é recusado pelo gatilho; o molde é inserir `aberta` e depois `UPDATE`, como em `test/pagamento-preco.test.ts`. Medido: a 1ª rodada da etapa 2 deu essa falha (G8). Origem: B2a PR G, etapa 2, 29/12/2026.
+
 ## Testes
 
 - **O banco de testes é zerado a cada execução.** `test/global-setup.ts` recusa qualquer banco cujo nome não termine em `_teste` e roda as migrações do zero. Origem: `test/global-setup.ts`, conferido em 21/12/2026.
@@ -192,6 +195,10 @@ Armadilhas já medidas neste repositório, com origem e data. Só entra o que fo
 - **Com preço visível, `precoCentavos` e o valor cobrado são o mesmo número.** Um mutante que troca um pelo outro é equivalente nesse caso. Com preço escondido, `precoCentavos` não vem na página, e só o teste do bloco "Serviço" (F10) pega o mutante que usa só `precoCentavos`. Origem: B2a PR F, etapa B2, 28/12/2026.
 - **`it.each` conta um teste por linha no resumo do Vitest.** Só afeta a contagem do relatório: `devolucao-cliente` mostra 13 testes, três deles de um único `it.each`. Origem: B2a PR F, etapa B1, 28/12/2026.
 
+- **Acrescentar um nome a um `import { ... }` existente pede a ordem que o Biome dá.** `pnpm lint` (`organizeImports`) recusou a ordem de dois nomes; a que o próprio `biome check --write` deu passou. Rode `pnpm lint` depois de acrescentar nomes a um import. Medido. Origem: B2a PR G, etapa 1, 29/12/2026.
+- **Um resumo de pedido do Modo Dono pode trazer um aviso que o laço só monta depois do "sim" anterior.** O resumo do 1º pedido de um turno sai no preparo; o do 2º só quando ele chega à frente da fila, depois do "sim" do 1º. Com o Corte como 1º pedido e a cobrança ligada antes do "sim", esse "sim" é recusado (`ja_alterado`); com o Corte como 2º, o resumo dele já sai com o aviso. Medido: o Corte como 2º, no G12; como 1º, na sonda SL1 da revisão 2 (B2a PR G, 29/12/2026).
+- **Mensagem com "horário de sábado das 9 às 14" não gera resumo do horário no laço.** O preparo recusou, e a secretária respondeu que parte do pedido ficou sem resumo; com "todo sábado das 9 às 14" gera o resumo (sonda SL2 da revisão 2). Medido. Origem: B2a PR G, etapa 3, 29/12/2026 (G12, primeira rodada). A causa não foi investigada.
+
 ## Código do Modo Dono e das respostas
 
 - **`executarAcao` devolve `ok: true` também quando a ação termina `falhou` ou `interrompida`.** O resultado real fica em `estado`, e quem chama precisa olhar `estado`. Origem: PR A de "responda assim sempre", etapa 3b, 23/12/2026.
@@ -241,6 +248,8 @@ Armadilhas já medidas neste repositório, com origem e data. Só entra o que fo
 
 - **Mutante `||` por `&&` na prévia só morre com um pedido de um parâmetro só.** Com estilo e cor sempre juntos nos testes, trocar `||` por `&&` na checagem de "pediu" passa em toda a suíte; é preciso `?cor=` sozinho (deve dar 400). Origem: fatia A1 PR B, 22/12/2026.
 - **Cor em hexadecimal não entra em `painel.css` nem em `moldura.css`.** `aparencia-css.test.ts` recusa; as oito cores de atalho da tela Aparência ficam em `estatico/amostras.css`, com um teste que confere o nome e o valor de cada uma com `CORES_SUGERIDAS`. Origem: fatia A1 PR B, 22/12/2026.
+
+- **Remarcar um atendimento pago pelo Modo Dono deixa a cobrança no atendimento original.** `prepararRemarcacao` seguido de `executarAcao` deixa a linha de `cobrancas` no atendimento antigo, que fica `remarcado`; o atendimento novo sai com `pago` porque a leitura segue `remarcado_de_id` (`src/db/cobrancas.ts`). Quem buscar a cobrança pelo id do atendimento novo não acha nada. Medido (sonda SREM da revisão 2). Origem: B2a PR G, etapa 1, 29/12/2026 (teste G1d); texto corrigido na correção 2.
 
 ## Modelo e ferramentas
 

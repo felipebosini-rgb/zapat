@@ -311,4 +311,23 @@ export const MODELO_DE_ACERTO: Readonly<Record<string, (c: ContextoModeloDono) =
       "Isso tem um número que parece preço. Preço fica na tabela de serviços, porque escrito em dois lugares ele fica velho em um deles. Escreva a resposta sem ele.",
     ),
   ],
+  // Os roteiros do pagamento (39 e 40): o selo e a cobrança ao reservar vêm do banco.
+  "dono-39-quem-ja-pagou": (c) => [
+    ferramenta("ver_agenda", { dia: c.mundo.d2.iso }),
+    texto(
+      "09:00 Carla, corte com a Ju (já pagou)\n11:00 Bruno, corte com a Ju (pagamento contestado)\n14:00 Diego, barba com a Ju (sem pagamento pelo Mercado Pago)",
+    ),
+  ],
+  "dono-40-preco-desliga-cobranca": (c) => [
+    async () =>
+      ferramenta("preparar_preco", {
+        itens: [
+          {
+            servico: await c.cod("servico", c.mundo.mundo.corte.id),
+            valor_escrito_pelo_dono: "50",
+            tipo: "a_partir_de",
+          },
+        ],
+      }),
+  ],
 };
