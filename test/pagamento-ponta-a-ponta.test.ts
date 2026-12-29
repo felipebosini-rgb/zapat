@@ -259,7 +259,7 @@ describe("E3. o mesmo POST duas vezes em paralelo", () => {
       DIA,
       sp(DIA, "10:00"),
       pedido,
-      { nome: NOME_CLIENTE, whatsapp: fone(1) },
+      { nome: NOME_CLIENTE, whatsapp: fone(1), condicao: "8000-online" },
     );
     const [primeiro, segundo] = await Promise.all([
       postarMarcar(s, m.codigo, campos),

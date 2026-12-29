@@ -40,6 +40,8 @@ export interface CamposMarcar {
   readonly dia: string;
   readonly inicio: string;
   readonly pedido: string;
+  /** O texto da condição que a página mostrou (`""`, `"8000-local"` ou `"8000-online"`). */
+  readonly condicao: string;
   readonly nome: string;
   readonly whatsapp: string;
   readonly site: string;
@@ -59,6 +61,7 @@ export function camposMarcar(
     dia: d,
     inicio: inicio.toISOString(),
     pedido,
+    condicao: "",
     nome: "Maria Souza",
     whatsapp: "(11) 98888-7777",
     site: "",
@@ -100,7 +103,10 @@ export async function marcarPelaTela(
   const resposta = await postarMarcar(
     s,
     m.codigo,
-    camposMarcar(m, d, inicio, oculto(revisao.body, "pedido"), extra),
+    camposMarcar(m, d, inicio, oculto(revisao.body, "pedido"), {
+      condicao: oculto(revisao.body, "condicao"),
+      ...extra,
+    }),
   );
   return { resposta, token: tokenDoLocation(resposta) };
 }

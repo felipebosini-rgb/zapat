@@ -6,6 +6,7 @@ import {
   lerTextoObrigatorio,
 } from "../dominio/agenda.ts";
 import { ATOR_LINK_PUBLICO } from "../dominio/atores.ts";
+import { condicaoQueAPaginaMostra, textoDaCondicao } from "../dominio/condicao-mostrada.ts";
 import type { EmpresaId } from "../dominio/empresa-id.ts";
 import {
   type AmbienteMp,
@@ -36,7 +37,11 @@ import {
   propostosDoClienteNaTransacao,
 } from "./cobrancas.ts";
 import { type ComEmpresa, comEmpresa as comEmpresaPadrao, type Transacao } from "./com-empresa.ts";
-import { horarioLivreNaTransacao, servicoDoProfissionalNaTransacao } from "./disponibilidade.ts";
+import {
+  horarioLivreNaTransacao,
+  type ServicoDoProfissional,
+  servicoDoProfissionalNaTransacao,
+} from "./disponibilidade.ts";
 
 /**
  * Marcar, ler, cancelar e remarcar PELO LINK PÚBLICO (fatia 1.3d). Roda SEM sessão: a rota acha a
@@ -47,7 +52,9 @@ import { horarioLivreNaTransacao, servicoDoProfissionalNaTransacao } from "./dis
  *  - este módulo NUNCA importa a agenda interna do painel, a configuração, o pool nem `pg`: o link
  *    não recebe o motivo de uma recusa. O único teste de horário é "o instante está na lista de
  *    livres da empresa", o MESMO predicado da grade pública. Os resultados são tipos fechados, sem
- *    campo de motivo da agenda: o "não" é sempre o mesmo "indisponível";
+ *    campo de motivo da agenda: o "não" é sempre o mesmo "indisponível". Única exceção:
+ *    `condicao_mudou`, que diz respeito ao preço mostrado do serviço público, não à agenda nem ao
+ *    telefone;
  *  - cifra (nome do agendamento, nome e telefone do cliente) e calcula o índice cego, mas NUNCA lê
  *    texto cifrado de volta: a página de gestão não mostra nome nem telefone, remarcar copia os
  *    bytes e cancelar não grava justificativa;
@@ -107,7 +114,24 @@ export type ResultadoMarcacaoLink =
       readonly repetido: boolean;
       readonly pagamento: { readonly cobrancaId: string } | null;
     }
-  | { readonly ok: false };
+  | { readonly ok: false; readonly motivo?: "condicao_mudou" };
+
+/**
+ * O que a página de confirmar mostrou quando a pessoa reservou. `condicao` é o texto que o formulário
+ * trouxe (ver `textoDaCondicao`): só é comparado, nunca gravado nem devolvido. `mostrarPrecos` vem
+ * de `marcacaoDoLink`, nunca da requisição.
+ */
+export interface VistoNaPagina {
+  readonly condicao: string;
+  readonly mostrarPrecos: boolean;
+}
+
+/**
+ * "Não viu preço", usado quando o argumento `visto` não vem. No serviço que cobra ao reservar, quem
+ * esquece o argumento é recusado (a condição dele não é vazia). No que não cobra, nada é conferido,
+ * mesmo que a empresa mostre preços: quem chama tem de passar `visto`.
+ */
+const VISTO_AUSENTE: VistoNaPagina = { condicao: "", mostrarPrecos: false };
 
 export interface DestinoRemarcacaoLink {
   readonly profissionalId: string;
@@ -204,11 +228,19 @@ export interface LinkMarcacao {
    * inválido, empresa inativa, 2 futuros do telefone pelo link, serviço ou profissional que não
    * valem, ou horário que a grade pública não mostraria como livre. `token` (128 bits, gerado pela
    * rota) vira o link de gestão; repetir o mesmo token devolve `repetido: true` sem gravar de novo.
+   *
+   * `visto` é a condição que a página de confirmar mostrou. Se o serviço agora mostra outra (preço
+   * mudou, passou a cobrar), recusa com `motivo: "condicao_mudou"`. Essa conferência vem antes de
+   * qualquer consulta que dependa do telefone (limite de futuros), para que a resposta não diga se o
+   * telefone já tem agendamentos. Quando ela recusa, espera a trava do profissional antes de
+   * responder, e volta `repetido` se o clique gêmeo já gravou a reserva. Sem o argumento, vale
+   * "não viu preço", que é recusado no serviço que cobra.
    */
   marcarPeloLink(
     empresaId: EmpresaId,
     dados: DadosMarcacaoLink,
     token: string,
+    visto?: VistoNaPagina,
   ): Promise<ResultadoMarcacaoLink>;
   /** O horário está livre no link? Mesmo predicado de `marcarPeloLink` (sem gravar nada). */
   horarioLivreNoLink(empresaId: EmpresaId, consulta: ConsultaHorarioLink): Promise<boolean>;
@@ -505,11 +537,30 @@ export function criarLinkMarcacao({
   }
 
   /**
+   * A condição que a página mostraria agora para este serviço é diferente da que o formulário trouxe?
+   * Verdadeiro = mudou. Mesma regra da página (`condicaoQueAPaginaMostra`), com a conexão de cobrança deste link.
+   */
+  function condicaoMudou(servico: ServicoDoProfissional, visto: VistoNaPagina): boolean {
+    const agora = textoDaCondicao(
+      condicaoQueAPaginaMostra({
+        ...servico,
+        mostrarPrecos: visto.mostrarPrecos,
+        haPagamentoNoServidor: cobrancaDisponivel,
+      }),
+    );
+    return agora !== visto.condicao;
+  }
+
+  /**
    * Passos da marcação, dentro do SAVEPOINT. Ordem das travas: cliente (trava consultiva), conexão
    * do Mercado Pago (`FOR SHARE`, só se o serviço cobra online), profissional (`FOR UPDATE`). O
    * serviço é lido ANTES da trava do profissional (sem trava) para saber se a conexão é necessária,
    * e relido depois dela: se `cobrar_online` mudou entre as duas leituras, recusa. `"recusado"` desfaz
    * tudo o que foi gravado (inclusive o cliente novo).
+   *
+   * 2ª conferência da condição: na releitura do serviço, depois da trava do profissional. É a linha
+   * cujo preço vai ao `INSERT` e à cobrança; não se lê de novo depois dela. `"condicao_mudou"` desfaz
+   * tudo, como a recusa.
    */
   async function gravarMarcacao(
     tx: Transacao,
@@ -519,7 +570,8 @@ export function criarLinkMarcacao({
     cliente: ClienteCifrado,
     nomeCifrado: Buffer,
     hash: Buffer,
-  ): Promise<"recusado" | { readonly cobrancaId: string | null }> {
+    visto: VistoNaPagina,
+  ): Promise<"recusado" | "condicao_mudou" | { readonly cobrancaId: string | null }> {
     try {
       // Cliente na mesma transação: se a marcação for recusada abaixo, o cadastro é desfeito.
       const achado = await acharOuCriarClienteNaTransacao(tx, empresaId, cliente);
@@ -567,7 +619,13 @@ export function criarLinkMarcacao({
         return "recusado";
       }
       const servico = await servicoDoProfissionalNaTransacao(tx, ids.servicoId, ids.profissionalId);
-      if (servico === null || servico.cobrarOnline !== antes.cobrarOnline) {
+      if (servico === null) {
+        return "recusado";
+      }
+      if (condicaoMudou(servico, visto)) {
+        return "condicao_mudou";
+      }
+      if (servico.cobrarOnline !== antes.cobrarOnline) {
         return "recusado";
       }
       if (
@@ -631,7 +689,7 @@ export function criarLinkMarcacao({
   }
 
   return {
-    async marcarPeloLink(empresaId, dados, token) {
+    async marcarPeloLink(empresaId, dados, token, visto = VISTO_AUSENTE) {
       const servicoId = lerUuid(dados.servicoId);
       const profissionalId = lerUuid(dados.profissionalId);
       const nome = lerTextoObrigatorio(dados.nome, CLIENTE_NOME_MAX);
@@ -682,6 +740,19 @@ export function criarLinkMarcacao({
           if (!(await travarEmpresaAtiva(tx, empresaId))) {
             return negado();
           }
+          // 1ª conferência da condição, antes de qualquer consulta que dependa do telefone (limite de
+          // futuros) e antes do SAVEPOINT. Se mudou, espera a trava do profissional: o clique gêmeo
+          // pode ter passado desta conferência e ainda não ter gravado; sem a espera, este clique
+          // diria "nada foi reservado" com a reserva feita. Não toma outra trava depois dela.
+          const lido = await servicoDoProfissionalNaTransacao(tx, servicoId, profissionalId);
+          if (lido !== null && condicaoMudou(lido, visto)) {
+            await tx.query("SELECT 1 FROM public.profissionais WHERE id = $1 FOR UPDATE", [
+              profissionalId,
+            ]);
+            return (await tokenJaGravado(tx, hash))
+              ? repetido()
+              : { ok: false, motivo: "condicao_mudou" };
+          }
           await tx.query("SAVEPOINT marcacao_link");
           const gravou = await gravarMarcacao(
             tx,
@@ -691,8 +762,9 @@ export function criarLinkMarcacao({
             cliente,
             nomeCifrado,
             hash,
+            visto,
           );
-          if (gravou !== "recusado") {
+          if (gravou !== "recusado" && gravou !== "condicao_mudou") {
             return {
               ok: true,
               token,
@@ -702,7 +774,10 @@ export function criarLinkMarcacao({
           }
           await tx.query("ROLLBACK TO SAVEPOINT marcacao_link");
           // READ COMMITTED: a consulta nova enxerga o gêmeo do duplo clique que acabou de confirmar.
-          return (await tokenJaGravado(tx, hash)) ? repetido() : negado();
+          if (await tokenJaGravado(tx, hash)) {
+            return repetido();
+          }
+          return gravou === "condicao_mudou" ? { ok: false, motivo: "condicao_mudou" } : negado();
         },
         true,
       );
@@ -1048,8 +1123,8 @@ const padrao = (): LinkMarcacao =>
   criarLinkMarcacao({ comEmpresa: comEmpresaPadrao, cofre: obterCofre() });
 
 /** Marca pelo link, com o cofre e o pool da aplicação. */
-export const marcarPeloLink: LinkMarcacao["marcarPeloLink"] = (empresaId, dados, token) =>
-  padrao().marcarPeloLink(empresaId, dados, token);
+export const marcarPeloLink: LinkMarcacao["marcarPeloLink"] = (empresaId, dados, token, visto) =>
+  padrao().marcarPeloLink(empresaId, dados, token, visto);
 
 /** O horário está livre no link? Com o cofre e o pool da aplicação. */
 export const horarioLivreNoLink: LinkMarcacao["horarioLivreNoLink"] = (empresaId, consulta) =>

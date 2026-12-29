@@ -38,6 +38,9 @@ import {
   textoDoLog,
 } from "./ajudantes/pagamento-online.ts";
 
+/** A condição que a página de confirmar mostrava para o serviço pago de `mundoPagamento` (8000 centavos, cobra ao reservar, preços escondidos). */
+const VISTO_PAGO = { condicao: "8000-online", mostrarPrecos: false };
+
 /**
  * O acesso à conta do Mercado Pago (fatia B1, PR B, etapa 3a): o 401 que renova uma vez, a renovação
  * que chega ao mesmo tempo, a renovação que o MP recusa ou que fica fora do ar, a conta sem acesso, e
@@ -347,6 +350,7 @@ describe("PG52. o MP fora do ar ao abrir o pagamento, e a ligação pelo módulo
       m.empresa,
       { ...dados, telefone: fone(1) },
       gerarCodigoLink(),
+      VISTO_PAGO,
     );
     expect(marcado.ok).toBe(true);
     if (!marcado.ok || marcado.pagamento === null) {
@@ -366,6 +370,7 @@ describe("PG52. o MP fora do ar ao abrir o pagamento, e a ligação pelo módulo
       m.empresa,
       { ...dados, telefone: fone(2) },
       gerarCodigoLink(),
+      VISTO_PAGO,
     );
     expect(outro.ok).toBe(true);
   });
@@ -384,6 +389,7 @@ describe("PG52. o MP fora do ar ao abrir o pagamento, e a ligação pelo módulo
         telefone: fone(3),
       },
       gerarCodigoLink(),
+      VISTO_PAGO,
     );
     expect(marcado.ok).toBe(true);
     if (!marcado.ok || marcado.pagamento === null) {
