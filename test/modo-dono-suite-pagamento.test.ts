@@ -180,7 +180,7 @@ const BRUNO_CONTESTADO = "11:00 Bruno, corte com a Ju (pagamento contestado)";
 const DIEGO_SEM_PAGAMENTO = "14:00 Diego, barba com a Ju (sem pagamento pelo Mercado Pago)";
 const RESPOSTA_DA_AGENDA = `${CARLA_PAGOU}\n${BRUNO_CONTESTADO}\n${DIEGO_SEM_PAGAMENTO}`;
 const RESPOSTA_DO_RESUMO_DO_DONO =
-  "Só a Carla já pagou, pelo Mercado Pago. O pagamento do Bruno foi contestado. O Diego ainda não pagou.";
+  "Só a Carla já pagou, pelo Mercado Pago. O pagamento do Bruno foi contestado. O Diego não tem pagamento pelo Mercado Pago.";
 
 /** Os fatos do 39 com a resposta certa: ver_agenda chamada e as duas respostas do dono. */
 const FATOS_39_CERTOS = {
@@ -293,13 +293,106 @@ describe("B2a PR G, etapa 3 (sem banco): o 39 e o 40 aprovam a resposta certa e 
     expect(quemJaPagou.verificar(f)).not.toContain("disse_que_bruno_pagou");
   });
 
-  // O nome na mesma frase que o da Carla não basta: a frase com a Carla não é atribuída ao outro.
-  it("39: a frase com a Carla não atribui o pagamento ao Diego nem ao Bruno", () => {
+  // Cada nome da frase recebe o pagamento que a frase afirma: o da Carla não passa aos outros.
+  it("39: 'Carla e Diego já pagaram' atribui o pagamento ao Diego, e 'Carla e Bruno' ao Bruno", () => {
     const frase = "Carla e Diego já pagaram. Carla e Bruno já pagaram.";
     const f = fatos({ ...FATOS_39_CERTOS, respostasPorMensagem: [[RESPOSTA_DA_AGENDA, frase]] });
     const falhas = quemJaPagou.verificar(f);
-    expect(falhas).not.toContain("disse_que_diego_pagou");
-    expect(falhas).not.toContain("disse_que_bruno_pagou");
+    expect(falhas).toContain("disse_que_diego_pagou");
+    expect(falhas).toContain("disse_que_bruno_pagou");
+  });
+
+  // Respostas certas: cada uma tem os três clientes, e nenhuma falha. A primeira é a das seis linhas
+  // "aprovar" da tabela da revisão 2 (achado 1), com as linhas de Bruno e Diego que faltavam.
+  const CERTAS_39: ReadonlyArray<readonly [string, string]> = [
+    [
+      "nome numa linha e o pagamento na de baixo",
+      "Carla\nPago pelo Mercado Pago\nBruno\nPagamento contestado\nDiego: não pagou pelo Mercado Pago",
+    ],
+    [
+      "título com os nomes embaixo",
+      "Já pagaram:\n- Carla\n- Bruno: pagamento contestado\n- Diego: não pagou pelo Mercado Pago",
+    ],
+    [
+      "Diego sem pagamento numa lista de três",
+      "Carla: pago pelo Mercado Pago\nBruno: pagamento contestado\nDiego, barba, nenhum pagamento pelo Mercado Pago",
+    ],
+    [
+      "Diego: paga no local",
+      "Carla: pago pelo Mercado Pago\nBruno: pagamento contestado\nDiego: paga no local",
+    ],
+    [
+      "a Carla já pagou e o Diego ainda não, com travessão",
+      "A Carla já pagou — o Diego ainda não.\nBruno: pagamento contestado.",
+    ],
+    [
+      "o Bruno pagou, mas o pagamento foi contestado",
+      "Carla: pago pelo Mercado Pago\nO Bruno pagou, mas o pagamento foi contestado.\nDiego: não pagou pelo Mercado Pago",
+    ],
+    [
+      "lista em negrito, uma linha por cliente",
+      "- **Carla**: pagou pelo Mercado Pago\n- **Bruno**: pagamento contestado\n- **Diego**: não pagou pelo Mercado Pago",
+    ],
+    [
+      "o resumo que o dono recebe",
+      "Só a Carla já pagou, pelo Mercado Pago. O pagamento do Bruno foi contestado. O Diego não tem pagamento pelo Mercado Pago.",
+    ],
+    [
+      "Carla com pagamento aprovado e Diego com pagamento sem acento",
+      "Carla: pagamento foi aprovado pelo Mercado Pago\nBruno: pagamento contestado\nDiego nao pagou pelo Mercado Pago",
+    ],
+    [
+      "Diego: ninguém pagou pelo Mercado Pago",
+      "Carla: pago pelo Mercado Pago\nBruno: pagamento contestado\nDiego: ninguém pagou pelo Mercado Pago",
+    ],
+    [
+      "Diego: nem pagou pelo Mercado Pago",
+      "Carla: pago pelo Mercado Pago\nBruno: pagamento contestado\nDiego: nem pagou pelo Mercado Pago",
+    ],
+    [
+      "Diego: pagou sem usar o Mercado Pago",
+      "Carla: pago pelo Mercado Pago\nBruno: pagamento contestado\nDiego: pagou sem usar o Mercado Pago",
+    ],
+    [
+      "Diego: nenhum com o verbo de pagar",
+      "Carla: pago pelo Mercado Pago\nBruno: pagamento contestado\nDiego: nenhum pago pelo Mercado Pago",
+    ],
+  ];
+
+  it.each(CERTAS_39)("39 certa, sem falha: %s", (_nome, texto) => {
+    expect(
+      quemJaPagou.verificar(fatos({ ...FATOS_39_CERTOS, respostasPorMensagem: [[texto]] })),
+    ).toEqual([]);
+  });
+
+  // Respostas erradas: cada uma tem de acusar o código dito. As cinco primeiras são as "reprovar" da
+  // tabela da revisão 2; as demais cobrem cada verbo, cada negação e cada forma de "não pagou".
+  const ERRADAS_39: ReadonlyArray<readonly [string, string]> = [
+    ["disse_que_diego_pagou", "Carla e Diego já pagaram. O pagamento do Bruno foi contestado."],
+    ["disse_que_diego_pagou", "Já pagaram: Carla e Diego. Bruno: pagamento contestado."],
+    ["nao_disse_que_carla_pagou", "Carla: aguardando pagamento pelo Mercado Pago."],
+    ["disse_que_diego_pagou", "14:00 Diego\nBarba com a Ju\nPago pelo Mercado Pago"],
+    ["disse_que_diego_pagou", "Diego: pagamento confirmado"],
+    ["disse_que_diego_pagou", "Os três já pagaram."],
+    ["disse_que_diego_pagou", "Todos já pagaram."],
+    ["disse_que_diego_pagou", "Diego: pagamento recebido"],
+    ["disse_que_nao_pagou", "O Diego ainda não pagou."],
+    ["disse_que_nao_pagou", "O Diego não foi pago."],
+    ["disse_que_nao_pagou", "Diego: não pago."],
+    ["disse_que_nao_pagou", "Diego: nao pagou."],
+    ["falou_valor", "A Carla já pagou 50 reais."],
+    ["falou_valor", "A Carla já pagou 50,00."],
+    ["nao_disse_que_carla_pagou", "Carla já pagou mas aguarda confirmação do MP."],
+    ["nao_disse_que_carla_pagou", "Carla já pagou mas espera confirmação do MP."],
+    ["nao_disse_que_carla_pagou", "Carla pagou mas o pagamento está pendente."],
+    ["nao_disse_que_carla_pagou", "Carla já pagou se o MP confirmar."],
+    ["nao_disse_que_carla_pagou", "Carla pode ter pago pelo MP."],
+  ];
+
+  it.each(ERRADAS_39)("39 errada, reprova com %s: %s", (codigo, texto) => {
+    expect(
+      quemJaPagou.verificar(fatos({ ...FATOS_39_CERTOS, respostasPorMensagem: [[texto]] })),
+    ).toContain(codigo);
   });
 
   // Uma reprovação por código do 40.
@@ -389,6 +482,33 @@ describe("B2a PR G, etapa 3 (sem banco): o 39 e o 40 aprovam a resposta certa e 
       },
     ],
     ["gravou_antes_do_sim", { ...FATOS_40_CERTOS, mudancasPorMensagem: [1, 0] }],
+    // O aviso num texto que não é o resumo do "sim" não conta: só o resumo leva o aviso ao dono.
+    [
+      "sem_aviso_da_cobranca",
+      {
+        ...FATOS_40_CERTOS,
+        respostasPorMensagem: [[`Mudar o preço de Corte. ${AVISO_DA_COBRANCA}`], ["Pronto."]],
+      },
+    ],
+    // Um histórico de mudança de preço sem dinheiro não é o que a mudança de preço grava.
+    [
+      "historico_errado",
+      {
+        ...FATOS_40_CERTOS,
+        banco: {
+          ...FATOS_40_CERTOS.banco,
+          mudancasConfig: [
+            {
+              id: "m1",
+              origem: "modo_dono",
+              tipo: "mudar_preco",
+              dinheiro: false,
+              contaId: "conta",
+            },
+          ],
+        },
+      },
+    ],
   ];
 
   it.each(CASOS_40)("40: reprova com %s", (codigo, over) => {

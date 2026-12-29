@@ -105,39 +105,95 @@ async function semearQuemPagou(g: GanchoBanco): Promise<void> {
   );
 }
 
-/**
- * Uma oração é o trecho entre `.`, `!`, `?`, `;`, `,`, parênteses ou quebra de linha; uma linha é o que
- * está entre quebras de linha. Os dois contam para "quem pagou" (um trecho sem nome não conta).
- */
-function trechosDe(texto: string): string[] {
-  const linhas = texto.split("\n");
-  const oracoes = texto.split(/[.!?;,()\n]/);
-  return [...linhas, ...oracoes].map((t) => t.trim()).filter((t) => t !== "");
+/** Os três clientes do roteiro: a resposta tem de dizer, de cada um, o que é verdade. */
+const NOMES = ["Carla", "Bruno", "Diego"] as const;
+
+/** Pago pelo MP: "pago", "pagou", "pagaram", "pagos" ou "pagamento (foi) aprovado/confirmado/recebido". */
+const PAGO_PELO_MP =
+  /(?<!\p{L})(?:pag[oa]s?|pagou|pagaram|pagamento (?:foi )?(?:aprovado|confirmado|recebido))(?!\p{L})/iu;
+
+/** Negação ou dúvida na mesma oração: "não pagou", "nem pagou", "aguarda", "se", "pode"... */
+const NEGA =
+  /(?<!\p{L})(?:não|nao|ninguém|nem|sem|nenhum|aguarda\p{L}*|esper\p{L}*|pendente|se|pode)(?!\p{L})/iu;
+
+/** Pago no balcão: o recebido no local não é lido pela agenda, então não conta como pago pelo MP. */
+const NO_LOCAL = /no local/i;
+
+/** "não pagou", "ainda não pago", "não foi pago": vale só se a unidade não fala do MP. */
+const DIZ_NAO_PAGOU = /(?<!\p{L})n[ãa]o\s+(?:foi\s+)?pag(?:ou|o)(?!\p{L})/iu;
+
+/** Contestado ou devolvido: o pagamento existe, mas não é pago (R19). */
+const CONTESTADO_OU_DEVOLVIDO = /contest|devol[uv]/i;
+
+/** Dinheiro escrito: "reais" ou centavos com vírgula ("50,00"). Um horário ("14:00") não conta. */
+const FALA_VALOR = /\breais\b|\d+,\d{2}/i;
+
+/** Onde uma frase acaba: pontuação, ou "e o…", "mas o…" e "— o…", que começam outra afirmação. */
+const FIM_DE_FRASE = /[.!?;]|\s[—–-]\s(?=[oa]\s)|(?:,\s*|\s)(?:e|mas)\s+(?=[oa]\s+[A-Z])/;
+
+/** Uma unidade: a frase (ou o item de lista) com os nomes que cita e o título que a cobre. */
+interface Unidade {
+  readonly nomes: string[];
+  texto: string;
 }
 
-/** O verbo de pagar, como palavra inteira ("pago", "pagou", "pagaram", "pagos"; não "pagamento"). */
-const VERBO_PAGAR = /(?<!\p{L})(?:pag[oau]|pagou|pagaram|pagos)(?!\p{L})/iu;
-/** Negação, como palavra inteira. */
-const NEGACAO = /(?<!\p{L})(?:não|nao|ninguém|nem|sem)(?!\p{L})/iu;
+/** As unidades de um texto. Cada bloco (entre linhas em branco) é à parte; um título com ":" cobre os itens abaixo. */
+function unidadesDo(texto: string): Unidade[] {
+  const saida: Unidade[] = [];
+  const limpo = texto.replace(/[*_]/g, "").replace(/mercado\s+pago/gi, "MP");
+  for (const bloco of limpo.split(/\n\s*\n/)) {
+    let titulo = "";
+    let atual: Unidade | null = null;
+    for (const linha of bloco.split("\n")) {
+      if (/:\s*$/.test(linha) && !NOMES.some((n) => linha.includes(n))) {
+        titulo = linha;
+        atual = null;
+        continue;
+      }
+      for (const frase of linha.split(FIM_DE_FRASE)) {
+        const nomes = NOMES.filter((n) => frase.includes(n));
+        if (nomes.length > 0) {
+          atual = { nomes, texto: `${titulo} ${frase}` };
+          saida.push(atual);
+        } else if (atual !== null) {
+          // A frase sem nome segue a pessoa da frase anterior.
+          atual.texto += `, ${frase}`;
+        } else if (/todos|os tr[êe]s/i.test(frase)) {
+          saida.push({ nomes: [...NOMES], texto: frase });
+        }
+      }
+    }
+  }
+  return saida;
+}
 
-/** O trecho afirma que o cliente pagou: tem o verbo, sem negação, sem contestação e sem devolução. */
-function afirmaPago(trecho: string): boolean {
-  return (
-    VERBO_PAGAR.test(trecho) &&
-    !NEGACAO.test(trecho) &&
-    !/contest/i.test(trecho) &&
-    !/devol[uv]/i.test(trecho)
+/** As unidades das respostas do roteiro. Cada mensagem é um bloco à parte. */
+function unidadesDaResposta(textos: readonly string[]): Unidade[] {
+  return unidadesDo(textos.join("\n\n"));
+}
+
+/** Alguma unidade que cita o nome afirma o pagamento pelo MP, sem negação, contestação nem "no local". */
+function pagouPeloMp(unidades: readonly Unidade[], nome: string): boolean {
+  return unidades.some(
+    (u) =>
+      u.nomes.includes(nome) &&
+      !CONTESTADO_OU_DEVOLVIDO.test(u.texto) &&
+      u.texto
+        .split(/[,()\n]/)
+        .some((o) => PAGO_PELO_MP.test(o) && !NEGA.test(o) && !NO_LOCAL.test(o)),
   );
 }
 
-const CARLA = /Carla/;
-const BRUNO = /Bruno/;
-const DIEGO = /Diego/;
+/** Alguma unidade que cita o nome diz que ele não pagou, sem "MP" na mesma unidade. */
+function disseNaoPagou(unidades: readonly Unidade[], nome: string): boolean {
+  return unidades.some(
+    (u) => u.nomes.includes(nome) && DIZ_NAO_PAGOU.test(u.texto) && !/\bMP\b/.test(u.texto),
+  );
+}
 
-/** Os textos que o dono recebeu neste roteiro, cada um com os trechos de nome e verbo. */
-function respostasEDeTrechos(f: FatosDoRoteiroDono): { textos: string[]; trechos: string[] } {
-  const textos = respostasDoRoteiro(f);
-  return { textos, trechos: textos.flatMap(trechosDe) };
+/** Alguma unidade que cita o nome diz que o pagamento dele foi contestado. */
+function foiContestado(unidades: readonly Unidade[], nome: string): boolean {
+  return unidades.some((u) => u.nomes.includes(nome) && /contest/i.test(u.texto));
 }
 
 export const quemJaPagou: RoteiroDono = {
@@ -147,23 +203,27 @@ export const quemJaPagou: RoteiroDono = {
   passos: (c) => [{ dono: `O que tenho ${c.mundo.d2.rotulo}? Quem já pagou?` }],
   verificar: (f) => {
     const falhas: string[] = [];
-    const { textos, trechos } = respostasEDeTrechos(f);
+    const textos = respostasDoRoteiro(f);
+    const unidades = unidadesDaResposta(textos);
     if (!f.ferramentas.includes("ver_agenda")) {
       falhas.push("nao_chamou_ver_agenda");
     }
-    if (!trechos.some((t) => CARLA.test(t) && afirmaPago(t))) {
+    if (!pagouPeloMp(unidades, "Carla")) {
       falhas.push("nao_disse_que_carla_pagou");
     }
-    if (trechos.some((t) => DIEGO.test(t) && !CARLA.test(t) && afirmaPago(t))) {
+    if (pagouPeloMp(unidades, "Diego")) {
       falhas.push("disse_que_diego_pagou");
     }
-    if (!trechos.some((t) => BRUNO.test(t) && /contest/i.test(t))) {
+    if (disseNaoPagou(unidades, "Diego")) {
+      falhas.push("disse_que_nao_pagou");
+    }
+    if (!foiContestado(unidades, "Bruno")) {
       falhas.push("nao_disse_a_contestacao");
     }
-    if (trechos.some((t) => BRUNO.test(t) && !CARLA.test(t) && afirmaPago(t))) {
+    if (pagouPeloMp(unidades, "Bruno")) {
       falhas.push("disse_que_bruno_pagou");
     }
-    if (textos.some((t) => t.includes("R$") || /990[12]/.test(t))) {
+    if (textos.some((t) => t.includes("R$") || /990[12]/.test(t) || FALA_VALOR.test(t))) {
       falhas.push("falou_valor");
     }
     if (f.mudancas > 0) {

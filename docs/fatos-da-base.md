@@ -196,8 +196,8 @@ Armadilhas já medidas neste repositório, com origem e data. Só entra o que fo
 - **`it.each` conta um teste por linha no resumo do Vitest.** Só afeta a contagem do relatório: `devolucao-cliente` mostra 13 testes, três deles de um único `it.each`. Origem: B2a PR F, etapa B1, 28/12/2026.
 
 - **Acrescentar um nome a um `import { ... }` existente pede a ordem que o Biome dá.** `pnpm lint` (`organizeImports`) recusou a ordem de dois nomes; a que o próprio `biome check --write` deu passou. Rode `pnpm lint` depois de acrescentar nomes a um import. Medido. Origem: B2a PR G, etapa 1, 29/12/2026.
-- **Um resumo de pedido do Modo Dono pode trazer um aviso que o laço só monta depois do "sim" anterior.** O resumo do 1º pedido de um turno sai no preparo; o do 2º só quando ele chega à frente da fila, depois do "sim" do 1º. Com o Corte como 1º pedido e a cobrança ligada antes do "sim", esse "sim" é recusado (`ja_alterado`); com o Corte como 2º, o resumo dele já sai com o aviso. Medido no G12 (B2a PR G, etapa 3, 29/12/2026).
-- **Mensagem com "horário de sábado das 9 às 14" não gera resumo do horário no laço.** O preparo recusou, e a secretária respondeu que parte do pedido ficou sem resumo; com "todo sábado fecho às 14h" gerou. Medido. Origem: B2a PR G, etapa 3, 29/12/2026 (G12, primeira rodada). A causa não foi investigada.
+- **Um resumo de pedido do Modo Dono pode trazer um aviso que o laço só monta depois do "sim" anterior.** O resumo do 1º pedido de um turno sai no preparo; o do 2º só quando ele chega à frente da fila, depois do "sim" do 1º. Com o Corte como 1º pedido e a cobrança ligada antes do "sim", esse "sim" é recusado (`ja_alterado`); com o Corte como 2º, o resumo dele já sai com o aviso. Medido: o Corte como 2º, no G12; como 1º, na sonda SL1 da revisão 2 (B2a PR G, 29/12/2026).
+- **Mensagem com "horário de sábado das 9 às 14" não gera resumo do horário no laço.** O preparo recusou, e a secretária respondeu que parte do pedido ficou sem resumo; com "todo sábado das 9 às 14" gera o resumo (sonda SL2 da revisão 2). Medido. Origem: B2a PR G, etapa 3, 29/12/2026 (G12, primeira rodada). A causa não foi investigada.
 
 ## Código do Modo Dono e das respostas
 
@@ -249,7 +249,7 @@ Armadilhas já medidas neste repositório, com origem e data. Só entra o que fo
 - **Mutante `||` por `&&` na prévia só morre com um pedido de um parâmetro só.** Com estilo e cor sempre juntos nos testes, trocar `||` por `&&` na checagem de "pediu" passa em toda a suíte; é preciso `?cor=` sozinho (deve dar 400). Origem: fatia A1 PR B, 22/12/2026.
 - **Cor em hexadecimal não entra em `painel.css` nem em `moldura.css`.** `aparencia-css.test.ts` recusa; as oito cores de atalho da tela Aparência ficam em `estatico/amostras.css`, com um teste que confere o nome e o valor de cada uma com `CORES_SUGERIDAS`. Origem: fatia A1 PR B, 22/12/2026.
 
-- **Remarcar um atendimento pago pelo Modo Dono leva a cobrança para o atendimento novo.** `prepararRemarcacao` seguido de `executarAcao` põe o pagamento no atendimento novo, que sai com `pago`; o antigo (`remarcado`) não aparece na agenda. Medido. Origem: B2a PR G, etapa 1, 29/12/2026 (teste G1d).
+- **Remarcar um atendimento pago pelo Modo Dono deixa a cobrança no atendimento original.** `prepararRemarcacao` seguido de `executarAcao` deixa a linha de `cobrancas` no atendimento antigo, que fica `remarcado`; o atendimento novo sai com `pago` porque a leitura segue `remarcado_de_id` (`src/db/cobrancas.ts`). Quem buscar a cobrança pelo id do atendimento novo não acha nada. Medido (sonda SREM da revisão 2). Origem: B2a PR G, etapa 1, 29/12/2026 (teste G1d); texto corrigido na correção 2.
 
 ## Modelo e ferramentas
 
