@@ -35,7 +35,6 @@ import {
 import { ATOR_LINK_PUBLICO, ATOR_PAGAMENTO, ATOR_SECRETARIA } from "../../dominio/atores.ts";
 import { formatarReais } from "../../dominio/dinheiro.ts";
 import type { EmpresaId } from "../../dominio/empresa-id.ts";
-import type { MotivoDevolucao } from "../../dominio/pagamento.ts";
 import {
   avisoAoCancelar,
   lerSituacaoVista,
@@ -72,6 +71,7 @@ import { type HtmlSeguro, html } from "../html.ts";
 import { paginaErro, renderizarPagina } from "../layout.ts";
 import { navegacaoDoPainel } from "../navegacao.ts";
 import { csrfParaFormulario } from "../protecao.ts";
+import { MOTIVOS_DEVOLUCAO } from "../textos-devolucao.ts";
 
 // ---------------------------------------------------------------------------------------------
 // Apoio compartilhado com as telas de profissionais e de compromissos
@@ -281,8 +281,13 @@ const SELOS: Readonly<Record<Agendamento["status"], { classe: string; texto: str
   remarcado: { classe: "ax-selo alerta", texto: "Remarcado" },
 };
 
-function selo(status: Agendamento["status"]): HtmlSeguro {
-  const s = SELOS[status];
+/**
+ * O selo do status. Expirado com pagamento: o cliente pagou depois do prazo, então "Não pago" ao lado
+ * de "Valor devolvido" se contradiz; por isso o selo diz "Não pago a tempo" (mesma classe).
+ */
+function selo(a: Agendamento): HtmlSeguro {
+  const pagouTarde = a.status === "expirado" && seloDoPagamento(a.status, a.pagamento) !== null;
+  const s = pagouTarde ? { classe: "ax-selo", texto: "Não pago a tempo" } : SELOS[a.status];
   return html`<span class="${s.classe}">${s.texto}</span>`;
 }
 
@@ -323,14 +328,6 @@ function seloPagamentoComEspaco(a: Agendamento): HtmlSeguro | "" {
   const s = seloPagamento(a);
   return s === "" ? "" : html` ${s}`;
 }
-
-const MOTIVOS_DEVOLUCAO: Readonly<Record<MotivoDevolucao, string>> = {
-  horario_ocupado: "o horário não estava mais livre quando o pagamento chegou",
-  pagamento_repetido: "o cliente pagou mais de uma vez",
-  reserva_cancelada: "a reserva já estava cancelada quando o pagamento chegou",
-  valor_diferente: "o valor pago foi diferente do cobrado",
-  orcamento_usado: "o desconto já tinha sido usado em outra reserva",
-};
 
 interface OpcoesDoPagamento {
   readonly agora: Date;
@@ -423,6 +420,10 @@ function linhaDaDevolucao(p: PagamentoLido, o: OpcoesDoPagamento): HtmlSeguro | 
     p.devolvidoCentavos > 0 ? ` ${formatarReais(p.devolvidoCentavos)} já foram devolvidos.` : "";
   switch (situacao) {
     case "pendente":
+      // Conta parada: a devolução não sai sozinha, e a frase não pode dizer "em andamento".
+      if (p.contaParada === true) {
+        return html`<dt>Devolução</dt><dd>Parada: ${valor}. Motivo: ${motivo}. A conta do Mercado Pago que recebeu este pagamento está sem acesso ou desligada.${jaDevolvido}${atalhoDaDevolucao(o)}</dd>`;
+      }
       return html`<dt>Devolução</dt><dd>Em andamento: ${valor}. Motivo: ${motivo}.${jaDevolvido}</dd>`;
     case "feita":
       return html`<dt>Devolução</dt><dd>Devolvido ao cliente: ${valor}. Motivo: ${motivo}.</dd>`;
@@ -606,7 +607,7 @@ ${
 <tbody>
 ${itens.map((i) =>
   i.a
-    ? html`<tr><td class="pn-hora">${descreverPeriodo(i.a.inicio, i.a.fim, fuso, dia)}</td><td>${i.a.clienteNome} ${seloDaOrigem(i.a.origem, doTeste.has(i.a.id))} <span class="ax-nota">${i.a.servicoNome}</span></td><td>${selo(i.a.status)}${seloPagamentoComEspaco(i.a)}</td><td><a href="/painel/agenda/${i.a.id}">Ver</a></td></tr>`
+    ? html`<tr><td class="pn-hora">${descreverPeriodo(i.a.inicio, i.a.fim, fuso, dia)}</td><td>${i.a.clienteNome} ${seloDaOrigem(i.a.origem, doTeste.has(i.a.id))} <span class="ax-nota">${i.a.servicoNome}</span></td><td>${selo(i.a)}${seloPagamentoComEspaco(i.a)}</td><td><a href="/painel/agenda/${i.a.id}">Ver</a></td></tr>`
     : i.b
       ? html`<tr><td class="pn-hora">${descreverPeriodo(i.b.inicio, i.b.fim, fuso, dia)}</td><td>Compromisso: ${i.b.titulo}</td><td><span class="ax-selo vazado">Compromisso</span></td><td><a href="${comQuery("/painel/bloqueios", { data: dia })}">Ver</a></td></tr>`
       : "",
@@ -946,7 +947,7 @@ ${botao("Salvar")}`,
       titulo: "Horário marcado",
       conteudo: () => html`${ehChaveSucesso(ok) ? avisoOk(SUCESSOS[ok]) : ""}
 <div class="ax-cartao">
-<p class="pn-links">${selo(a.status)}${seloPagamentoComEspaco(a)}</p>
+<p class="pn-links">${selo(a)}${seloPagamentoComEspaco(a)}</p>
 <dl class="pn-dados">
 <dt>Cliente</dt><dd>${a.clienteNome}</dd>
 ${a.clienteTelefone === null ? "" : html`<dt>WhatsApp</dt><dd class="pn-hora">${telefoneLegivel(a.clienteTelefone)}</dd>`}

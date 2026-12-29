@@ -116,17 +116,23 @@ export function blocoEscolhido(
 </section>`;
 }
 
+/**
+ * Lista de serviços. `indisponiveis` (serviços que cobram ao reservar com a conta parada) sai sem
+ * link e com a frase, sem preço: quem olha o link não escolhe o que não pode ser marcado (DF4).
+ */
 export function listaServicos(
   urlDoPasso: UrlDoPasso,
   servicos: readonly ServicoPublico[],
+  indisponiveis: ReadonlySet<string> = new Set(),
 ): HtmlSeguro {
   if (servicos.length === 0) {
     return html`<p class="ax-nota">Este estabelecimento ainda não tem horários para mostrar aqui.</p>`;
   }
   return html`<ul class="pn-pub-opcoes">
-${servicos.map(
-  (s) =>
-    html`<li><a class="pn-pub-opcao" href="${urlDoPasso({ servico: s.id })}"><span class="pn-pub-nome">${s.nome}</span><span class="pn-pub-meta"><span class="pn-hora">${duracaoPorExtenso(s.duracaoMin)}</span>${s.precoCentavos === null ? "" : html`<span class="pn-hora">${formatarReais(s.precoCentavos)}</span>`}</span></a></li>`,
+${servicos.map((s) =>
+  indisponiveis.has(s.id)
+    ? html`<li><div class="pn-pub-opcao"><span class="pn-pub-nome">${s.nome}</span><span class="pn-pub-meta">Indisponível pela internet no momento</span></div></li>`
+    : html`<li><a class="pn-pub-opcao" href="${urlDoPasso({ servico: s.id })}"><span class="pn-pub-nome">${s.nome}</span><span class="pn-pub-meta"><span class="pn-hora">${duracaoPorExtenso(s.duracaoMin)}</span>${s.precoCentavos === null ? "" : html`<span class="pn-hora">${formatarReais(s.precoCentavos)}</span>`}</span></a></li>`,
 )}
 </ul>`;
 }

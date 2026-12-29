@@ -8,8 +8,9 @@ import { ErroMercadoPago } from "./provedor.ts";
 /**
  * A devolução de um pagamento ao Mercado Pago (fatia B1, PR B, etapa 3a). A reserva vem do banco; a
  * chamada ao MP acontece fora de transação, com a chave de idempotência da reserva (a mesma em toda
- * repetição: o MP devolve o resultado do primeiro pedido, e não faz outra devolução). Havendo tentativa
- * anterior, consulta o pagamento antes: se já voltou, não manda pedido novo.
+ * repetição: o MP devolve o resultado do primeiro pedido, e não faz outra devolução). Consulta o
+ * pagamento antes quando já houve tentativa ou quando ele não está `approved` (contestado, devolvido ou
+ * em mediação): se o MP já diz que voltou ou que foi contestado, não manda pedido novo.
  *
  * Um erro de registro (o banco caiu depois da resposta do MP) sobe como está: a reserva vence sozinha
  * e a próxima vez consulta antes. Registrar ali uma falha seria mentir sobre uma devolução que pode ter

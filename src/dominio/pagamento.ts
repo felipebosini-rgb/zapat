@@ -202,7 +202,7 @@ export const LIMITE_PROPOSTOS_POR_CLIENTE = 2;
  */
 export const INTERVALO_ADIANTAR_S = 60;
 
-/** Estado de uma devolução, como a reserva a vê (o `resumirDevolucao` escolhe um destes). */
+/** Estado de uma devolução, como a reserva a vê (o `resumirSituacoes`, de `selo-pagamento.ts`, escolhe um destes). */
 export type EstadoDevolucao = "pendente" | "feita" | "falhou";
 
 /**

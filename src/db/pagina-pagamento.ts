@@ -1,10 +1,10 @@
 import type { Tema } from "../dominio/aparencia.ts";
 import {
-  type EstadoDevolucao,
   type MotivoDevolucao,
   type SituacaoDaPagina,
   situacaoDaPagina,
 } from "../dominio/pagamento.ts";
+import type { SituacaoDaDevolucao } from "../dominio/selo-pagamento.ts";
 import { temaDaEmpresa } from "./aparencia.ts";
 import { lerReservasNaTransacao } from "./cobrancas.ts";
 import { type ComEmpresa, comEmpresa as comEmpresaPadrao } from "./com-empresa.ts";
@@ -37,7 +37,11 @@ export interface PaginaDoPagamento {
   readonly situacao: SituacaoDaPagina;
   /** Endereço do checkout como está no banco; a rota confere antes de mostrar o botão. */
   readonly checkoutUrl: string | null;
-  readonly devolucao: { readonly motivo: MotivoDevolucao; readonly estado: EstadoDevolucao } | null;
+  /** A situação da devolução que o cliente lê: `contestada` quando o cartão foi contestado. */
+  readonly devolucao: {
+    readonly motivo: MotivoDevolucao;
+    readonly estado: SituacaoDaDevolucao;
+  } | null;
 }
 
 export interface OpcoesPaginaPagamento {
@@ -92,7 +96,15 @@ export function criarPaginaPagamento({
         reservaRotulo: lida.reserva.reservaRotulo,
         situacao: situacaoDaPagina(lida.reserva.fatos, lida.reserva.emAnalise),
         checkoutUrl: lida.reserva.checkoutUrl,
-        devolucao: lida.reserva.devolucao,
+        devolucao:
+          lida.reserva.devolucao === null
+            ? null
+            : {
+                motivo: lida.reserva.devolucao.motivo,
+                estado: lida.reserva.devolucaoContestada
+                  ? "contestada"
+                  : lida.reserva.devolucao.estado,
+              },
       };
     },
   };

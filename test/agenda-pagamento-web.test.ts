@@ -3,6 +3,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import { cancelar } from "../src/db/agenda.ts";
 import type { Transacao } from "../src/db/com-empresa.ts";
 import { remarcarPeloLink } from "../src/db/link-marcacao.ts";
+import { criarMpConexoes } from "../src/db/mp-conexoes.ts";
 import { criarPagamentos } from "../src/db/pagamentos.ts";
 import { criarPlataforma } from "../src/db/plataforma.ts";
 import { MOTIVO_CANCELAMENTO_MAX } from "../src/dominio/agenda.ts";
@@ -23,6 +24,7 @@ import {
 import {
   type Ambiente,
   abrirAmbiente,
+  comoDonoAtor,
   diaDeHoje,
   fecharAmbiente,
   inserirAgendamento,
@@ -32,7 +34,8 @@ import {
 } from "./ajudantes/agenda.ts";
 import { semearLink } from "./ajudantes/link.ts";
 import { agendamentosDe, fone, permitirMarcar, validaDesdeDe } from "./ajudantes/link-marcacao.ts";
-import { marcarPelaTela, oculto } from "./ajudantes/link-web.ts";
+import { marcarPelaTela, oculto, urlMarcar } from "./ajudantes/link-web.ts";
+import { cofreDeTeste } from "./ajudantes/mercado-pago-banco.ts";
 import {
   aprovado,
   cobrancaDoAgendamento,
@@ -49,6 +52,7 @@ import {
 import {
   cabecalhosDoAviso,
   falsoComEscolha,
+  ligarComChave,
   logCapturado,
   mpFalsoDeProducao,
   pagamentoOnlineDeTeste,
@@ -1038,5 +1042,287 @@ describe("detalhe com mais de um pagamento e o CSS do selo", () => {
     const regra = css.indexOf(".ax-tabela .ax-selo{white-space:normal}");
     expect(regra).toBeGreaterThan(-1);
     expect(regra).toBeGreaterThan(css.indexOf(".ax-selo.vazado"));
+  });
+});
+
+describe("selo de expirado: 'Não pago a tempo' quando o pagamento chegou depois do prazo (B2a, PR F, etapa A2)", () => {
+  it("expirada e paga tarde: 'Não pago a tempo' no detalhe; expirada sem pagamento: 'Não pago', sem 'a tempo'", async () => {
+    const m = await mundoPagamento(a);
+    // A reserva vencida (o prazo já passou) é a que o banco deixa expirar.
+    const tarde = await semearReserva(a, m, {
+      inicio: sp(DIA, "10:00"),
+      telefone: fone(1),
+      checkout: true,
+      ...vencida(),
+    });
+    const semPagar = await semearReserva(a, m, {
+      inicio: sp(DIA, "11:00"),
+      telefone: fone(2),
+      ...vencida(),
+    });
+    for (const r of [tarde, semPagar]) {
+      await a.comEmpresa(
+        m.empresa,
+        (tx) =>
+          tx.query("UPDATE public.agendamentos SET status = 'expirado' WHERE id = $1", [
+            r.agendamentoId,
+          ]),
+        { atorId: ATOR_PAGAMENTO },
+      );
+    }
+    // O pagamento chega depois do prazo, com o horário já ocupado: vira devolução pendente. (Com o
+    // horário livre, o `resolver` confirma a reserva em vez de devolver.)
+    await a.comEmpresa(
+      m.empresa,
+      async (tx) => {
+        const pagamentoId = await inserirPagamento(tx, m.empresa, tarde.cobrancaId, {
+          destino: "devolver",
+          situacao: "approved",
+          valorCentavos: 8000,
+        });
+        await tx.query(
+          "INSERT INTO public.devolucoes (empresa_id, pagamento_id, motivo, valor_centavos) VALUES ($1, $2, 'horario_ocupado', 8000)",
+          [m.empresa, pagamentoId],
+        );
+      },
+      { atorId: ATOR_PAGAMENTO },
+    );
+
+    const s = await montar();
+    const dono = await logado(s.s, "dono@a.test", "dono", m.empresa);
+    const comPagamento = await obter(dono, `/painel/agenda/${tarde.agendamentoId}`);
+    expect(comPagamento.body).toContain('<span class="ax-selo">Não pago a tempo</span>');
+    expect(comPagamento.body).not.toContain('<span class="ax-selo">Não pago</span>');
+
+    const sem = await obter(dono, `/painel/agenda/${semPagar.agendamentoId}`);
+    expect(sem.body).toContain('<span class="ax-selo">Não pago</span>');
+    expect(sem.body).not.toContain("Não pago a tempo");
+  });
+});
+
+/**
+ * A contestação como o laço a grava: o pagamento fica `charged_back` e a falha leva o código
+ * `contestado` (a última tentativa).
+ */
+async function marcarContestado(m: Mundo, r: Reserva): Promise<void> {
+  await a.comEmpresa(
+    m.empresa,
+    async (tx) => {
+      await tx.query(
+        "UPDATE public.pagamentos SET situacao = 'charged_back' WHERE empresa_id = $1 AND cobranca_id = $2",
+        [m.empresa, r.cobrancaId],
+      );
+      await tx.query(
+        `UPDATE public.devolucoes SET erro = 'contestado'
+          WHERE empresa_id = $1
+            AND pagamento_id IN (SELECT id FROM public.pagamentos WHERE cobranca_id = $2)`,
+        [m.empresa, r.cobrancaId],
+      );
+    },
+    { atorId: ATOR_PAGAMENTO },
+  );
+}
+
+describe("PR F, correção 2. contestação que só o laço viu, pela agenda", () => {
+  it("S1. cancelado, devolução falhou e pagamento contestado (charged_back): 'Pagamento contestado', sem 'falhou'", async () => {
+    const m = await mundoPagamento(a);
+    const r = await reservaAs(m, "10:00");
+    const s = await montar();
+    const dono = await logado(s.s, "dono@a.test", "dono", m.empresa);
+    expect(
+      (await cancelarPeloPainel(dono, r.agendamentoId, "aguardando_pagamento")).statusCode,
+    ).toBe(303);
+    await devolucaoNaReserva(a, m, r, { motivo: "reserva_cancelada", estado: "falhou" });
+    await marcarContestado(m, r);
+    const pagina = await obter(dono, `/painel/agenda/${r.agendamentoId}`);
+    expect(pagina.body).toContain('<span class="ax-selo alerta">Pagamento contestado</span>');
+    expect(pagina.body).toContain(
+      "<dt>Devolução</dt><dd>R$ 80,00. O cliente contestou este pagamento no cartão. O Mercado Pago está tratando do valor: não devolva por fora.</dd>",
+    );
+    expect(pagina.body).not.toContain("Devolução falhou");
+    expect(pagina.body).not.toContain("Não foi possível devolver");
+    expect(pagina.body).not.toContain("Abrir Pagamento");
+  });
+
+  it("S1b. a mesma contestação (pagamento charged_back) com a devolução ainda pendente: 'Pagamento contestado', nunca 'em andamento'", async () => {
+    const m = await mundoPagamento(a);
+    const r = await reservaAs(m, "10:00");
+    const s = await montar();
+    const dono = await logado(s.s, "dono@a.test", "dono", m.empresa);
+    expect(
+      (await cancelarPeloPainel(dono, r.agendamentoId, "aguardando_pagamento")).statusCode,
+    ).toBe(303);
+    await devolucaoNaReserva(a, m, r, { motivo: "reserva_cancelada", estado: "pendente" });
+    await marcarContestado(m, r);
+    const pagina = await obter(dono, `/painel/agenda/${r.agendamentoId}`);
+    expect(pagina.body).toContain('<span class="ax-selo alerta">Pagamento contestado</span>');
+    expect(pagina.body).not.toContain("Devolução em andamento");
+    expect(pagina.body).not.toContain("Em andamento:");
+  });
+});
+
+/** Estado da conta do MP que recebe o pagamento, gravado como a tela e o laço o leriam. */
+const CONTAS_DA_DEVOLUCAO: readonly {
+  readonly nome: string;
+  readonly estado: string;
+  readonly problema: string | null;
+  readonly parada: boolean;
+}[] = [
+  { nome: "ligada, sem problema", estado: "ligada", problema: null, parada: false },
+  { nome: "sem acesso", estado: "sem_acesso", problema: null, parada: true },
+  { nome: "desligada", estado: "desligada", problema: null, parada: true },
+  {
+    nome: "ligada com problema sem acesso",
+    estado: "ligada",
+    problema: "sem_acesso",
+    parada: true,
+  },
+];
+
+describe("PR F, etapa 2. conta parada: selo e linha, dono e administrador", () => {
+  for (const c of CONTAS_DA_DEVOLUCAO) {
+    it(`conta ${c.nome}: a devolução pendente diz ${c.parada ? "Parada" : "Em andamento"}, dono e administrador`, async () => {
+      const m = await mundoPagamento(a);
+      const r = await reservaAs(m, "10:00");
+      const s = await montar();
+      const dono = await logado(s.s, "dono@a.test", "dono", m.empresa);
+      expect(
+        (await cancelarPeloPainel(dono, r.agendamentoId, "aguardando_pagamento")).statusCode,
+      ).toBe(303);
+      await devolucaoNaReserva(a, m, r, { motivo: "reserva_cancelada", estado: "pendente" });
+      await comoDonoAtor(a.dono, m.empresa, a.ator, (cl) =>
+        cl.query(
+          "UPDATE public.mp_conexoes SET estado = $3, problema = $4 WHERE empresa_id = $1 AND id = $2",
+          [m.empresa, m.conexao, c.estado, c.problema],
+        ),
+      );
+      const motivo = "a reserva já estava cancelada quando o pagamento chegou";
+
+      const doDono = await obter(dono, `/painel/agenda/${r.agendamentoId}`);
+      const admin = await logado(s.s, "adm@ax.test", "admin_axiordos");
+      expect(
+        (await postarLogado(admin, "/admin/atuar", { empresa_id: m.empresa })).statusCode,
+      ).toBe(303);
+      const doAdmin = await obter(admin, `/painel/agenda/${r.agendamentoId}`);
+
+      if (c.parada) {
+        expect(doDono.body).toContain('<span class="ax-selo alerta">Devolução parada</span>');
+        expect(doDono.body).toContain(
+          `<dt>Devolução</dt><dd>Parada: R$ 80,00. Motivo: ${motivo}. A conta do Mercado Pago que recebeu este pagamento está sem acesso ou desligada. <a href="/painel/pagamento">Abrir Pagamento</a></dd>`,
+        );
+        expect(doAdmin.body).toContain('<span class="ax-selo alerta">Devolução parada</span>');
+        expect(doAdmin.body).toContain(
+          `<dt>Devolução</dt><dd>Parada: R$ 80,00. Motivo: ${motivo}. A conta do Mercado Pago que recebeu este pagamento está sem acesso ou desligada. O dono pode ver a conta em Pagamento.</dd>`,
+        );
+        expect(doDono.body).not.toContain("Em andamento");
+        expect(doAdmin.body).not.toContain("Em andamento");
+      } else {
+        expect(doDono.body).toContain('<span class="ax-selo alerta">Devolução em andamento</span>');
+        expect(doDono.body).toContain(
+          `<dt>Devolução</dt><dd>Em andamento: R$ 80,00. Motivo: ${motivo}.</dd>`,
+        );
+        expect(doAdmin.body).toContain(
+          `<dt>Devolução</dt><dd>Em andamento: R$ 80,00. Motivo: ${motivo}.</dd>`,
+        );
+        expect(doDono.body).not.toContain("Parada");
+        expect(doAdmin.body).not.toContain("Parada");
+      }
+    });
+  }
+});
+
+describe("PR F, correção 2. a conta que recebeu contra outra conta da empresa (junção com a conta)", () => {
+  /** A reserva cancelada com a devolução pendente, na conta que recebeu, e o dono logado. */
+  async function reservaComDevolucao() {
+    const m = await mundoPagamento(a);
+    const r = await reservaAs(m, "10:00");
+    const s = await montar();
+    const dono = await logado(s.s, "dono@a.test", "dono", m.empresa);
+    expect(
+      (await cancelarPeloPainel(dono, r.agendamentoId, "aguardando_pagamento")).statusCode,
+    ).toBe(303);
+    await devolucaoNaReserva(a, m, r, { motivo: "reserva_cancelada", estado: "pendente" });
+    return { m, r, dono };
+  }
+  const MOTIVO = "a reserva já estava cancelada quando o pagamento chegou";
+
+  it("conta antiga (a que recebeu) sem acesso e conta nova ligada: 'Devolução parada', linha 'Parada' e uma linha 'Devolução'", async () => {
+    const { m, r, dono } = await reservaComDevolucao();
+    // A conta nova é ligada e a antiga vira `encerrando`; a antiga perde o acesso.
+    await ligarComChave(a, mpFalsoDeProducao(), m.empresa, "1110000031");
+    await comoDonoAtor(a.dono, m.empresa, a.ator, (cl) =>
+      cl.query(
+        "UPDATE public.mp_conexoes SET problema = 'sem_acesso' WHERE empresa_id = $1 AND id = $2",
+        [m.empresa, m.conexao],
+      ),
+    );
+
+    const pagina = await obter(dono, `/painel/agenda/${r.agendamentoId}`);
+    expect(pagina.body).toContain('<span class="ax-selo alerta">Devolução parada</span>');
+    expect(pagina.body).toContain(
+      `<dt>Devolução</dt><dd>Parada: R$ 80,00. Motivo: ${MOTIVO}. A conta do Mercado Pago que recebeu este pagamento está sem acesso ou desligada. <a href="/painel/pagamento">Abrir Pagamento</a></dd>`,
+    );
+    expect(pagina.body.split("<dt>Devolução</dt>").length - 1).toBe(1);
+    expect(pagina.body).not.toContain("Em andamento");
+  });
+
+  it("o inverso: conta que recebeu boa (encerrando, sem problema) e outra conta da empresa desligada: 'Devolução em andamento', uma linha", async () => {
+    const { m, r, dono } = await reservaComDevolucao();
+    const mp = mpFalsoDeProducao();
+    await ligarComChave(a, mp, m.empresa, "1110000032");
+    await criarMpConexoes({ comEmpresa: a.comEmpresa, cofre: cofreDeTeste(a) }).desligar(
+      m.empresa,
+      a.ator,
+    );
+
+    const pagina = await obter(dono, `/painel/agenda/${r.agendamentoId}`);
+    expect(pagina.body).toContain('<span class="ax-selo alerta">Devolução em andamento</span>');
+    expect(pagina.body).toContain(
+      `<dt>Devolução</dt><dd>Em andamento: R$ 80,00. Motivo: ${MOTIVO}.</dd>`,
+    );
+    expect(pagina.body.split("<dt>Devolução</dt>").length - 1).toBe(1);
+    expect(pagina.body).not.toContain("Parada");
+  });
+
+  it("linha 'Parada' com R$ 30,00 já devolvidos: traz 'R$ 30,00 já foram devolvidos.'", async () => {
+    const { m, r, dono } = await reservaComDevolucao();
+    await comoDonoAtor(a.dono, m.empresa, a.ator, (cl) =>
+      cl.query(
+        "UPDATE public.mp_conexoes SET estado = 'sem_acesso' WHERE empresa_id = $1 AND id = $2",
+        [m.empresa, m.conexao],
+      ),
+    );
+    await a.comEmpresa(
+      m.empresa,
+      (tx) =>
+        tx.query(
+          "UPDATE public.pagamentos SET devolvido_centavos = 3000 WHERE empresa_id = $1 AND cobranca_id = $2",
+          [m.empresa, r.cobrancaId],
+        ),
+      { atorId: ATOR_PAGAMENTO },
+    );
+
+    const pagina = await obter(dono, `/painel/agenda/${r.agendamentoId}`);
+    expect(pagina.body).toContain('<span class="ax-selo alerta">Devolução parada</span>');
+    expect(pagina.body).toContain("Parada: R$ 80,00.");
+    expect(pagina.body).toContain("R$ 30,00 já foram devolvidos.");
+  });
+});
+
+describe("PR F, correção 2. a página de confirmar: a lista de dados e a frase seguinte", () => {
+  it("serviço que não cobra: '</dl>' seguido na linha de baixo de '<p class=\"pn-links\">', sem linha em branco", async () => {
+    const m = await mundoPagamento(a);
+    const s = await montar();
+    const codigo = await semearLink(a.dono, m.empresa);
+    await permitirMarcar(a, m.empresa);
+    const pagina = (servico: string) =>
+      urlMarcar({ codigo, servico, profissional: m.profissional }, DIA, sp(DIA, "10:00"));
+
+    const semCobrar = await obter(s.s, pagina(m.servicoLivre));
+    expect(semCobrar.body).toContain('</dl>\n<p class="pn-links">');
+    expect(semCobrar.body).not.toContain("</dl>\n\n");
+
+    const cobra = await obter(s.s, pagina(m.servicoPago));
+    expect(cobra.body).toContain('</dl><p class="ax-nota">Este serviço é pago ao reservar.');
   });
 });

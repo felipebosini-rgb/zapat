@@ -1,11 +1,13 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { contarServicosCobrandoOnline, lerEmpresa } from "../../db/configuracao.ts";
+import type { ResultadoReabrir } from "../../db/devolucoes-abertas.ts";
 import type { ContaPendente, SituacaoConexao } from "../../db/mp-conexoes.ts";
 import type { EmpresaId } from "../../dominio/empresa-id.ts";
 import { lerUuid } from "../../dominio/uuid.ts";
 import { codigoParaLog } from "../codigo-log.ts";
 import { textoDoCorpo } from "../corpo.ts";
 import { depoisDeResponder } from "../depois-da-resposta.ts";
+import { type ListaDeDevolucoes, secaoDeDevolucoes } from "../devolucoes-da-tela.ts";
 import { avisoErro, avisoOk, botao, campoTexto, formulario } from "../formularios.ts";
 import { exigirPapel, sessaoDaRequisicao } from "../guardas.ts";
 import { type HtmlSeguro, html } from "../html.ts";
@@ -30,6 +32,9 @@ import { diaLocal, formatarDia, formatarHora } from "./agenda.ts";
  *   POST /painel/pagamento/descartar  "Não é esta conta": apaga a espera
  *   GET  /painel/pagamento/desligar   página de confirmação, com o aviso dos serviços
  *   POST /painel/pagamento/desligar   desliga a conta
+ *   POST /painel/pagamento/devolucoes/:id/tentar  pede nova rodada de uma devolução que falhou (B2a, PR F)
+ *
+ * A seção "Devoluções" sai abaixo do cartão da conta, em qualquer situação (`devolucoes-da-tela.ts`).
  *
  * Ligar, trocar e desligar mandam o aviso por e-mail depois da resposta (B2a, PR C): o envio não atrasa
  * o 303 e não muda o resultado da troca.
@@ -88,7 +93,22 @@ interface Dados {
   readonly espera: ContaPendente | null;
   readonly servicos: number;
   readonly fuso: string;
+  readonly devolucoes: ListaDeDevolucoes;
 }
+
+/** Aviso de cima depois de pedir a devolução de novo (`?ok=`); qualquer outro valor é ignorado. */
+const AVISOS_DA_DEVOLUCAO: Readonly<Record<string, string>> = {
+  devolucao: "Pedimos a devolução de novo. Quando ela sair, some desta lista.",
+  devolucao_andamento: "Esta devolução já foi pedida. Veja a situação na lista.",
+  devolucao_feita: "Esta devolução já foi feita.",
+};
+
+/** Para onde vai cada resposta de `tentarDevolucaoDeNovo`: o `?ok=` que a tela mostra. */
+const OK_DA_DEVOLUCAO: Readonly<Record<ResultadoReabrir, string>> = {
+  reaberta: "devolucao",
+  ja_em_andamento: "devolucao_andamento",
+  ja_feita: "devolucao_feita",
+};
 
 async function lerDados(
   pagamento: PagamentoOnline,
@@ -102,7 +122,14 @@ async function lerDados(
   });
   const servicos = await contarServicosCobrandoOnline(empresaId);
   const empresa = await lerEmpresa(empresaId);
-  return { situacao, espera, servicos, fuso: empresa?.fusoHorario ?? FUSO_PADRAO };
+  const devolucoes = await pagamento.devolucoesAbertas(empresaId);
+  return {
+    situacao,
+    espera,
+    servicos,
+    fuso: empresa?.fusoHorario ?? FUSO_PADRAO,
+    devolucoes,
+  };
 }
 
 /** Nome da conta no meio da frase: "Maria Souza (m***@exemplo.com.br), número 111", ou "de número 111". */
@@ -278,7 +305,12 @@ function avisosDaQuery(consulta: Record<string, unknown>, d: Dados): HtmlSeguro 
     consulta.aviso === "expirada" && d.espera !== null
       ? avisoErro(AVISO_ESPERA_VENCIDA)
       : avisoDaQuery(consulta.aviso);
-  return html`${ok}${aviso}`;
+  // `Object.hasOwn`, como o `aviso`: `?ok=constructor` não pode casar com a propriedade herdada.
+  const devolucao =
+    typeof consulta.ok === "string" && Object.hasOwn(AVISOS_DA_DEVOLUCAO, consulta.ok)
+      ? avisoOk(AVISOS_DA_DEVOLUCAO[consulta.ok] ?? "")
+      : "";
+  return html`${ok}${devolucao}${aviso}`;
 }
 
 interface OpcoesTela {
@@ -313,7 +345,8 @@ async function responderTela(
     titulo: "Pagamento",
     sobretitulo: "Configuração",
     status: o.status ?? 200,
-    conteudo: (csrf) => html`${topo}${cartaoDaTela(d, csrf, o.erroSenha)}`,
+    conteudo: (csrf) =>
+      html`${topo}${cartaoDaTela(d, csrf, o.erroSenha)}${secaoDeDevolucoes(d.devolucoes, d.fuso, csrf)}`,
   });
 }
 
@@ -521,6 +554,25 @@ ${requisitosDaLigacao()}
       sobretitulo: "Configuração",
       conteudo: (csrf) => paginaDesligar(situacao, servicos, csrf),
     });
+  });
+
+  app.post("/painel/pagamento/devolucoes/:id/tentar", guarda, async (req, reply) => {
+    const pagamento = req.server.painel.pagamento;
+    if (pagamento === null) {
+      return reply.code(404).send();
+    }
+    const sessao = sessaoDaRequisicao(req);
+    const { id } = req.params as { id?: unknown };
+    // Só o dono desta empresa: a rota usa a empresa e a conta da sessão; outra empresa dá 404.
+    const resultado = await pagamento.tentarDevolucaoDeNovo(
+      empresaDoDono(req),
+      sessao.contaId,
+      typeof id === "string" ? id : "",
+    );
+    if (resultado === null) {
+      return reply.code(404).type("text/html; charset=utf-8").send(paginaNaoEncontrada());
+    }
+    return reply.redirect(`/painel/pagamento?ok=${OK_DA_DEVOLUCAO[resultado]}`, 303);
   });
 
   app.post("/painel/pagamento/desligar", guarda, async (req, reply) => {

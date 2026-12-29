@@ -1,5 +1,6 @@
 import { DIAS_LINK_PUBLICO } from "../dominio/agenda.ts";
 import type { EmpresaId } from "../dominio/empresa-id.ts";
+import type { AmbienteMp } from "../dominio/pagamento.ts";
 import { lerUuid } from "../dominio/uuid.ts";
 import { comEmpresa } from "./com-empresa.ts";
 
@@ -79,6 +80,49 @@ export async function servicosDoLink(
       duracaoMin: r.duracao_min,
       precoCentavos: mostrar ? r.preco_centavos : null,
     }));
+  });
+}
+
+/** Um serviço que cobra ao reservar: o valor e se a conta do Mercado Pago do ambiente está ligada agora. */
+export interface ServicoPagoDoLink {
+  readonly valorCentavos: number;
+  readonly disponivel: boolean;
+}
+
+/**
+ * Os serviços do link que cobram ao reservar (`cobrar_online`), com o mesmo filtro de `servicosDoLink`
+ * (ativo, com profissional ativo que o faz). `disponivel` = há conta `ligada` do `ambiente` pedido.
+ * Nenhum dado da conta sai. O valor sai mesmo com os preços escondidos (decisão do Felipe, DF3): por
+ * isso só a página de confirmar o usa, nunca a lista. `servicosDoLink` não muda.
+ */
+export async function servicosPagosDoLink(
+  empresaId: EmpresaId,
+  ambiente: AmbienteMp,
+): Promise<ReadonlyMap<string, ServicoPagoDoLink>> {
+  return comEmpresa(empresaId, async (tx) => {
+    const { rows } = await tx.query<{ id: string; preco_centavos: number; disponivel: boolean }>(
+      `SELECT s.id, s.preco_centavos,
+              EXISTS (
+                SELECT 1 FROM public.mp_conexoes m
+                 WHERE m.empresa_id = s.empresa_id AND m.estado = 'ligada' AND m.ambiente = $2
+              ) AS disponivel
+         FROM public.servicos s
+        WHERE s.empresa_id = $1::uuid AND s.ativo AND s.cobrar_online
+          AND EXISTS (
+            SELECT 1
+              FROM public.profissionais_servicos ps
+              JOIN public.profissionais p
+                ON p.empresa_id = ps.empresa_id AND p.id = ps.profissional_id AND p.ativo
+             WHERE ps.empresa_id = s.empresa_id AND ps.servico_id = s.id)
+        ORDER BY lower(s.nome), s.id`,
+      [empresaId, ambiente],
+    );
+    return new Map(
+      rows.map((r): [string, ServicoPagoDoLink] => [
+        r.id,
+        { valorCentavos: r.preco_centavos, disponivel: r.disponivel },
+      ]),
+    );
   });
 }
 
