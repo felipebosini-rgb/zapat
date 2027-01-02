@@ -128,7 +128,11 @@ const lista = (m: { codigo: string }) => `/agendar/${m.codigo}`;
 const grade = (m: { codigo: string; profissional: string }, servico: string) =>
   `/agendar/${m.codigo}?servico=${servico}&profissional=${m.profissional}&dia=${DIA}`;
 
-/** O POST de marcar de um serviço, com o pedido dado. */
+/**
+ * O POST de marcar de um serviço, com o pedido dado. A condição é a que a página mostra: no servidor
+ * COM pagamento, o serviço que cobra mostra o valor e a forma "ao reservar"; no sem pagamento (e para
+ * o serviço que não cobra), é `""` com preços escondidos.
+ */
 const marcar = (
   s: ServidorDeTeste,
   m: Mundo & { readonly codigo: string },
@@ -139,7 +143,10 @@ const marcar = (
   postarMarcar(
     s,
     m.codigo,
-    camposMarcar({ servico, profissional: m.profissional }, DIA, sp(DIA, "10:00"), pedido, extra),
+    camposMarcar({ servico, profissional: m.profissional }, DIA, sp(DIA, "10:00"), pedido, {
+      condicao: s === com && servico === m.servicoPago ? "8000-online" : "",
+      ...extra,
+    }),
   );
 
 describe("F10. preços escondidos: o valor de quem cobra aparece antes de confirmar", () => {

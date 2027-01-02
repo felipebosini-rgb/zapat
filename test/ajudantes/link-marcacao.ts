@@ -63,9 +63,52 @@ export interface LinkDeTeste
   ): ReturnType<LinkMarcacao["remarcarPeloLink"]>;
 }
 
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * A condição que a página de confirmar mostra AGORA para o serviço, escrita à mão no teste: `""`,
+ * `"8000-local"` ou `"8000-online"`. De propósito não importa `src/dominio/condicao-mostrada.ts`: o
+ * teste conferiria a função com ela mesma. `haPagamento`: o servidor tem conta para cobrar; `mostrarPrecos`:
+ * a escolha da empresa. Serviço que não existe, ou id fora do formato: `""`.
+ */
+export async function condicaoDoServico(
+  a: Ambiente,
+  empresa: EmpresaId,
+  servicoId: string,
+  o: { mostrarPrecos?: boolean; haPagamento?: boolean } = {},
+): Promise<string> {
+  if (!UUID.test(servicoId)) {
+    return "";
+  }
+  const { rows } = await a.comEmpresa(
+    empresa,
+    (tx) =>
+      tx.query<{ preco_centavos: number; tipo_preco: string; cobrar_online: boolean }>(
+        "SELECT preco_centavos, tipo_preco, cobrar_online FROM public.servicos WHERE id = $1",
+        [servicoId],
+      ),
+    { atorId: a.ator },
+  );
+  const s = rows[0];
+  if (s === undefined) {
+    return "";
+  }
+  // Cobra ao reservar: o valor aparece, e paga-se online. Senão, o valor aparece só se a empresa
+  // mostra preços e o serviço é de preço fixo.
+  if (s.cobrar_online && o.haPagamento === true) {
+    return `${s.preco_centavos}-online`;
+  }
+  if (o.mostrarPrecos === true && s.tipo_preco === "fixo") {
+    return `${s.preco_centavos}-local`;
+  }
+  return "";
+}
+
 /**
  * O módulo do link sobre o pool do ambiente (o caminho da aplicação) e o cofre da aplicação.
  * `cobrancaDisponivel` liga a marcação de serviço que cobra online (padrão: desligada, como hoje).
+ * Sem o 4º argumento, `marcarPeloLink` envia a condição que a página mostraria agora (preços
+ * escondidos, como a página padrão), para que o teste de marcação não caia na conferência.
  */
 export function linkDe(
   a: Ambiente,
@@ -85,7 +128,16 @@ export function linkDe(
     return lido;
   };
   return {
-    marcarPeloLink: (e, d, t) => real.marcarPeloLink(e, d, t),
+    marcarPeloLink: async (e, d, t, v) =>
+      real.marcarPeloLink(
+        e,
+        d,
+        t,
+        v ?? {
+          condicao: await condicaoDoServico(a, e, d.servicoId, { haPagamento: cobrancaDisponivel }),
+          mostrarPrecos: false,
+        },
+      ),
     horarioLivreNoLink: (e, c) => real.horarioLivreNoLink(e, c),
     gestaoPorToken: async (e, t, m, v) => real.gestaoPorToken(e, t, m, await desde(e, v)),
     cancelarPeloLink: async (e, t, v) => real.cancelarPeloLink(e, t, await desde(e, v)),

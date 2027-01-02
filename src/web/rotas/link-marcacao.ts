@@ -24,6 +24,7 @@ import {
   lerTextoObrigatorio,
 } from "../../dominio/agenda.ts";
 import type { Tema } from "../../dominio/aparencia.ts";
+import { type CondicaoMostrada, textoDaCondicao } from "../../dominio/condicao-mostrada.ts";
 import { formatarReais } from "../../dominio/dinheiro.ts";
 import type { EmpresaId } from "../../dominio/empresa-id.ts";
 import { type MotivoDevolucao, RESERVA_MIN } from "../../dominio/pagamento.ts";
@@ -70,7 +71,10 @@ import { textoDaDevolucao } from "../textos-devolucao.ts";
  * - A empresa vem só do código. Serviço, profissional e dia só valem se estão nas listas da empresa.
  * - Toda recusa de marcar tem o MESMO corpo, status e cabeçalhos (ocupado, compromisso pessoal,
  *   fora do horário, limite do telefone, isca, id que não vale). Só o link de volta depende do
- *   serviço, do profissional e do dia pedidos, já validados contra as listas públicas.
+ *   serviço, do profissional e do dia pedidos, já validados contra as listas públicas. Exceção: quando
+ *   o valor ou a forma de pagamento mostrados mudaram, a página volta com a condição nova (409 com o
+ *   aviso). Essa resposta não depende do telefone (a conferência vem antes dele) e só leva o que a
+ *   página de confirmar já mostraria.
  * - Nome e WhatsApp só no corpo do POST: nunca na URL, no `Location`, num cabeçalho nem no log. O
  *   formulário não tem `_csrf` (não há credencial ambiente); a checagem de ORIGEM continua valendo
  *   (`semTokenCsrf`). Todo sucesso é 303 (POST, redirect, GET).
@@ -215,11 +219,34 @@ async function acharHorarioLivre(
 }
 
 /**
- * Resumo do serviço escolhido. Com o preço escondido pela empresa, o valor ainda aparece quando o
- * serviço cobra ao reservar (DF3): um valor só, o de `precoCentavos` ou o do pagamento.
+ * A condição que a página de confirmar mostra para o serviço: o valor do pagamento se o serviço cobra
+ * ao reservar (mesmo com o preço escondido, DF3), senão o preço público (nulo se a empresa o esconde).
+ * É a única fonte do valor da página: resumo, frase, aviso e campo oculto saem daqui.
  */
-function resumoDoServico(s: ServicoPublico, valorCobrado: number | null): HtmlSeguro {
-  const centavos = s.precoCentavos ?? valorCobrado;
+function condicaoDaPagina(
+  servico: ServicoPublico,
+  pago: ServicoPagoDoLink | null,
+): CondicaoMostrada {
+  return {
+    valorCentavos: pago?.valorCentavos ?? servico.precoCentavos,
+    cobraAoReservar: pago !== null,
+  };
+}
+
+/**
+ * Aviso da revisão quando a condição mudou. Descreve só como está agora: não compara com o que foi
+ * enviado e não diz que mudou.
+ */
+function textoDoAviso(c: CondicaoMostrada): string {
+  if (c.valorCentavos === null) {
+    return "Confira os dados antes de confirmar. Nada foi reservado nem cobrado. Se estiver de acordo, confirme de novo.";
+  }
+  const cobra = c.cobraAoReservar ? ", pago ao reservar" : "";
+  return `Confira o preço antes de confirmar: agora é ${formatarReais(c.valorCentavos)}${cobra}. Nada foi reservado nem cobrado. Se estiver de acordo, confirme de novo.`;
+}
+
+/** Resumo do serviço escolhido, com o valor que a página mostra (ou nenhum). */
+function resumoDoServico(s: ServicoPublico, centavos: number | null): HtmlSeguro {
   const preco = centavos === null ? "" : ` · ${formatarReais(centavos)}`;
   return html`${s.nome} <span class="pn-hora">${duracaoPorExtenso(s.duracaoMin)}${preco}</span>`;
 }
@@ -390,18 +417,28 @@ export function registrarLinkMarcacao(
     readonly erroNome: string | null;
     readonly erroWhatsapp: string | null;
     readonly voltar: string;
+    /**
+     * Com `true`, o aviso do valor que vale agora sai antes da conferência: no 400 só quando a condição
+     * que o formulário trouxe não é a que a página mostra agora, e no 409 de condição nova sempre.
+     */
+    readonly conferir: boolean;
   }): HtmlSeguro {
-    return html`<p class="pn-pub-aviso" role="note">Confira os dados e confirme o agendamento.</p>
+    const condicao = condicaoDaPagina(o.servico, o.pago);
+    const frase =
+      condicao.cobraAoReservar && condicao.valorCentavos !== null
+        ? html`<p class="ax-nota">Este serviço é pago ao reservar. Depois de confirmar, você tem ${RESERVA_MIN} minutos para pagar ${formatarReais(condicao.valorCentavos)} pelo Mercado Pago. Sem o pagamento, o horário é liberado.</p>`
+        : "";
+    return html`${o.conferir ? avisoErro(textoDoAviso(condicao)) : ""}<p class="pn-pub-aviso" role="note">Confira os dados e confirme o agendamento.</p>
 <section class="ax-bloco">
 <div class="ax-bloco-num">1</div>
 <div>
 <h2 class="ax-bloco-titulo">Seu horário</h2>
 <dl class="pn-dados">
-<dt>Serviço</dt><dd>${resumoDoServico(o.servico, o.pago?.valorCentavos ?? null)}</dd>
+<dt>Serviço</dt><dd>${resumoDoServico(o.servico, condicao.valorCentavos)}</dd>
 <dt>Profissional</dt><dd>${o.profissional.nome}</dd>
 <dt>Dia</dt><dd>${diaPorExtenso(o.dia)}</dd>
 <dt>Hora</dt><dd class="pn-hora">${o.rotulo}</dd>
-</dl>${o.pago === null ? "" : html`<p class="ax-nota">Este serviço é pago ao reservar. Depois de confirmar, você tem ${RESERVA_MIN} minutos para pagar ${formatarReais(o.pago.valorCentavos)} pelo Mercado Pago. Sem o pagamento, o horário é liberado.</p>`}
+</dl>${frase}
 <p class="pn-links"><a href="${o.voltar}">Escolher outro horário</a></p>
 </div>
 </section>
@@ -416,6 +453,7 @@ export function registrarLinkMarcacao(
 <input type="hidden" name="dia" value="${o.dia}">
 <input type="hidden" name="inicio" value="${o.inicio.toISOString()}">
 <input type="hidden" name="pedido" value="${o.pedido}">
+<input type="hidden" name="condicao" value="${textoDaCondicao(condicao)}">
 ${entrada({ nome: "nome", rotulo: "Seu nome", tipo: "text", valor: o.nome, erro: o.erroNome, autocomplete: "name", maximo: CLIENTE_NOME_MAX })}
 ${entrada({ nome: "whatsapp", rotulo: "Seu WhatsApp, com DDD", tipo: "tel", valor: o.whatsapp, erro: o.erroWhatsapp, autocomplete: "tel", maximo: 40 })}
 <div class="pn-isca" aria-hidden="true"><label>Deixe em branco<input type="text" name="site" value="" tabindex="-1" autocomplete="off"></label></div>
@@ -425,6 +463,105 @@ ${entrada({ nome: "whatsapp", rotulo: "Seu WhatsApp, com DDD", tipo: "tel", valo
 </div>
 </div>
 </section>`;
+  }
+
+  /**
+   * A revisão com o formulário preenchido: o 400 (nome ou WhatsApp inválido) e o 409 de condição nova.
+   * O `pedido` do corpo vale se ainda for código válido; nome e WhatsApp voltam como vieram; o campo
+   * oculto `condicao` sai do que a página mostra agora, nunca do corpo.
+   */
+  function paginaDeRevisao(
+    reply: FastifyReply,
+    status: 400 | 409,
+    o: {
+      readonly negocio: string;
+      readonly tema: Tema;
+      readonly link: Link;
+      readonly corpo: unknown;
+      readonly servico: ServicoPublico;
+      readonly profissional: ProfissionalPublico;
+      readonly dia: string;
+      readonly horario: { readonly rotulo: string; readonly inicio: Date };
+      readonly pago: ServicoPagoDoLink | null;
+      readonly voltar: string;
+      readonly conferir: boolean;
+      readonly erroNome: string | null;
+      readonly erroWhatsapp: string | null;
+    },
+  ): FastifyReply {
+    const pedido = campo(o.corpo, "pedido");
+    return pagina(
+      reply,
+      status,
+      paginaDoNegocio(
+        o.negocio,
+        o.tema,
+        "Confirme seu agendamento",
+        formularioDeMarcar({
+          negocio: o.negocio,
+          link: o.link,
+          servico: o.servico,
+          pago: o.pago,
+          profissional: o.profissional,
+          dia: o.dia,
+          rotulo: o.horario.rotulo,
+          inicio: o.horario.inicio,
+          pedido: pareceCodigoLink(pedido) ? pedido : gerarCodigoLink(),
+          nome: campo(o.corpo, "nome"),
+          whatsapp: campo(o.corpo, "whatsapp"),
+          erroNome: o.erroNome,
+          erroWhatsapp: o.erroWhatsapp,
+          voltar: o.voltar,
+          conferir: o.conferir,
+        }),
+      ),
+    );
+  }
+
+  /**
+   * O valor ou a forma de pagamento mudaram depois da página: a revisão volta com a condição que vale
+   * agora. Tudo é lido de novo, porque o que foi lido antes da transação pode ser o velho. Se o serviço,
+   * o profissional, o dia ou o horário não valem mais, ou a conta do pagamento está parada, é a recusa
+   * neutra (com a escolha relida).
+   */
+  async function revisaoDeNovaCondicao(
+    req: FastifyRequest,
+    reply: FastifyReply,
+    negocio: string,
+    tema: Tema,
+    link: Link,
+    corpo: unknown,
+    inicio: Date,
+  ): Promise<FastifyReply> {
+    const e = await lerEscolha(link, {
+      servico: campo(corpo, "servico"),
+      profissional: campo(corpo, "profissional"),
+      dia: campo(corpo, "dia"),
+    });
+    if (e.servico === null || e.profissional === null || e.dia === null) {
+      return recusaNeutra(reply, negocio, tema, link, e);
+    }
+    const pago = await pagamentoDoServico(req, link, e.servico);
+    const horario =
+      pago?.disponivel === false ? null : await acharHorarioLivre(link, e, e.servico.id, inicio);
+    if (horario === null) {
+      return recusaNeutra(reply, negocio, tema, link, e);
+    }
+    return paginaDeRevisao(reply, 409, {
+      negocio,
+      tema,
+      link,
+      corpo,
+      servico: e.servico,
+      profissional: e.profissional,
+      dia: e.dia,
+      horario,
+      pago,
+      voltar: urlDaGrade(link.codigo, comoEscolha(e)),
+      conferir: true,
+      erroNome: null,
+      erroWhatsapp: null,
+    });
   }
 
   app.get(
@@ -485,6 +622,7 @@ ${entrada({ nome: "whatsapp", rotulo: "Seu WhatsApp, com DDD", tipo: "tel", valo
               erroNome: null,
               erroWhatsapp: null,
               voltar: urlDaGrade(link.codigo, comoEscolha(e)),
+              conferir: false,
             }),
           ),
         );
@@ -523,38 +661,28 @@ ${entrada({ nome: "whatsapp", rotulo: "Seu WhatsApp, com DDD", tipo: "tel", valo
           if (horario === null || e.dia === null || pago?.disponivel === false) {
             return recusaNeutra(reply, negocio, tema, link, e);
           }
-          return pagina(
-            reply,
-            400,
-            paginaDoNegocio(
-              negocio,
-              tema,
-              "Confirme seu agendamento",
-              formularioDeMarcar({
-                negocio,
-                link,
-                servico: e.servico,
-                pago,
-                profissional: e.profissional,
-                dia: e.dia,
-                rotulo: horario.rotulo,
-                inicio: horario.inicio,
-                pedido: pareceCodigoLink(campo(corpo, "pedido"))
-                  ? campo(corpo, "pedido")
-                  : gerarCodigoLink(),
-                nome: campo(corpo, "nome"),
-                whatsapp: campo(corpo, "whatsapp"),
-                erroNome:
-                  nome === null
-                    ? `Informe seu nome, com até ${CLIENTE_NOME_MAX} letras e sem quebras de linha.`
-                    : null,
-                erroWhatsapp: telefoneValido
-                  ? null
-                  : "Informe um WhatsApp válido, com DDD (por exemplo, 11 99999-8888).",
-                voltar: urlDaGrade(link.codigo, comoEscolha(e)),
-              }),
-            ),
-          );
+          // Conferir só se a condição que o formulário trouxe não é a que a página mostra agora.
+          return paginaDeRevisao(reply, 400, {
+            negocio,
+            tema,
+            link,
+            corpo,
+            servico: e.servico,
+            profissional: e.profissional,
+            dia: e.dia,
+            horario,
+            pago,
+            voltar: urlDaGrade(link.codigo, comoEscolha(e)),
+            conferir:
+              campo(corpo, "condicao") !== textoDaCondicao(condicaoDaPagina(e.servico, pago)),
+            erroNome:
+              nome === null
+                ? `Informe seu nome, com até ${CLIENTE_NOME_MAX} letras e sem quebras de linha.`
+                : null,
+            erroWhatsapp: telefoneValido
+              ? null
+              : "Informe um WhatsApp válido, com DDD (por exemplo, 11 99999-8888).",
+          });
         }
 
         const pedido = campo(corpo, "pedido");
@@ -565,14 +693,20 @@ ${entrada({ nome: "whatsapp", rotulo: "Seu WhatsApp, com DDD", tipo: "tel", valo
           nome,
           telefone: campo(corpo, "whatsapp"),
         };
+        // O que a página mostrou (o texto da condição e se a empresa mostra preços): a transação recusa
+        // se o serviço agora mostra outra coisa, antes de qualquer consulta que dependa do telefone.
+        const visto = { condicao: campo(corpo, "condicao"), mostrarPrecos: link.mostrarPrecos };
         // Sem pagamento ligado neste ambiente, a marcação é a de sempre (recusa serviço pago). Com ele,
         // o serviço pago fica reservado e o endereço do pagamento é pedido ao Mercado Pago fora da transação.
         const pagamento = req.server.painel.pagamento;
         const resultado =
           pagamento === null
-            ? await marcarPeloLink(link.empresaId, dados, pedido)
-            : await pagamento.marcarPeloLink(link.empresaId, dados, pedido);
+            ? await marcarPeloLink(link.empresaId, dados, pedido, visto)
+            : await pagamento.marcarPeloLink(link.empresaId, dados, pedido, visto);
         if (!resultado.ok) {
+          if (resultado.motivo === "condicao_mudou") {
+            return revisaoDeNovaCondicao(req, reply, negocio, tema, link, corpo, inicio);
+          }
           return recusaNeutra(reply, negocio, tema, link, e);
         }
         const destino = urlDaGestao(link.codigo, resultado.token);

@@ -42,6 +42,9 @@ import {
   textoDoLog,
 } from "./ajudantes/pagamento-online.ts";
 
+/** A condição que a página de confirmar mostrava para o serviço pago de `mundoPagamento` (8000 centavos, cobra ao reservar, preços escondidos). */
+const VISTO_PAGO = { condicao: "8000-online", mostrarPrecos: false };
+
 /**
  * A conta a confirmar, pela fachada `PagamentoOnline` (B2a, PR A, etapa 4): a volta que guarda a conta
  * à espera, a reserva com a conta antiga até a confirmação, a confirmação, o descarte, o aviso de cada
@@ -244,6 +247,7 @@ describe("A. a volta guarda a conta à espera, sem ligar", () => {
       m.empresa,
       reservaDoLink(m, sp(diaDeHoje(5), "10:00"), fone(1)),
       gerarCodigoLink(),
+      VISTO_PAGO,
     );
     expect(marcado.ok).toBe(true);
     if (!marcado.ok || marcado.pagamento === null) {
@@ -274,6 +278,7 @@ describe("A. a volta guarda a conta à espera, sem ligar", () => {
       m.empresa,
       reservaDoLink(m, sp(diaDeHoje(5), "10:00"), fone(1)),
       gerarCodigoLink(),
+      VISTO_PAGO,
     );
     if (!primeira.ok || primeira.pagamento === null) {
       throw new Error("sem cobrança");
@@ -297,6 +302,7 @@ describe("A. a volta guarda a conta à espera, sem ligar", () => {
       m.empresa,
       reservaDoLink(m, sp(diaDeHoje(5), "10:30"), fone(2)),
       gerarCodigoLink(),
+      VISTO_PAGO,
     );
     if (!segunda.ok || segunda.pagamento === null) {
       throw new Error("sem cobrança");
@@ -329,6 +335,7 @@ describe("A. a volta guarda a conta à espera, sem ligar", () => {
         base.empresa,
         reservaDoLink(base, sp(diaDeHoje(5), "10:00"), fone(3)),
         gerarCodigoLink(),
+        VISTO_PAGO,
       ),
     ).toEqual({ ok: false });
     expect(await contarNaEmpresa(base.empresa, "agendamentos")).toBe(0);

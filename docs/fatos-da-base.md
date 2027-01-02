@@ -64,6 +64,7 @@ Armadilhas já medidas neste repositório, com origem e data. Só entra o que fo
 
 - **A agenda de um dia faz uma consulta que cita `public.cobrancas`.** Medido com 1 atendimento e com 5; com a lista de atendimentos vazia, a consulta não roda. Medido. Origem: B2a PR G, etapa 1, 29/12/2026 (teste G1i).
 - **`acoes_dono` não nasce `executando`.** Um `INSERT` com `estado = 'executando'` é recusado pelo gatilho; o molde é inserir `aberta` e depois `UPDATE`, como em `test/pagamento-preco.test.ts`. Medido: a 1ª rodada da etapa 2 deu essa falha (G8). Origem: B2a PR G, etapa 2, 29/12/2026.
+- **`servicos.tipo_preco` tem padrão `'fixo'`** (`db/migracoes/20261226000001_orcamentos.sql`). Serviço criado sem o campo é fixo, e é o que `mundoPagamento` cria. Origem: preço que muda na confirmação, etapa 1, 29/12/2026.
 
 ## Testes
 
@@ -198,6 +199,26 @@ Armadilhas já medidas neste repositório, com origem e data. Só entra o que fo
 - **Acrescentar um nome a um `import { ... }` existente pede a ordem que o Biome dá.** `pnpm lint` (`organizeImports`) recusou a ordem de dois nomes; a que o próprio `biome check --write` deu passou. Rode `pnpm lint` depois de acrescentar nomes a um import. Medido. Origem: B2a PR G, etapa 1, 29/12/2026.
 - **Um resumo de pedido do Modo Dono pode trazer um aviso que o laço só monta depois do "sim" anterior.** O resumo do 1º pedido de um turno sai no preparo; o do 2º só quando ele chega à frente da fila, depois do "sim" do 1º. Com o Corte como 1º pedido e a cobrança ligada antes do "sim", esse "sim" é recusado (`ja_alterado`); com o Corte como 2º, o resumo dele já sai com o aviso. Medido: o Corte como 2º, no G12; como 1º, na sonda SL1 da revisão 2 (B2a PR G, 29/12/2026).
 - **Mensagem com "horário de sábado das 9 às 14" não gera resumo do horário no laço.** O preparo recusou, e a secretária respondeu que parte do pedido ficou sem resumo; com "todo sábado das 9 às 14" gera o resumo (sonda SL2 da revisão 2). Medido. Origem: B2a PR G, etapa 3, 29/12/2026 (G12, primeira rodada). A causa não foi investigada.
+
+- **`mundoPagamento` já cria a profissional "Ju"** (`test/ajudantes/pagamento.ts`, por `semearProfissional` sem nome). Outro `semearProfissional` sem nome no mesmo mundo dá `23505`: dê outro nome, como "Lia". Origem: preço que muda na confirmação, etapa 1, 29/12/2026.
+
+- **Espera de trava: conte operações, não linhas.** `SELECT count(DISTINCT pid) FROM pg_locks WHERE NOT granted` dá o número de operações presas; contar linhas de `pg_locks` dá mais, porque uma operação pode ter várias. Complementa a regra de `pg_locks` acima. Origem: preço que muda na confirmação, etapa 1, 29/12/2026.
+
+- **A F3 de `link-marcacao-fronteira` só aceita a lista fixa de imports** de `src/db/link-marcacao.ts` (`com-empresa`, `chaves`, `clientes`, `disponibilidade`, `cobrancas`, `seguranca/token`, `dominio/*`). Um `node:fs` ali, até para instrumentar um teste temporário, quebra o F3. Origem: idem, etapa 1, 29/12/2026.
+
+- **Para testar a releitura do 409, a mudança de preço tem de cair entre a leitura da rota e a releitura.** Se o preço muda antes do POST, a leitura de antes já vê o valor novo e a releitura não é exercida. Os testes T19b (releitura do valor do pagamento) e T19c (releitura do preço público) de `test/link-preco-mudou.test.ts` embrulham `marcarPeloLink` e mudam o preço antes de chamar o real. Origem: preço que muda na confirmação, etapa 2, 29/12/2026.
+
+- **A página de confirmar sempre tem "Confira os dados e confirme o agendamento."** Um teste que procure "Confira" para dizer que não há aviso dá falso positivo. Procure "Nada foi reservado nem cobrado", que só o aviso tem. Origem: idem, etapa 2.
+
+- **O 400 (nome ou WhatsApp inválido) não chega a `marcarPeloLink`.** Um POST com nome vazio não passa pela conferência de condição e não entra no registro de `condicao_mudou`. Origem: idem, etapa 2.
+
+- **A semana padrão de empresa de teste tem pausa das 12:00 às 13:00** (`SEMANA_PADRAO`, `test/ajudantes/agenda.ts`: 9 às 12 e 13 às 18). Semear uma reserva às 12:00 falhou com `fora_do_funcionamento`. Origem: idem, etapa 2.
+
+- **O F4 de `link-marcacao-fronteira` fixa a lista de campos do corpo.** O teste lê `corpo.x` e `campo(corpo, "x")` da rota e só aceita `servico`, `profissional`, `dia`, `inicio`, `nome`, `whatsapp`, `pedido` e `site`. Qualquer campo novo lido pela rota quebra o F4, mesmo quando a mudança é a pedida. Origem: idem, etapa 2.
+
+- **`a.dono` é uma conexão só e não aceita duas consultas ao mesmo tempo** (o `pg` avisa "client is already executing a query"). Nos ajudantes que contam linhas, uma consulta depois da outra. Origem: idem, correção 1.
+
+- **Teste que só confere "um dos dois ganhou" passa com o link sempre recusado (PG63 e PG67).** Origem: revisão do plano do preço que muda, medido, 29/12/2026.
 
 ## Código do Modo Dono e das respostas
 

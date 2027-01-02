@@ -26,6 +26,9 @@ import {
   pecasDePagamento,
 } from "./ajudantes/pagamento-online.ts";
 
+/** A condição que a página de confirmar mostrava para o serviço pago de `mundoPagamento` (8000 centavos, cobra ao reservar, preços escondidos). */
+const VISTO_PAGO = { condicao: "8000-online", mostrarPrecos: false };
+
 /**
  * C1 (A1, bloqueia): a conta do Mercado Pago de um ambiente nunca cobra num sistema configurado para o
  * outro. A conta de teste aceita cartão de teste; com o painel em produção, ela não pode marcar, abrir
@@ -69,6 +72,7 @@ describe("C1. a conta de um ambiente não cobra com a configuração do outro", 
         telefone: fone(1),
       },
       tokenNovo(),
+      VISTO_PAGO,
     );
 
     expect(r).toEqual({ ok: false });
@@ -100,6 +104,7 @@ describe("C1. a conta de um ambiente não cobra com a configuração do outro", 
         telefone: fone(2),
       },
       tokenNovo(),
+      VISTO_PAGO,
     );
 
     expect(r).toEqual({ ok: false });
@@ -159,6 +164,7 @@ describe("C1. a conta de um ambiente não cobra com a configuração do outro", 
         telefone: fone(4),
       },
       tokenNovo(),
+      VISTO_PAGO,
     );
     expect(marcada.ok && marcada.pagamento !== null).toBe(true);
     if (!marcada.ok || marcada.pagamento === null) {
@@ -197,6 +203,7 @@ describe("C1. a conta de um ambiente não cobra com a configuração do outro", 
         telefone: fone(5),
       },
       tokenNovo(),
+      VISTO_PAGO,
     );
     expect(marcada.ok && marcada.pagamento !== null).toBe(true);
   });

@@ -272,6 +272,8 @@ export interface ServicoDoProfissional {
   readonly precoCentavos: number;
   /** O serviço cobra online (exige pagamento na reserva). */
   readonly cobrarOnline: boolean;
+  /** `fixo`, `a_partir_de` ou `sob_orcamento`: decide se a página mostra o valor. */
+  readonly tipoPreco: string;
 }
 
 /** Serviço ativo que o profissional ativo faz (sem travar nada). `null` = não vale. */
@@ -284,8 +286,9 @@ export async function servicoDoProfissionalNaTransacao(
     duracao_min: number;
     preco_centavos: number;
     cobrar_online: boolean;
+    tipo_preco: string;
   }>(
-    `SELECT s.duracao_min, s.preco_centavos, s.cobrar_online
+    `SELECT s.duracao_min, s.preco_centavos, s.cobrar_online, s.tipo_preco
        FROM public.servicos s
        JOIN public.profissionais_servicos ps
          ON ps.empresa_id = s.empresa_id AND ps.servico_id = s.id
@@ -301,5 +304,6 @@ export async function servicoDoProfissionalNaTransacao(
         duracaoMin: linha.duracao_min,
         precoCentavos: linha.preco_centavos,
         cobrarOnline: linha.cobrar_online === true,
+        tipoPreco: linha.tipo_preco,
       };
 }
